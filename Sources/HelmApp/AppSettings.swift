@@ -83,18 +83,17 @@ extension Notification.Name {
         NotificationCenter.default.post(name: .helmHeaderChoicesChanged, object: nil)
     }
 
-    /// **Whether the header row's search rests as a 36 pt magnifier** while it is empty and nobody is editing it
-    /// (`HelmHeaderSearch.rests`): chosen from the row's right-click menu (`HeaderBarMenu`). Off unless somebody
-    /// turns it on. A query left in the field keeps it open. A `Bool` is bounded by its type and nothing
-    /// unattended reads it, so it is not sealed; a write equal to the stored value is refused, so nothing is posted
-    /// for it. The key is spelt here so `ObsoleteDefaultsTests`' scan covers it.
+    /// Whether the header search starts as a magnifier even when the pane has room for an inline field.
+    /// On unless somebody turns it off in the row's right-click menu (`HeaderBarMenu`). Nothing unattended reads
+    /// it, so it is not sealed. A write equal to the value read posts nothing. The key stays here for
+    /// `ObsoleteDefaultsTests`' scan.
     static var alwaysCollapseSearch: Bool {
         get { alwaysCollapseSearch(in: store) }
         set { setAlwaysCollapseSearch(newValue, in: store) }
     }
 
     static func alwaysCollapseSearch(in store: NamespacedStore) -> Bool {
-        store.bool("alwaysCollapseSearch", default: false)
+        store.bool("alwaysCollapseSearch", default: HelmHeaderChoices.standard.collapseSearch)
     }
 
     static func setAlwaysCollapseSearch(_ value: Bool, in store: NamespacedStore) {

@@ -110,6 +110,6 @@ A scratch tree of planted duplicates is enough for every state that shows a resu
 | `basket` | the bar with the marked count and size, Clear the marks, Move to Trash | `--press "Mark every extra copy"` on `result` |
 | `marks-note` | «Skipped: N files — Helm may not remove those» or «Unmarked: N — those copies stay now» above the count | a mark that passes over a system item, or a policy change or Restore the recommendation that makes a marked copy the one that stays |
 | `confirm`, `removing`, `removal-report` | the question, the progress with Stop removal (gone once the engine's `.moving` tick says the Trash has the batch), the outcome | a removal: not shot |
-| `worst` | fr, de and ru at the minimum window (a pane of 1003 pt): the toolbar and the basket row keep every label | `--arg module.app.interfaceLanguage fr`, `de` or `ru`, with `basket` pressed; not rendered — the instrument sets no window size — and checked by arithmetic: `DuplicatesLayout.swift`'s doc comment, the widest row under 1003 pt |
+| `worst` | fr, de and ru at the minimum window (a pane of 736 pt): the toolbar and the basket row keep every label | `--arg module.app.interfaceLanguage fr`, `de` or `ru`, with `basket` pressed; the minimum itself is not rendered; `DuplicatesLayout.swift` records the offscreen row measurements used to choose it |
 
 The two Search now buttons share one name: `--nth 2` is the empty state's, the toolbar's is the first in `HelmReadout ax` order.

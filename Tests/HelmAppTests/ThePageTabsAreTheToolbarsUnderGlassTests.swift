@@ -249,6 +249,71 @@ final class ThePageTabsAreTheToolbarsUnderGlassTests: XCTestCase {
         XCTAssertEqual(SettingsToolbar.spacerWidth(chrome: .nan, wantedMinX: 50), 0)
     }
 
+    func testTabsLeaveTheNativeToolbarInACompactHeaderAndReturnAfterWidening() {
+        let toolbar = SettingsToolbar()
+        let width = HeaderWidth()
+        let titles = ["The first long tab name", "The second long tab name", "The third long tab name"]
+        let tabs = titles.enumerated().map { HelmHeaderTab(id: String($0.offset), title: $0.element, symbol: "circle") }
+        let page = ResizableHeader(width: width, tabs: tabs)
+            .environment(\.helmBarAppearance, .liquidGlass)
+            .environment(\.helmTabsSink, toolbar.sink)
+        let mount = MountedRender(page, width: 900, height: 400, appearance: .aqua)
+        defer { mount.drop() }
+        guard let window = mount.window else { return XCTFail("no window") }
+        toolbar.attach(to: window)
+
+        let inlineItems = [SettingsToolbar.leadID, SettingsToolbar.tabsID]
+        mount.settle()
+        XCTAssertEqual(toolbar.itemIdentifiersForTesting, inlineItems)
+
+        width.value = 270
+        mount.settle()
+        XCTAssertTrue(toolbar.isInstalledForTesting)
+        XCTAssertEqual(toolbar.itemIdentifiersForTesting, [], "A compact tab menu must not leave a second, clipped tab strip in the toolbar")
+        func findMenu(in view: NSView) -> NSPopUpButton? {
+            if let button = view as? NSPopUpButton { return button }
+            return view.subviews.lazy.compactMap { findMenu(in: $0) }.first
+        }
+        guard let root = window.contentView, let button = findMenu(in: root), let menu = button.menu else {
+            return XCTFail("A compact header must provide a selectable tab menu")
+        }
+        XCTAssertEqual(button.itemTitles, titles)
+        XCTAssertEqual(button.indexOfSelectedItem, 0)
+        // The 270 pt pane is centred in the 900 pt host. The right inset of the
+        // toolbar is 10 pt; the native picker must also leave room for its capsule padding.
+        let pickerBounds = button.convert(button.bounds, to: root)
+        let paneRight = (root.bounds.width + width.value) / 2
+        XCTAssertLessThanOrEqual(pickerBounds.maxX, paneRight - 18,
+                                 "The native picker must not overflow the right padding of its compact capsule")
+        menu.performActionForItem(at: 1)
+        mount.settle()
+        XCTAssertEqual(width.selected, "1")
+        XCTAssertEqual(button.indexOfSelectedItem, 1)
+
+        width.value = 860
+        mount.settle()
+        XCTAssertEqual(toolbar.itemIdentifiersForTesting, inlineItems)
+        XCTAssertEqual(toolbar.stripForTesting.segmentCountForTesting, 3)
+        XCTAssertEqual(toolbar.stripForTesting.selectedSegmentForTesting, 1)
+    }
+
+    private final class HeaderWidth: ObservableObject {
+        @Published var value: CGFloat = 860
+        @Published var selected = "0"
+    }
+
+    private struct ResizableHeader: View {
+        @ObservedObject var width: HeaderWidth
+        let tabs: [HelmHeaderTab]
+
+        var body: some View {
+            Color.clear
+                .helmHeaderContent(HelmHeaderContent(tabs: tabs, selectedTab: $width.selected))
+                .helmCardHeader(symbol: "gearshape", tint: .blue, title: "Settings", status: nil)
+                .frame(width: width.value)
+        }
+    }
+
     func testTheWindowsButtonsStandAtOnePlaceWhateverTheToolbar() {
         let flat = CGRect(x: 13, y: 6, width: 52, height: 16)
         let shift = ShellGeometry.toolbarShift

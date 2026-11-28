@@ -3,14 +3,12 @@ import SwiftUI
 
 struct HelmHeaderSearchField: NSViewRepresentable {
     let search: HelmHeaderQuery
-    @Binding var isOpen: Bool
-    @Binding var focusRequests: Int
-    let collapses: Bool
-    let rests: Bool
+    let focusRequest: Int
+    let dismiss: (() -> Void)?
 
-    func makeCoordinator() -> Coordinator { Coordinator(search, isOpen: $isOpen, focusRequests: $focusRequests) }
+    func makeCoordinator() -> Coordinator { Coordinator(search) }
 
-    func makeNSView(context: Context) -> NSSearchField {
+    func makeNSView(context: Context) -> CapsuleSearchField {
         let field = CapsuleSearchField()
         field.sendsWholeSearchString = true
         field.cell?.sendsActionOnEndEditing = false
@@ -19,148 +17,53 @@ struct HelmHeaderSearchField: NSViewRepresentable {
         field.target = context.coordinator
         field.action = #selector(Coordinator.submitted(_:))
         field.setAccessibilityLabel(HelmA11y.searchField)
-        context.coordinator.watch(field)
+        context.coordinator.shortcut.watch(field, dismissesOutside: true)
+        context.coordinator.shortcut.find = { [weak field] in field?.focusSearch() }
         return field
     }
 
-    static func dismantleNSView(_ field: NSSearchField, coordinator: Coordinator) {
-        coordinator.unwatch()
+    static func dismantleNSView(_ field: CapsuleSearchField, coordinator: Coordinator) {
+        coordinator.shortcut.stop()
     }
 
-    func updateNSView(_ field: NSSearchField, context: Context) {
+    func updateNSView(_ field: CapsuleSearchField, context: Context) {
         let coordinator = context.coordinator
         // The newest declaration each time: the closures a page hands up are cut from the page's state of this body.
         coordinator.search = search
-        coordinator.collapses = collapses
+        coordinator.dismiss = dismiss
+        coordinator.shortcut.dismiss = dismiss
         field.placeholderString = search.prompt
         field.setAccessibilityLabel(HelmA11y.searchField)
-        // A resting field is not a stop on the key loop.
-        field.refusesFirstResponder = rests
+
         // Not while it is being typed in: the field editor holds what the person has written, and the
         // binding catches up a keystroke later.
         if field.currentEditor() == nil, field.stringValue != search.text.wrappedValue {
             field.stringValue = search.text.wrappedValue
         }
-        if focusRequests != coordinator.servedFocusRequests {
-            coordinator.servedFocusRequests = focusRequests
-            // Next turn: the slot has opened by then, and a view may not take the focus in the middle of its own update.
-            DispatchQueue.main.async { [weak field] in
-                guard let field else { return }
-                field.refusesFirstResponder = false
-                // The open state follows what happened: a field that did not take the focus has no editor to end
-                // its editing and fold back, so it must not be left held open.
-                if field.window?.makeFirstResponder(field) != true { isOpen = false }
-            }
-        }
+        field.focusRequest = focusRequest
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSSearchField, context: Context) -> CGSize? {
-        CGSize(width: HelmHeaderSearch.width, height: HelmHeaderActions.side)
-    }
-
-    /// The two local-monitor tokens, in a class of their own whose `deinit` removes them: a main-actor class's
-    /// `deinit` is nonisolated, and the monitor is read there.
-    private final class Monitor {
-        var token: Any?
-        deinit { if let token { NSEvent.removeMonitor(token) } }
-    }
-
-    /// One event across the line between a monitor's `@Sendable` handler and the main actor it already runs on.
-    private struct Press: @unchecked Sendable {
-        let event: NSEvent
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: CapsuleSearchField, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? HelmHeaderSearch.width, height: HelmHeaderActions.side)
     }
 
     @MainActor final class Coordinator: NSObject, NSSearchFieldDelegate {
         var search: HelmHeaderQuery
-        var collapses = false
-        var servedFocusRequests = 0
-        /// The F key by position (kVK_ANSI_F): ⌘F is where the key is, not what a Cyrillic layout prints on it.
-        private static let fKey: UInt16 = 3
-        private let isOpen: Binding<Bool>
-        private let focusRequests: Binding<Int>
-        private let monitor = Monitor()
-        private weak var field: NSSearchField?
+        var dismiss: (() -> Void)?
+        let shortcut = HelmHeaderSearchAnchor.Monitor()
 
-        init(_ search: HelmHeaderQuery, isOpen: Binding<Bool>, focusRequests: Binding<Int>) {
-            self.search = search
-            self.isOpen = isOpen
-            self.focusRequests = focusRequests
-        }
-
-        /// **⌘F opens and focuses the field, whatever the setting, whenever its window is key.** Caps Lock does not
-        /// matter, and a field already being edited keeps its editor and only has its text selected. No other ⌘F
-        /// handler exists in the app, so the key is consumed on every page with a search. **Under Always Collapse
-        /// Search a press outside it ends its editing**, so a field left empty folds back and the press goes on to
-        /// whatever was clicked; with the setting off the press is left alone. One local monitor, installed with the
-        /// field and removed with it (`unwatch`, and the `Monitor`'s `deinit`); it sees only this field's window.
-        func watch(_ field: NSSearchField) {
-            self.field = field
-            unwatch()
-            monitor.token = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
-                let press = Press(event: event)
-                return MainActor.assumeIsolated { self?.take(press.event) ?? false } ? nil : event
-            }
-        }
-
-        func unwatch() {
-            if let token = monitor.token { NSEvent.removeMonitor(token) }
-            monitor.token = nil
-        }
-
-        private func take(_ event: NSEvent) -> Bool {
-            guard let field, let window = field.window, event.window === window else { return false }
-            switch event.type {
-            case .keyDown:
-                // Only the modifiers a person holds for a shortcut: Caps Lock (and Fn, numeric pad) do not count.
-                guard window.isKeyWindow,
-                      event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
-                      event.keyCode == Self.fKey else { return false }
-                isOpen.wrappedValue = true
-                if let editor = field.currentEditor() {
-                    // Already being typed in: a new focus request would end the editing and restart it.
-                    editor.selectAll(nil)
-                } else {
-                    focusRequests.wrappedValue += 1
-                }
-                return true
-            case .leftMouseDown:
-                if collapses, field.currentEditor() != nil,
-                   !field.bounds.contains(field.convert(event.locationInWindow, from: nil)) {
-                    window.makeFirstResponder(nil)
-                }
-                return false
-            default:
-                return false
-            }
-        }
+        init(_ search: HelmHeaderQuery) { self.search = search }
 
         func controlTextDidChange(_ obj: Notification) {
             guard let field = obj.object as? NSSearchField else { return }
             search.text.wrappedValue = field.stringValue
         }
 
-        /// The first change of an editing session: the slot is held open, even when the person deletes the query and
-        /// the text is empty again. A field opened by a press or ⌘F is already held open before this.
-        func controlTextDidBeginEditing(_ obj: Notification) {
-            isOpen.wrappedValue = true
-        }
-
-        /// An editing session ended, but not always for good: a click inside the open field, or a focus request while
-        /// its editor is up, ends one session and starts the next, and no begin notice follows until a keystroke. So
-        /// the slot is let go only if, on the next turn, the field has no editor (a query still holds it open).
-        func controlTextDidEndEditing(_ obj: Notification) {
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let field = self.field, field.currentEditor() == nil else { return }
-                self.isOpen.wrappedValue = false
-            }
-        }
-
-        /// Escape in an empty field gives up the focus, so the editing ends and the field folds back; with a query in
-        /// it the field's own Escape (clearing it) runs.
+        /// Escape collapses an empty field. With a query, let the search field clear it first.
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-            guard collapses, commandSelector == #selector(NSResponder.cancelOperation(_:)),
+            guard let dismiss, commandSelector == #selector(NSResponder.cancelOperation(_:)),
                   textView.string.isEmpty else { return false }
-            control.window?.makeFirstResponder(nil)
+            dismiss()
             return true
         }
 
@@ -174,8 +77,78 @@ struct HelmHeaderSearchField: NSViewRepresentable {
     }
 }
 
+/// The compact button handles ⌘F before the field exists. The field takes over the shortcut once mounted.
+struct HelmHeaderSearchAnchor: NSViewRepresentable {
+    let find: () -> Void
+
+    func makeCoordinator() -> Monitor { Monitor() }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        context.coordinator.watch(view)
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.find = find
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: Monitor) { coordinator.stop() }
+
+    @MainActor final class Monitor {
+        /// The F key by position (kVK_ANSI_F), independent of the keyboard layout.
+        private static let fKey: UInt16 = 3
+        var find: (() -> Void)?
+        var dismiss: (() -> Void)?
+        private let registration = Registration()
+
+        func watch(_ view: NSView, dismissesOutside: Bool = false) {
+            stop()
+            let mask: NSEvent.EventTypeMask = dismissesOutside ? [.keyDown, .leftMouseUp] : .keyDown
+            registration.token = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self, weak view] event in
+                let press = Press(event: event)
+                return MainActor.assumeIsolated {
+                    guard let self, let view, let window = view.window, press.event.window === window else { return false }
+                    let event = press.event
+                    if event.type == .leftMouseUp {
+                        if !view.bounds.contains(view.convert(event.locationInWindow, from: nil)) {
+                            // Let the clicked control finish before collapsing search moves it.
+                            DispatchQueue.main.async { [weak self] in self?.dismiss?() }
+                        }
+                        return false
+                    }
+                    guard window.isKeyWindow, event.keyCode == Self.fKey,
+                          event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+                          let find = self.find else { return false }
+                    find()
+                    return true
+                } ? nil : event
+            }
+        }
+
+        func stop() {
+            if let token = registration.token { NSEvent.removeMonitor(token) }
+            registration.token = nil
+        }
+
+        /// Own the token outside the actor-isolated coordinator so deinit can also remove it.
+        private final class Registration {
+            var token: Any?
+            deinit { if let token { NSEvent.removeMonitor(token) } }
+        }
+
+        /// AppKit calls a local monitor on the main thread.
+        private struct Press: @unchecked Sendable { let event: NSEvent }
+    }
+}
+
 /// The field of the capsule: no bezel and no background, the capsule behind it is the surface.
-private final class CapsuleSearchField: NSSearchField {
+final class CapsuleSearchField: NSSearchField {
+    var focusRequest = 0 {
+        didSet { focusWhenMounted() }
+    }
+    private var servedFocusRequest = 0
+
     override class var cellClass: AnyClass? {
         get { CapsuleSearchFieldCell.self }
         set {}
@@ -190,6 +163,28 @@ private final class CapsuleSearchField: NSSearchField {
     }
 
     required init?(coder: NSCoder) { fatalError("CapsuleSearchField is built in code") }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusWhenMounted()
+    }
+
+    private func focusWhenMounted() {
+        guard let window, focusRequest != 0, focusRequest != servedFocusRequest else { return }
+        // SwiftUI may mount the field before attaching it to a window. Wait for the attachment and leave the
+        // layout pass before taking focus; if it closed in the meantime, do not focus the detached field.
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window, self.window === window,
+                  self.focusRequest != 0, self.focusRequest != self.servedFocusRequest else { return }
+            self.servedFocusRequest = self.focusRequest
+            self.focusSearch()
+        }
+    }
+
+    func focusSearch() {
+        if currentEditor() == nil { window?.makeFirstResponder(self) }
+        currentEditor()?.selectAll(nil)
+    }
 }
 
 /// The cell of that field: the glyph, the text and the clear button stand inside the capsule's round ends, and the

@@ -4,8 +4,8 @@ import HelmTestSupport
 import HelmUI
 @testable import HelmApp
 
-/// **A page mounted under the header row of the card** — the fixture of the families that type into the
-/// search field the row draws.
+/// **A page mounted under the header row of the card** — the fixture that types into the inline search field.
+/// It opts out of the collapsed default so tests that send text directly start with a mounted editor.
 ///
 /// The row is the one the settings window draws (`helmCardHeader`, `HelmCardHeader.swift`), with
 /// `helmHeaderInCard` set the way `makeShell` sets it, so a page declares into the preference the row reads
@@ -25,7 +25,9 @@ struct LivePageUnderTheHeaderFixture {
         mount = MountedRender(view.frame(maxWidth: .infinity, maxHeight: .infinity)
                                   .environment(\.helmHeaderInCard, true)
                                   .helmCardHeader(symbol: identity.symbol, tint: identity.tint,
-                                                  title: identity.title, status: identity.status),
+                                                  title: identity.title, status: identity.status)
+                                  .environment(\.helmHeaderChoices, HelmHeaderChoices(
+                                      pageBar: .moduleName, tabLabels: .text, collapseSearch: false)),
                               width: width, height: height, appearance: appearance)
     }
 

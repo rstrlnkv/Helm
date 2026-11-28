@@ -33,6 +33,24 @@ final class TheHeaderChoicesAreSettingsAgainTests: XCTestCase {
         XCTAssertTrue(AppSettings.alwaysCollapseSearch(in: app))
     }
 
+    func testSearchDefaultsToCompactWithoutWritingAChoice() {
+        let store = InMemoryKeyValueStore()
+        let app = AppSettings.store.over(store)
+        XCTAssertTrue(AppSettings.alwaysCollapseSearch(in: app), "an absent setting must read as compact")
+        XCTAssertTrue(HelmHeaderChoices.standard.collapseSearch, "the unconfigured header must also be compact")
+        XCTAssertTrue(HelmHeaderChoices(pageBar: .moduleName, tabLabels: .text).collapseSearch)
+        XCTAssertNil(store.raw["module.app.alwaysCollapseSearch"], "reading the default must not record a choice")
+    }
+
+    func testAStoredWideSearchOptOutIsNotOverwrittenByTheDefault() {
+        let store = InMemoryKeyValueStore()
+        let app = AppSettings.store.over(store)
+        store.raw["module.app.alwaysCollapseSearch"] = false
+        ObsoleteDefaults.purge(from: store)
+        XCTAssertFalse(AppSettings.alwaysCollapseSearch(in: app), "an explicit false is not an absent choice")
+        XCTAssertEqual(store.raw["module.app.alwaysCollapseSearch"] as? Bool, false)
+    }
+
     func testTheLongGoneFourthSpellingReadsAsText() {
         XCTAssertEqual(HeaderTabLabels(stored: "iconsNamingSelected"), .text)
         XCTAssertEqual(PageBarStyle(stored: "nonsense"), .moduleName)
@@ -47,12 +65,13 @@ final class TheHeaderChoicesAreSettingsAgainTests: XCTestCase {
         defer { NotificationCenter.default.removeObserver(token) }
         AppSettings.setPageBarStyle(.moduleName, in: app)
         AppSettings.setTabLabels(.text, in: app)
-        AppSettings.setAlwaysCollapseSearch(false, in: app)
+        AppSettings.setAlwaysCollapseSearch(true, in: app)
         XCTAssertEqual(posted.value, 0, "writing the value already read posted a change")
         AppSettings.setPageBarStyle(.windowTitle, in: app)
         AppSettings.setTabLabels(.iconsAndText, in: app)
-        AppSettings.setAlwaysCollapseSearch(true, in: app)
+        AppSettings.setAlwaysCollapseSearch(false, in: app)
         XCTAssertEqual(posted.value, 3)
+        XCTAssertEqual(store.raw["module.app.alwaysCollapseSearch"] as? Bool, false)
         XCTAssertTrue(AppSettings.headerChoices.collapseSearch == AppSettings.alwaysCollapseSearch)
         XCTAssertEqual(AppSettings.pageBarStyle(in: app), .windowTitle)
     }

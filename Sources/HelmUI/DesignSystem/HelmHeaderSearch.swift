@@ -1,53 +1,31 @@
 import SwiftUI
 
-/// **The page's search in the header row: a 36 pt capsule holding an unbezeled `NSSearchField`, 283 wide, or, under
-/// Always Collapse Search, a 36 pt magnifier while it rests**
-/// (Architecture/ThePageHeader.md § The row's choices and its menu).
-///
-/// Return is the only thing that submits: `sendsWholeSearchString` makes the keystrokes reach the page through the
-/// binding alone, `sendsActionOnEndEditing` off keeps focus moving elsewhere from firing the action, and
-/// `recentsAutosaveName` nil keeps no history of what was typed. `SettingsWindow.minSize` is measured with the open
-/// width.
-///
-/// While it rests the field stays mounted, so the binding keeps working, but it is invisible, out of hit-testing
-/// and out of accessibility; the magnifier carries the field's name. Only the slot's width moves, by
-/// `HelmMotion.interface`, which Reduce Motion cuts.
+/// The magnifier becomes an editor in the same toolbar row. The layout can fold the tabs and give the field
+/// less than its ideal width without losing the query or taking focus away.
 struct HelmHeaderSearch: View {
     /// The Kit's Search Field (Figma 8:102), the owner's size. The Log page's French prompt reads uncut in it; no other prompt was measured.
     nonisolated static let width: CGFloat = 283
-
-    /// **The one rest predicate.** The search rests as a magnifier only while the setting is on, nobody has opened it
-    /// (`isOpen`: a press, ⌘F, or the editor being up) and it holds no query: a query is never hidden behind a glyph.
-    nonisolated static func rests(alwaysCollapse: Bool, isOpen: Bool, hasQuery: Bool) -> Bool {
-        alwaysCollapse && !isOpen && !hasQuery
-    }
+    nonisolated static let minimumEditorWidth: CGFloat = 120
 
     let search: HelmHeaderQuery
     @Environment(\.helmBarAppearance) private var appearance
     @Environment(\.helmHeaderChoices) private var choices
-    @State private var isOpen = false
-    @State private var focusRequests = 0
+    @State private var showsEditor = false
+    @State private var focusRequest = 0
 
-    var body: some View {
-        let rests = Self.rests(alwaysCollapse: choices.collapseSearch, isOpen: isOpen,
-                               hasQuery: !search.text.wrappedValue.isEmpty)
-        slot(rests: rests).helmBarCapsule(appearance, glass: .regular.interactive())
+    init(search: HelmHeaderQuery) { self.search = search }
+
+    private var mode: HeaderSearchMode {
+        if showsEditor { return .editing }
+        return choices.collapseSearch ? .button : .automatic
     }
 
-    private func slot(rests: Bool) -> some View {
-        ZStack(alignment: .leading) {
-            HelmHeaderSearchField(search: search, isOpen: $isOpen, focusRequests: $focusRequests,
-                                  collapses: choices.collapseSearch, rests: rests)
-                .frame(width: Self.width, height: HelmHeaderActions.side)
-                .opacity(rests ? 0 : 1)
-                .allowsHitTesting(!rests)
-                .accessibilityHidden(rests)
-            if rests {
-                Button {
-                    isOpen = true
-                    focusRequests += 1
-                } label: {
-                    Image(systemName: "magnifyingglass")
+    var body: some View {
+        GeometryReader { proxy in
+            if proxy.size.width <= HelmHeaderActions.side {
+                let query = search.text.wrappedValue
+                Button(action: openEditor) {
+                    Image(systemName: query.isEmpty ? "magnifyingglass" : "magnifyingglass.circle.fill")
                         .font(.system(size: 13, weight: .medium))
                         .imageScale(.large)
                         .frame(width: HelmHeaderActions.side, height: HelmHeaderActions.side)
@@ -55,13 +33,33 @@ struct HelmHeaderSearch: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(HelmA11y.searchField)
+                .accessibilityValue(Text(verbatim: query), isEnabled: !query.isEmpty)
                 .help(HelmA11y.searchField)
+                .helmBarCapsule(appearance, glass: .regular.interactive())
+                .background {
+                    HelmHeaderSearchAnchor(find: openEditor).accessibilityHidden(true)
+                }
+            } else {
+                editor
+                    .frame(width: proxy.size.width, height: HelmHeaderActions.side)
+                    .helmBarCapsule(appearance, glass: .regular.interactive())
             }
         }
-        .frame(width: rests ? HelmHeaderActions.side : Self.width, height: HelmHeaderActions.side, alignment: .leading)
-        // The field is wider than the slot while it opens and closes; the mask is the capsule, outset a little
-        // when open so the focus ring (drawn outside the field) is not cut.
-        .mask { Capsule().padding(rests ? 0 : -8) }
-        .animation(HelmMotion.interface, value: rests)
+        .layoutValue(key: HeaderRoleKey.self, value: .search)
+        .layoutValue(key: HeaderSearchModeKey.self, value: mode)
+    }
+
+    private var editor: HelmHeaderSearchField {
+        let dismiss: (() -> Void)? = showsEditor ? { dismissEditor() } : nil
+        return HelmHeaderSearchField(search: search, focusRequest: showsEditor ? focusRequest : 0, dismiss: dismiss)
+    }
+
+    private func openEditor() {
+        showsEditor = true
+        focusRequest += 1
+    }
+
+    private func dismissEditor() {
+        if showsEditor { showsEditor = false }
     }
 }

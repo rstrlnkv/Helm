@@ -1,8 +1,8 @@
 import AppKit
 import HelmUI
 
-/// **The settings window's `NSToolbar`, worn under both looks; it carries one thing: the page's tabs, under Liquid
-/// Glass** (the owner's decision). The tabs are the system's own `NSSegmentedControl`, so they get the press-and-hold
+/// **The settings window's `NSToolbar`, worn under both looks, carries the expanded strip under Liquid Glass.**
+/// The tabs are the system's own `NSSegmentedControl`, so they get the press-and-hold
 /// lens that nothing outside a toolbar draws. The name, status, actions and search stay in the card's row
 /// (`helmCardHeader`); under Flat the toolbar has no items and the row draws the tabs.
 ///
@@ -26,7 +26,7 @@ import HelmUI
 /// The viewer also swallows clicks, so the item's width is exactly the control's, and there is no trailing ghost
 /// item: it would kill the button at the right.
 ///
-/// **The items are in the toolbar only while a page declares tabs**: an item whose `isHidden` goes false is zoomed in
+/// **The items are in the toolbar only while the header declares an expanded Glass strip**: an item whose `isHidden` goes false is zoomed in
 /// from small by the toolbar (measured on video, about 4 frames; no transaction, animation context, layout pass or
 /// layer change stops it), while an item inserted shows at full size in one frame. So no declaration leaves the toolbar
 /// without items, a declaration holds the spacer and the tabs, in that order.

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// **The numbers of a tab, which the Flat strip draws and the toolbar's strip is measured from** (`HelmTabsMetrics`):
@@ -19,7 +20,7 @@ public enum HelmTabNumbers {
     public static let dimmed = 0.4
 }
 
-/// **The page's tabs in the header row: always whole, never folded.** Labelled by their word, a glyph or both
+/// **The expanded strip:** the page's full tab labels, a glyph or both
 /// (`HeaderTabLabels`, `HelmHeaderChoices`).
 ///
 /// Under `.flat` a plate of `HelmSurface.barPlate` holds the tabs and the pick is `HelmSurface.barPick`. Under
@@ -117,7 +118,7 @@ public struct HelmHeaderTabs: View {
         .contentShape(Capsule())
     }
 
-    /// Never cut: a tab keeps its whole word, and `SettingsWindow.minSize` is measured with it. The selected tab
+    /// The expanded strip keeps each tab's whole word. The selected tab
     /// reads by its ink as well as by its pick, (`.labelColor` over `.secondaryLabelColor`); the Kit's one weight,
     /// Regular, for every state, so a pick does not change a width.
     private func word(_ tab: HelmHeaderTab, _ ink: Color) -> some View {
@@ -138,5 +139,113 @@ public struct HelmHeaderTabs: View {
             shown = tab.id
         }
         selection.wrappedValue = tab.id
+    }
+}
+
+/// The same selection in a native menu when there is no room for the whole strip.
+struct HelmHeaderTabMenu: View {
+    /// The 36 pt control plus the same inset used at either end of the tab pills.
+    static let minimumWidth = HelmHeaderActions.side + 2 * HelmTabNumbers.segmentPadding
+    /// The borderless pop-up's intrinsic width less its title at the tab font:
+    /// about 20 pt on macOS, rounded up to allow for the system arrows.
+    private static let chromeWidth: CGFloat = 22
+
+    static func preferredWidth(for tabs: [HelmHeaderTab]) -> CGFloat {
+        let label = tabs.map {
+            HelmTabsMetrics.word($0) + ($0.needsAttention ? HelmPickerWidth.symbolCost : 0)
+        }.max() ?? 0
+        return max(minimumWidth, label + chromeWidth + 2 * HelmTabNumbers.segmentPadding)
+    }
+
+    let width: CGFloat
+    let tabs: [HelmHeaderTab]
+    let selection: Binding<String>
+    let enabled: Bool
+
+    @Environment(\.helmBarAppearance) private var appearance
+
+    var body: some View {
+        TabPopUp(tabs: tabs, selection: selection, enabled: enabled)
+            .padding(.horizontal, HelmTabNumbers.segmentPadding)
+            .frame(width: width, height: HelmHeaderActions.side)
+            .helmBarCapsule(appearance)
+    }
+}
+
+/// Use the AppKit pop-up directly. On macOS the SwiftUI menu bridge can
+/// expand a toggle into multiple rows instead of one checked item per tab.
+private struct TabPopUp: NSViewRepresentable {
+    let tabs: [HelmHeaderTab]
+    let selection: Binding<String>
+    let enabled: Bool
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: false)
+        button.isBordered = false
+        button.font = .systemFont(ofSize: HelmTabNumbers.wordSize)
+        button.cell?.lineBreakMode = .byTruncatingTail
+        button.autoenablesItems = false
+        button.target = context.coordinator
+        button.action = #selector(Coordinator.choose(_:))
+        return button
+    }
+
+    // AppKit's intrinsic width describes the whole selected label. The header
+    // allocates the actual width; the native view must not draw over the insets.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSPopUpButton, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? nsView.intrinsicContentSize.width, height: HelmHeaderActions.side)
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.selection = selection
+        let options = tabs.map { tab in
+            Option(id: tab.id, title: tab.title, attention: tab.needsAttention, note: tab.attentionNote)
+        }
+        if coordinator.options != options {
+            coordinator.options = options
+            button.removeAllItems()
+            // Let the pop-up configure its selection actions. Insert stable IDs first:
+            // AppKit de-duplicates titles, but two localized labels need not be unique.
+            button.addItems(withTitles: options.map(\.id))
+            for (item, option) in zip(button.itemArray, options) {
+                item.title = option.title
+                item.representedObject = option.id
+                item.toolTip = option.note
+                if option.attention {
+                    item.image = NSImage(systemSymbolName: "exclamationmark.circle", accessibilityDescription: option.note)
+                }
+            }
+        }
+        let index = options.firstIndex { $0.id == selection.wrappedValue } ?? 0
+        if options.indices.contains(index) {
+            button.selectItem(at: index)
+            button.toolTip = options[index].note ?? options[index].title
+            button.setAccessibilityHelp(options[index].note)
+        }
+        button.isEnabled = enabled
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(selection: selection) }
+
+    struct Option: Equatable {
+        let id: String
+        let title: String
+        let attention: Bool
+        let note: String?
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        var options: [Option] = []
+        var selection: Binding<String>
+
+        init(selection: Binding<String>) { self.selection = selection }
+
+        @objc func choose(_ button: NSPopUpButton) {
+            guard button.isEnabled, let id = button.selectedItem?.representedObject as? String else { return }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { selection.wrappedValue = id }
+        }
     }
 }

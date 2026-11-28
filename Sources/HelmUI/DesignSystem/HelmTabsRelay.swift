@@ -25,9 +25,9 @@ public struct HelmTabsDeclaration {
     }
 }
 
-/// **The window's ear for the tabs.** Every call names its `owner`, one per mounted header row: the pane's root is
-/// rebuilt on a change of language (`RebuiltOnLanguageChange`), and the row mints a new owner each time the look
-/// leaves Glass, since the relay's dismantle retires the old one for good. The old row's late call, `release`
+/// **The window's ear for the tabs.** Every call names its `owner`, one per mounted tab group: the pane's root is
+/// rebuilt on a change of language (`RebuiltOnLanguageChange`), and leaving Glass or the tab group retires its owner.
+/// Resizing keeps that owner; the compact group hands over no native declaration. The old group's late call, `release`
 /// included, must not clear what the new one declared.
 public struct HelmTabsSink {
     public let declare: @MainActor (_ owner: UUID, _ declaration: HelmTabsDeclaration?) -> Void
@@ -135,6 +135,7 @@ struct HelmTabsRelay: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.target = target
         guard let content, !content.tabs.isEmpty, let binding = content.selectedTab else {
             target.sink.declare(target.owner, nil)
             return
@@ -147,7 +148,6 @@ struct HelmTabsRelay: NSViewRepresentable {
                 transaction.disablesAnimations = true
                 withTransaction(transaction) { binding.wrappedValue = id }
             }))
-        context.coordinator.target = target
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {

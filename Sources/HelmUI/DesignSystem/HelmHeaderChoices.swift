@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// **The three stored choices about the settings window's header row that the row itself draws by: whether the
-/// page's name wears its plate, how its tabs are labelled, and whether its search rests as a magnifier.**
+/// page's name wears its plate, how its tabs are labelled, and whether its search stays a magnifier.**
 ///
 /// The keys and raw values are deployed data and do not change. Not sealed: nothing unattended reads any
 /// (`AppSettings.pageBarStyle`, `AppSettings.tabLabels`, `AppSettings.alwaysCollapseSearch`).
@@ -42,17 +42,17 @@ public enum HeaderTabLabels: String, CaseIterable, Sendable {
 public struct HelmHeaderChoices: Equatable, Sendable {
     public var pageBar: PageBarStyle
     public var tabLabels: HeaderTabLabels
-    /// "Always Collapse Search": the page's search rests as a magnifier unless it holds a query or is being edited.
+    /// "Always Collapse Search": the page's search uses a magnifier even where an inline search would fit.
     public var collapseSearch: Bool
 
-    public init(pageBar: PageBarStyle, tabLabels: HeaderTabLabels, collapseSearch: Bool = false) {
+    public init(pageBar: PageBarStyle, tabLabels: HeaderTabLabels, collapseSearch: Bool = true) {
         self.pageBar = pageBar
         self.tabLabels = tabLabels
         self.collapseSearch = collapseSearch
     }
 
     /// What a view mounted with nobody having set a choice gets.
-    public static let standard = HelmHeaderChoices(pageBar: .moduleName, tabLabels: .text, collapseSearch: false)
+    public static let standard = HelmHeaderChoices(pageBar: .moduleName, tabLabels: .text)
 }
 
 extension Notification.Name {

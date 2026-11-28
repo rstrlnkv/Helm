@@ -10,7 +10,7 @@ import HelmAppStrings
 /// `ShellContentView`. Each of the two hosts a SwiftUI view; a shared
 /// `SettingsModel` carries the selection between them.
 ///
-/// **The header row is the card's, and only the page tabs are a system toolbar item, under Glass**
+/// **The header row is the card's, and only the expanded tabs are a system toolbar item, under Glass**
 /// (Architecture/TheSettingsWindow.md, Architecture/ThePageHeader.md § How the page reaches the toolbar).
 @MainActor final class SettingsWindow: NSObject, NSWindowDelegate {
     private let window: NSWindow
@@ -20,11 +20,9 @@ import HelmAppStrings
     /// One size for every page. Switching pages must never resize the window
     /// under the user's cursor; the size they pick is remembered instead.
     ///
-    /// The width is `minSize` and a margin of 4. It also clears the pages
-    /// that ask most of the pane: Homebrew's densest row, and Disk's bar, which
-    /// needs 800 pt of pane before the scan statement shows
-    /// (`DiskLayout.barWithStatement`); nothing would suggest widening the
-    /// window to reveal it.
+    /// The starting width has room for the busiest pages, including the scan statement
+    /// that Disk shows only on a wide pane (`DiskLayout.barWithStatement`). It is not
+    /// a minimum: the header and page reflow as the user narrows the window.
     ///
     /// Not private: `SidebarComposerSheet` caps itself at this height, because
     /// a sheet is drawn inside this window and the window's own content is the
@@ -33,18 +31,10 @@ import HelmAppStrings
     /// The height is the owner's decision: it holds the composer with every
     /// module listed.
     nonisolated static let defaultSize = NSSize(width: 1211, height: 760)
-    /// Below this the Log page's header row, the fullest one, no longer fits the card in German with its tabs
-    /// labelled by glyph and word (`HeaderTabLabels.iconsAndText`, the widest of the three labellings).
-    ///
-    /// **1207 is that row in German at the default sidebar** (`ShellGeometry.defaultSidebarWidth`, 200, which
-    /// nothing in the window changes): «Einstellungen», the tabs «Grundlagen | Protokoll | Über Helm» each with its
-    /// glyph, five actions and the search at `HelmHeaderSearch.width`, read from `HelmReadout ax` frames with
-    /// `-module.app.toolbarSwitcherStyle iconsAndText`. The name and the tab group are what change with the
-    /// language, and German's are the widest of the eight (426). The rest is the same in all eight: 14 + 24 plate
-    /// + 12 + the name + 36 (`HeaderRowLayout.nameGap`: 12, 12, 12) + the tabs + 8 + 471 (five 36 pt actions, 8,
-    /// the search's 283) + 10, which is 575 + 426 = 1001; the card is the window less 200 of sidebar and 4 of
-    /// window inset, so 1205, and 2 more for a frame rounded to whole points. The search cannot give way instead.
-    private static let minSize = NSSize(width: 1207, height: 540)
+    /// The expanded sidebar and card inset leave a 736 pt pane. This keeps the widest
+    /// measured Duplicates row (721 pt, French) usable. The header's expanded controls
+    /// no longer set the window's minimum: tabs can move into a menu.
+    private static let minSize = NSSize(width: 940, height: 540)
 
     /// The header row's band is the running system's decision (`HelmBandChoice.running`), handed to the pane.
     init(host: ModuleHost) {

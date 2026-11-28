@@ -262,8 +262,7 @@ public struct HelmPageHeader<Trailing: View>: View {
                     .font(HelmText.plateTitle)
                     .tracking(-0.2)
                     .lineLimit(1)
-                    // The name does not give way, nor do the tabs and the search beside it: the window's minimum
-                    // width (`SettingsWindow.minSize`) is measured on the Log page, the fullest row, in every language.
+                    // Keep the name readable as the row compacts the controls beside it.
                     .fixedSize(horizontal: true, vertical: false)
                 if let status {
                     if status.active {
