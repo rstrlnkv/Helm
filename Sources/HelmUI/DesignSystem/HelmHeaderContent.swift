@@ -163,6 +163,8 @@ public struct HelmHeaderContent {
     /// rather than folded into one, for the reason a lone `Binding` never
     /// says whether there is anything to select from.
     public var selectedTab: Binding<String>?
+    /// The Log keeps its switcher next to its filters rather than centred in the row.
+    public var tabsBesideActions = false
     /// Dims the whole tab strip (Uninstaller's review step), not one tab.
     var tabsEnabled: Bool
     public var actions: [HelmHeaderAction]

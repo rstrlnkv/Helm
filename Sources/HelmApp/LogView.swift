@@ -133,12 +133,13 @@ struct LogView: View {
 
     /// **What the page asks of the header row**, in one place:
     /// `levelHeaderContent` as it stands when no tabs were handed; with
-    /// `settingsTabs`, those tabs and the level as the first action.
+    /// `settingsTabs`, those tabs beside the actions and the level as the first action.
     private func headerContent(_ page: LogPresentation) -> HelmHeaderContent {
         var content = levelHeaderContent(page)
         guard let settingsTabs else { return content }
         content.tabs = settingsTabs.tabs
         content.selectedTab = settingsTabs.selectedTab
+        content.tabsBesideActions = true
         content.actions.insert(levelAction, at: 0)
         return content
     }

@@ -62,7 +62,7 @@ private struct CardHeader: ViewModifier {
 }
 
 /// Tabs, then actions and search, in that order; each only where the page declared it. The tabs are the row's
-/// own part (`HeaderRole.tabs`, centred by `HeaderRowLayout`), the actions and the search two runs on the right, which the
+/// own part (`HeaderRole.tabs`, placed by `HeaderRowLayout`), the actions and the search two runs on the right, which the
 /// layout packs `HelmHeaderActions.gap` apart.
 private struct HelmHeaderControls: View {
     let content: HelmHeaderContent?
@@ -117,7 +117,9 @@ private struct AdaptiveHeaderTabs: View {
         }
         .onChange(of: look) { _, now in if now != .liquidGlass { owner = UUID() } }
         .layoutValue(key: HeaderRoleKey.self, value: .tabs)
-        .layoutValue(key: HeaderTabWidths.self, value: .init(strip: width, menu: HelmHeaderTabMenu.preferredWidth(for: content.tabs)))
+        .layoutValue(key: HeaderTabLayout.self, value: .init(strip: width,
+                                                           menu: HelmHeaderTabMenu.preferredWidth(for: content.tabs),
+                                                           besideActions: content.tabsBesideActions))
     }
 }
 
@@ -128,9 +130,10 @@ struct HeaderRoleKey: LayoutValueKey {
     static let defaultValue = HeaderRole.run
 }
 
-private struct HeaderTabWidths: LayoutValueKey {
+private struct HeaderTabLayout: LayoutValueKey {
     let strip: CGFloat
     let menu: CGFloat
+    let besideActions: Bool
     static let defaultValue: Self? = nil
 }
 
@@ -141,7 +144,7 @@ struct HeaderSearchModeKey: LayoutValueKey {
 }
 
 /// **The row's parts: the name's side, the tab strip, and the runs (the actions, then the search) — the strip centred
-/// on the card's row, giving way to either neighbour** (Architecture/ThePageHeader.md § The row's geometry). `shift`
+/// on the card's row unless the page places it beside the runs** (Architecture/ThePageHeader.md § The row's geometry). `shift`
 /// is how far the card's centre lies right of this layout's own, since the row's insets are not equal (`CardHeader`).
 /// The run's width is the room of every declared action, hidden or not, so the strip does not jump between one
 /// page's tabs. If the strip does not fit between the name and the runs, the tabs take a menu's width instead.
@@ -151,7 +154,7 @@ struct HeaderRowLayout: Layout {
 
     private struct Parts {
         let name: CGSize
-        let tabs: HeaderTabWidths?
+        let tabs: HeaderTabLayout?
         let actions: [CGSize]
         let search: HeaderSearchMode?
     }
@@ -160,7 +163,7 @@ struct HeaderRowLayout: Layout {
         func size(_ role: HeaderRole) -> [CGSize] {
             subviews.filter { $0[HeaderRoleKey.self] == role }.map { $0.sizeThatFits(.unspecified) }
         }
-        let tabs = subviews.first { $0[HeaderRoleKey.self] == .tabs }?[HeaderTabWidths.self]
+        let tabs = subviews.first { $0[HeaderRoleKey.self] == .tabs }?[HeaderTabLayout.self]
         let search = subviews.first { $0[HeaderRoleKey.self] == .search }?[HeaderSearchModeKey.self]
         return Parts(name: size(.name).first ?? .zero, tabs: tabs, actions: size(.run), search: search)
     }
@@ -229,7 +232,8 @@ struct HeaderRowLayout: Layout {
         let latest = right - strip
         let earliest = bounds.minX + p.name.width + Self.nameGap
         let centred = bounds.midX + shift - strip / 2
-        tabs.place(at: CGPoint(x: max(earliest, min(centred, latest)), y: bounds.midY), anchor: anchor,
+        let preferred = p.tabs?.besideActions == true && widths.runs > 0 ? latest : centred
+        tabs.place(at: CGPoint(x: max(earliest, min(preferred, latest)), y: bounds.midY), anchor: anchor,
                    proposal: ProposedViewSize(width: strip, height: HelmTabsMetrics.height))
     }
 }

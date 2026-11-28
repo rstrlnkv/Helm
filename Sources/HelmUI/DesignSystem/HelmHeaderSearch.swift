@@ -11,7 +11,7 @@ struct HelmHeaderSearch: View {
     @Environment(\.helmBarAppearance) private var appearance
     @Environment(\.helmHeaderChoices) private var choices
     @State private var showsEditor = false
-    @State private var focusRequest = 0
+    @State private var focusRequest: UUID?
 
     init(search: HelmHeaderQuery) { self.search = search }
 
@@ -22,44 +22,52 @@ struct HelmHeaderSearch: View {
 
     var body: some View {
         GeometryReader { proxy in
-            if proxy.size.width <= HelmHeaderActions.side {
-                let query = search.text.wrappedValue
-                Button(action: openEditor) {
-                    Image(systemName: query.isEmpty ? "magnifyingglass" : "magnifyingglass.circle.fill")
-                        .font(.system(size: 13, weight: .medium))
-                        .imageScale(.large)
-                        .frame(width: HelmHeaderActions.side, height: HelmHeaderActions.side)
-                        .contentShape(Rectangle())
+            GlassEffectContainer {
+                Group {
+                    if proxy.size.width <= HelmHeaderActions.side {
+                        magnifier
+                    } else {
+                        editor.frame(width: proxy.size.width, height: HelmHeaderActions.side)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(HelmA11y.searchField)
-                .accessibilityValue(Text(verbatim: query), isEnabled: !query.isEmpty)
-                .help(HelmA11y.searchField)
-                .helmBarCapsule(appearance, glass: .regular.interactive())
-                .background {
-                    HelmHeaderSearchAnchor(find: openEditor).accessibilityHidden(true)
-                }
-            } else {
-                editor
-                    .frame(width: proxy.size.width, height: HelmHeaderActions.side)
-                    .helmBarCapsule(appearance, glass: .regular.interactive())
+                // Change the surface, not the identity of the AppKit editor it carries.
+                .background(appearance == .flat ? HelmSurface.barPlate : .clear, in: Capsule())
+                .glassEffect(appearance == .liquidGlass ? .regular.interactive() : .identity, in: Capsule())
             }
         }
         .layoutValue(key: HeaderRoleKey.self, value: .search)
         .layoutValue(key: HeaderSearchModeKey.self, value: mode)
     }
 
+    private var magnifier: some View {
+        let query = search.text.wrappedValue
+        return Button(action: openEditor) {
+            Image(systemName: query.isEmpty ? "magnifyingglass" : "magnifyingglass.circle.fill")
+                .font(.system(size: 13, weight: .medium))
+                .imageScale(.large)
+                .frame(width: HelmHeaderActions.side, height: HelmHeaderActions.side)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(HelmA11y.searchField)
+        .accessibilityValue(Text(verbatim: query), isEnabled: !query.isEmpty)
+        .help(HelmA11y.searchField)
+        .background { HelmHeaderSearchAnchor(find: openEditor).accessibilityHidden(true) }
+    }
+
     private var editor: HelmHeaderSearchField {
         let dismiss: (() -> Void)? = showsEditor ? { dismissEditor() } : nil
-        return HelmHeaderSearchField(search: search, focusRequest: showsEditor ? focusRequest : 0, dismiss: dismiss)
+        return HelmHeaderSearchField(search: search, focusRequest: focusRequest,
+                                     find: openEditor, beginEditing: { showsEditor = true }, dismiss: dismiss)
     }
 
     private func openEditor() {
         showsEditor = true
-        focusRequest += 1
+        focusRequest = UUID()
     }
 
     private func dismissEditor() {
-        if showsEditor { showsEditor = false }
+        showsEditor = false
+        focusRequest = nil
     }
 }

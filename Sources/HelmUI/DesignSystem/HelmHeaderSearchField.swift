@@ -3,7 +3,9 @@ import SwiftUI
 
 struct HelmHeaderSearchField: NSViewRepresentable {
     let search: HelmHeaderQuery
-    let focusRequest: Int
+    let focusRequest: UUID?
+    let find: () -> Void
+    let beginEditing: () -> Void
     let dismiss: (() -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(search) }
@@ -17,8 +19,9 @@ struct HelmHeaderSearchField: NSViewRepresentable {
         field.target = context.coordinator
         field.action = #selector(Coordinator.submitted(_:))
         field.setAccessibilityLabel(HelmA11y.searchField)
-        context.coordinator.shortcut.watch(field, dismissesOutside: true)
-        context.coordinator.shortcut.find = { [weak field] in field?.focusSearch() }
+        let shortcut = context.coordinator.shortcut
+        shortcut.watch(field, dismissesOutside: true)
+        field.willResize = { [weak shortcut] in shortcut?.invalidateDismissal() }
         return field
     }
 
@@ -31,7 +34,19 @@ struct HelmHeaderSearchField: NSViewRepresentable {
         // The newest declaration each time: the closures a page hands up are cut from the page's state of this body.
         coordinator.search = search
         coordinator.dismiss = dismiss
-        coordinator.shortcut.dismiss = dismiss
+        coordinator.shortcut.find = find
+        coordinator.shortcut.dismiss = { [weak coordinator, weak field] in
+            guard let field else { return }
+            coordinator?.endEditing(in: field)
+        }
+        field.didFocus = { [weak field, weak coordinator] in
+            guard let coordinator else { return }
+            coordinator.shortcut.invalidateDismissal()
+            coordinator.shortcut.afterEvent { [weak field] in
+                guard let field, field.window != nil, field.currentEditor() != nil else { return }
+                beginEditing()
+            }
+        }
         field.placeholderString = search.prompt
         field.setAccessibilityLabel(HelmA11y.searchField)
 
@@ -59,10 +74,29 @@ struct HelmHeaderSearchField: NSViewRepresentable {
             search.text.wrappedValue = field.stringValue
         }
 
+        func controlTextDidEndEditing(_ obj: Notification) {
+            guard let field = obj.object as? NSSearchField,
+                  !shortcut.tracksOutsidePress else { return }
+            // Tab or another responder takes focus. Do not reflow during the responder change.
+            shortcut.afterEvent { [weak self, weak field] in
+                guard let field, field.window != nil, !field.inLiveResize, field.currentEditor() == nil else { return }
+                self?.dismiss?()
+            }
+        }
+
         /// Escape collapses an empty field. With a query, let the search field clear it first.
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-            guard let dismiss, commandSelector == #selector(NSResponder.cancelOperation(_:)),
+            guard dismiss != nil, commandSelector == #selector(NSResponder.cancelOperation(_:)),
                   textView.string.isEmpty else { return false }
+            return endEditing(in: control)
+        }
+
+        @discardableResult
+        func endEditing(in field: NSControl) -> Bool {
+            guard let dismiss else { return false }
+            // With the wide-field preference, dismissing can leave the same view mounted.
+            if field.currentEditor() != nil, field.window?.makeFirstResponder(nil) != true { return false }
+            shortcut.invalidateDismissal()
             dismiss()
             return true
         }
@@ -101,34 +135,74 @@ struct HelmHeaderSearchAnchor: NSViewRepresentable {
         var find: (() -> Void)?
         var dismiss: (() -> Void)?
         private let registration = Registration()
+        private var outsidePressFrame: CGRect?
+        private var interaction = 0
+        var tracksOutsidePress: Bool { outsidePressFrame != nil }
 
         func watch(_ view: NSView, dismissesOutside: Bool = false) {
             stop()
-            let mask: NSEvent.EventTypeMask = dismissesOutside ? [.keyDown, .leftMouseUp] : .keyDown
+            let mask: NSEvent.EventTypeMask = dismissesOutside
+                ? [.keyDown, .leftMouseDown, .leftMouseDragged, .leftMouseUp] : .keyDown
             registration.token = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self, weak view] event in
                 let press = Press(event: event)
                 return MainActor.assumeIsolated {
-                    guard let self, let view, let window = view.window, press.event.window === window else { return false }
+                    guard let self, let view, let window = view.window else { return false }
                     let event = press.event
-                    if event.type == .leftMouseUp {
-                        if !view.bounds.contains(view.convert(event.locationInWindow, from: nil)) {
-                            // Let the clicked control finish before collapsing search moves it.
-                            DispatchQueue.main.async { [weak self] in self?.dismiss?() }
+                    if event.type == .leftMouseDown || event.type == .leftMouseDragged {
+                        self.outsidePressFrame = nil
+                        if event.type == .leftMouseDown, event.window === window, !view.inLiveResize,
+                           Self.isOutsideEditor(event, in: window, view: view) {
+                            self.outsidePressFrame = window.frame
                         }
                         return false
                     }
-                    guard window.isKeyWindow, event.keyCode == Self.fKey,
+                    if event.type == .leftMouseUp {
+                        defer { self.outsidePressFrame = nil }
+                        // AppKit can consume drags in its window tracking loop without calling the monitor.
+                        if self.outsidePressFrame == window.frame, event.window === window, !view.inLiveResize,
+                           Self.isOutsideEditor(event, in: window, view: view) {
+                            // Let the clicked control finish before collapsing search moves it.
+                            self.afterEvent { [weak self, weak view, weak window] in
+                                guard let view, let window, view.window === window else { return }
+                                self?.dismiss?()
+                            }
+                        }
+                        return false
+                    }
+                    guard event.window === window, window.isKeyWindow, event.keyCode == Self.fKey,
                           event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
                           let find = self.find else { return false }
+                    self.invalidateDismissal()
                     find()
                     return true
                 } ? nil : event
             }
         }
 
+        private static func isOutsideEditor(_ event: NSEvent, in window: NSWindow, view: NSView) -> Bool {
+            // An event addressed to this window can still land outside its frame, e.g. an activation press.
+            let point = event.locationInWindow
+            return window.frame.contains(window.convertPoint(toScreen: point)) &&
+                !view.bounds.contains(view.convert(point, from: nil))
+        }
+
         func stop() {
             if let token = registration.token { NSEvent.removeMonitor(token) }
             registration.token = nil
+            invalidateDismissal()
+        }
+
+        func invalidateDismissal() {
+            interaction &+= 1
+            outsidePressFrame = nil
+        }
+
+        func afterEvent(_ perform: @escaping @MainActor () -> Void) {
+            let interaction = self.interaction
+            DispatchQueue.main.async { [weak self] in
+                guard self?.interaction == interaction else { return }
+                perform()
+            }
         }
 
         /// Own the token outside the actor-isolated coordinator so deinit can also remove it.
@@ -144,10 +218,12 @@ struct HelmHeaderSearchAnchor: NSViewRepresentable {
 
 /// The field of the capsule: no bezel and no background, the capsule behind it is the surface.
 final class CapsuleSearchField: NSSearchField {
-    var focusRequest = 0 {
+    var focusRequest: UUID? {
         didSet { focusWhenMounted() }
     }
-    private var servedFocusRequest = 0
+    var didFocus: (() -> Void)?
+    var willResize: (() -> Void)?
+    private var servedFocusRequest: UUID?
 
     override class var cellClass: AnyClass? {
         get { CapsuleSearchFieldCell.self }
@@ -169,19 +245,30 @@ final class CapsuleSearchField: NSSearchField {
         focusWhenMounted()
     }
 
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        didFocus?()
+        return true
+    }
+
+    override func viewWillStartLiveResize() {
+        super.viewWillStartLiveResize()
+        willResize?()
+    }
+
     private func focusWhenMounted() {
-        guard let window, focusRequest != 0, focusRequest != servedFocusRequest else { return }
+        guard let window, let focusRequest, focusRequest != servedFocusRequest else { return }
         // SwiftUI may mount the field before attaching it to a window. Wait for the attachment and leave the
         // layout pass before taking focus; if it closed in the meantime, do not focus the detached field.
         DispatchQueue.main.async { [weak self, weak window] in
             guard let self, let window, self.window === window,
-                  self.focusRequest != 0, self.focusRequest != self.servedFocusRequest else { return }
-            self.servedFocusRequest = self.focusRequest
+                  self.focusRequest == focusRequest, focusRequest != self.servedFocusRequest else { return }
+            self.servedFocusRequest = focusRequest
             self.focusSearch()
         }
     }
 
-    func focusSearch() {
+    private func focusSearch() {
         if currentEditor() == nil { window?.makeFirstResponder(self) }
         currentEditor()?.selectAll(nil)
     }

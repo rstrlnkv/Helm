@@ -43,19 +43,8 @@ struct HeaderEdgeLight: ViewModifier {
     /// thing that sets it, and setting it is how a page says its content
     /// scrolls under.
     let overContent: Bool
-    /// Whether the page's content has gone beneath the strip: only then is the Dark shade drawn.
-    var scrolled = false
-
     /// Near-white at 3.8%, from the composite over four backdrops.
     static let fill = 0.038
-    /// The Dark fill for the Liquid Glass toolbar style. It was tuned against the
-    /// former Finder-style glass backdrop: `fill` matched that backdrop and hid
-    /// the card's top edge and rounded corners. Flat and Light use `fill`.
-    static let darkFill = 0.01
-    /// The Dark shade for the Liquid Glass toolbar style, with content scrolled
-    /// under the strip. Unshaded `Material.bar` matched the former backdrop and
-    /// hid the card's edge. At rest and in Light nothing is shaded.
-    static let darkShade = 0.2
     /// The bottom edge, at the same moment as the fill.
     static let rule = 0.071
     /// The scroll edge's surface. Named so there is something to check.
@@ -66,10 +55,6 @@ struct HeaderEdgeLight: ViewModifier {
     /// offscreen render reads `displayScale` 1.0 over a 2× bitmap and sees a
     /// full point, so nothing offscreen can prove the rule's thickness.
     @Environment(\.displayScale) private var displayScale
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.helmBarAppearance) private var appearance
-
-    private var glassDark: Bool { colorScheme == .dark && appearance == .liquidGlass }
 
     func body(content: Content) -> some View {
         content
@@ -78,8 +63,7 @@ struct HeaderEdgeLight: ViewModifier {
                     // Only where something passes behind it. A blur over an
                     // opaque band is a backdrop filter with nothing to filter.
                     if overContent { Rectangle().fill(Self.material) }
-                    if overContent && scrolled && glassDark { Color.black.opacity(Self.darkShade) }
-                    Color.primary.opacity(lit ? (glassDark ? Self.darkFill : Self.fill) : 0)
+                    Color.primary.opacity(lit ? Self.fill : 0)
                 }
             }
             .overlay(alignment: .bottom) {
@@ -243,7 +227,7 @@ public struct HelmPageHeader<Trailing: View>: View {
                                                          standsOnStillContent: standsOnStillContent),
                                          live: Self.isLive(hovering: hovering, active: activeState,
                                                            scrolled: scrolled),
-                                         overContent: overContent, scrolled: scrolled))
+                                         overContent: overContent))
         } else {
             row
         }
