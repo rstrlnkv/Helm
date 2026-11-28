@@ -72,7 +72,7 @@ import SwiftUI
 
     func select(_ index: Int) {
         control.selectedSegment = index
-        refreshElements()
+        refreshElements(segmentGeometry())
     }
 
     @objc private func picked(_ sender: NSSegmentedControl) { onPick(sender.selectedSegment) }
@@ -83,7 +83,12 @@ import SwiftUI
         guard let declaration else { return }
         let tabs = declaration.tabs
         let style = declaration.style
-        let widths = HelmTabsMetrics.widths(tabs, style)
+        let widths: [CGFloat]
+        if #available(macOS 27, *) {
+            widths = HelmTabsMetrics.tabWidths(tabs, style)
+        } else {
+            widths = HelmTabsMetrics.widths(tabs, style)
+        }
         control.segmentCount = tabs.count
         for (index, tab) in tabs.enumerated() {
             control.setWidth(widths[index], forSegment: index)
@@ -98,18 +103,49 @@ import SwiftUI
         let total = HelmTabsMetrics.total(tabs, style)
         widthConstraint.constant = total
         glass.frame = NSRect(x: 0, y: Self.lift, width: total, height: HelmTabsMetrics.height)
-        layoutDots(widths)
-        refreshElements()
+        let segments = segmentGeometry()
+        layoutDots(segments)
+        refreshElements(segments)
     }
 
-    private func layoutDots(_ widths: [CGFloat]) {
+    private struct SegmentGeometry {
+        let center: CGFloat
+        let hitFrame: NSRect
+    }
+
+    private func segmentGeometry() -> [SegmentGeometry] {
+        let inset, gap, endPadding: CGFloat
+        if #available(macOS 27, *) {
+            // AppKit adds the same inset and gaps that total already budgets for Flat.
+            inset = HelmTabNumbers.plate
+            gap = HelmTabNumbers.gap
+            endPadding = inset
+        } else {
+            inset = HelmTabsMetrics.trackInset
+            gap = 0
+            endPadding = 0
+        }
+        var x = inset
+        return (0..<control.segmentCount).map { index in
+            let width = control.width(forSegment: index)
+            // Keep the pill's center for the dot. On 27+ AX targets split each gap and reach the track edges.
+            let before = index == 0 ? endPadding : gap / 2
+            let after = index == control.segmentCount - 1 ? endPadding : gap / 2
+            let segment = SegmentGeometry(center: x + width / 2,
+                                          hitFrame: NSRect(x: x - before, y: Self.lift, width: before + width + after,
+                                                           height: HelmTabsMetrics.height))
+            x += width + gap
+            return segment
+        }
+    }
+
+    private func layoutDots(_ segments: [SegmentGeometry]) {
         guard let declaration else { return }
         while dots.count < declaration.tabs.count {
             let dot = DotView(frame: NSRect(x: 0, y: 0, width: HelmTabsMetrics.dot, height: HelmTabsMetrics.dot))
             addSubview(dot)
             dots.append(dot)
         }
-        var x = HelmTabsMetrics.trackInset
         let size = HelmTabsMetrics.dot
         for (index, dot) in dots.enumerated() {
             guard index < declaration.tabs.count else { dot.isHidden = true; continue }
@@ -117,7 +153,7 @@ import SwiftUI
             dot.isHidden = !tab.needsAttention
             // The control centres the label, so the dot stands `dotGap` after it, centred on the row as `.flat`'s
             // is; on a glyph alone it sits on the glyph's top right, as `.flat`'s does.
-            let mid = x + widths[index] / 2
+            let mid = segments[index].center
             if declaration.style == .icons {
                 dot.frame = NSRect(x: mid + 7, y: Self.lift + 8, width: size, height: size)
             } else {
@@ -126,7 +162,6 @@ import SwiftUI
             }
             // Dimmed with the control, as `.flat`'s group is.
             dot.alphaValue = declaration.enabled ? 1 : HelmTabNumbers.dimmed
-            x += widths[index]
         }
         recolourDots()
     }
@@ -146,10 +181,8 @@ import SwiftUI
 
     // MARK: - accessibility
 
-    private func refreshElements() {
+    private func refreshElements(_ segments: [SegmentGeometry]) {
         guard let declaration else { elements = []; return }
-        let widths = HelmTabsMetrics.widths(declaration.tabs, declaration.style)
-        var x = HelmTabsMetrics.trackInset
         elements = declaration.tabs.enumerated().map { index, tab in
             let element = SegmentElement()
             element.setAccessibilityRole(.radioButton)
@@ -158,15 +191,13 @@ import SwiftUI
             element.setAccessibilityValue(control.selectedSegment == index ? 1 : 0)
             element.setAccessibilityParent(self)
             element.setAccessibilityEnabled(declaration.enabled)
-            element.setAccessibilityFrameInParentSpace(NSRect(x: x, y: Self.lift, width: widths[index],
-                                                              height: HelmTabsMetrics.height))
+            element.setAccessibilityFrameInParentSpace(segments[index].hitFrame)
             element.press = { [weak self] in
                 guard let self, declaration.enabled else { return false }
                 self.control.selectedSegment = index
                 self.onPick(index)
                 return true
             }
-            x += widths[index]
             return element
         }
     }

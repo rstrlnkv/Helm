@@ -79,14 +79,12 @@ public enum HelmTabsMetrics {
         style == .iconsAndText ? (glyph + HelmTabNumbers.glyphGap + word(tab)) / 2 : word(tab) / 2
     }
 
-    /// What the control keeps free either side of its segments once it stands in a bordered toolbar item, read off
-    /// a real toolbar (a 316 pt run of segments gave a 334 pt `fittingSize`). A control outside the toolbar reads
-    /// the plain sum, so no offscreen test can hold it; the shots can. Without it the first label sits on the
-    /// track's edge and the last pill runs past the other end.
+    /// The legacy width calculation's inset. It came from a bordered toolbar measurement and is kept for macOS 26.
     public static let trackInset = CGFloat(9)
 
     /// The `.flat` tab's width from its own label: padding either side of the word, the glyph, or both, and the room a
-    /// dot beside the label takes. `word()` rounds up, so a tab can exceed Flat's by under a point.
+    /// dot beside the label takes. `word()` rounds up, so a tab can exceed Flat's by under a point. The macOS 27+
+    /// toolbar sets these widths directly: AppKit adds the outer inset and the gaps itself.
     public static func tabWidths(_ tabs: [HelmHeaderTab], _ style: HeaderTabLabels) -> [CGFloat] {
         tabs.map { tab in
             let room = tab.needsAttention ? dot + dotGap : 0
@@ -107,10 +105,8 @@ public enum HelmTabsMetrics {
         2 * HelmTabNumbers.plate + tabWidths(tabs, style).reduce(0, +) + HelmTabNumbers.gap * CGFloat(max(tabs.count - 1, 0))
     }
 
-    /// Every segment's width, so no word is cut and the dots stand where the segments are. A segment owns its tab and
-    /// half of each gap beside it, the first and the last also the plate, less the `trackInset` the control keeps free
-    /// at its two ends: a middle segment is centred on its `.flat` tab, and the end ones as near as the control
-    /// allows. The sum is `total - 2 * trackInset`.
+    /// Legacy explicit widths, kept on macOS 26. They divide the gaps and plate among segments, then subtract
+    /// `trackInset` from each end. The sum for a nonempty list is `total - 2 * trackInset`.
     public static func widths(_ tabs: [HelmHeaderTab], _ style: HeaderTabLabels) -> [CGFloat] {
         let last = tabs.count - 1
         return tabWidths(tabs, style).enumerated().map { index, tab in

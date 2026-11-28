@@ -22,7 +22,11 @@ that is not an error state. `command grep -rln '\.helmHeaderContent(' Sources` l
 
 ## Glass tabs
 
-Under Glass the tabs are a real toolbar item: the system's `NSSegmentedControl` (`.extraLarge` = 36 pt) in an unbordered `NSToolbarItem` whose strip draws its own `NSGlassEffectView` track, and which gives the lens under a held press (outside a toolbar the control draws a solid accent-blue pick, so it is used nowhere else). Each segment's width is set from its label so no word is cut, and a segment with a dot is wider by the dot and its gap; the dot stands after the label, and the attention dot and one accessibility element per segment lie over the segments. The widths, the track's inset and the strip's total (`HelmTabsMetrics.widths`, `trackInset`, `total`, the one source for the control, the item and the row's placeholder) and what was measured are in `Sources/HelmUI/DesignSystem/HelmTabsRelay.swift`; why the item is unbordered and the toolbar is never taken off, the item's container, the items' coming and going and the lift are in the header of `Sources/HelmApp/SettingsToolbar.swift`, the title band in `ShellGeometry.titleBand`.
+Under Glass an unbordered `NSToolbarItem` holds an `.extraLarge`, `.capsule` `NSSegmentedControl` inside a lifted `NSGlassEffectView` track. AppKit draws the lens at rest and under a held press. The reasons for the unbordered item, lift and item lifetime are in `Sources/HelmApp/SettingsToolbar.swift`.
+
+On macOS 27 and later the control receives `HelmTabsMetrics.tabWidths` directly. The mounted macOS 27.3 control fits with the 4 pt ends and 5 pt gaps that `HelmTabsMetrics.total` already budgets for the track, item and placeholder. The earlier calculation spread the gaps across the explicit widths and subtracted a 9 pt inset at each end, leaving the 27.3 fitting width of a two-tab control short of the track. macOS 26 keeps the earlier widths and overlay positions. The fitting check does not measure rendered pixels or pointer motion.
+
+`Sources/HelmApp/SettingsTabsStrip.swift` places each attention dot from the pill's center. On macOS 27 and later the accessibility frames cover the track's end padding and split interior gaps at their midpoints. The wider frames do not change dot placement or intercept presses; AppKit still handles pointer events.
 
 A view with no sink, Launchpad's borderless panel (it cannot carry a toolbar) and the fixtures, gets `HelmHeaderTabs`' glass strip: one `GlassEffectContainer`, a glass capsule for the track and one for the pick.
 

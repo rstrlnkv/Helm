@@ -58,6 +58,97 @@ final class ThePageTabsAreTheToolbarsUnderGlassTests: XCTestCase {
         XCTAssertEqual(toolbar.itemIdentifiersForTesting, [], "no declaration, no items: a hidden item zooms in when shown")
     }
 
+    func testMountedGlassTabsMatchTheirFittingWidth() async throws {
+        _ = NSApplication.shared
+        let window = window()
+        window.setFrameOrigin(NSPoint(x: -2000, y: 0))
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.appearance = NSAppearance(named: .aqua)
+        let toolbar = SettingsToolbar()
+        toolbar.attach(to: window)
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+
+        func mountedControl() -> NSSegmentedControl? {
+            window.toolbar?.items.first { $0.itemIdentifier == SettingsToolbar.tabsID }?.view?
+                .everyView(ofType: NSSegmentedControl.self).first { $0.window === window }
+        }
+
+        let owner = UUID()
+        for style in [HeaderTabLabels.icons, .iconsAndText, .text] {
+            for ids in [["a", "b"], ["a", "b", "c"]] {
+                let scenario = "\(ids.count) tabs, \(style)"
+                let list = tabs(ids, attention: ids.last)
+                func declare(selected: String, enabled: Bool = true) {
+                    toolbar.sink.declare(owner, HelmTabsDeclaration(tabs: list, selected: selected, enabled: enabled,
+                                                                    style: style, increasedContrast: false, select: { _ in }))
+                }
+
+                declare(selected: "a")
+                await waitUntil("laid-out toolbar control: \(scenario)") {
+                    window.layoutIfNeeded()
+                    guard let control = mountedControl() else { return false }
+                    control.superview?.layoutSubtreeIfNeeded()
+                    return control.segmentCount == ids.count && !control.bounds.isEmpty
+                }
+                let control = try XCTUnwrap(mountedControl(), scenario)
+                let segments = 0..<control.segmentCount
+                XCTAssertEqual(control.segmentCount, ids.count, scenario)
+                XCTAssertEqual(control.selectedSegment, 0, scenario)
+                XCTAssertEqual(segments.map { style == .icons ? control.toolTip(forSegment: $0) : control.label(forSegment: $0) },
+                               ids.map { "Tab " + $0 }, scenario)
+                XCTAssertEqual(segments.map { control.image(forSegment: $0) != nil },
+                               ids.map { _ in style != .text }, scenario)
+                XCTAssertEqual(segments.map { toolbar.stripForTesting.hasDotForTesting($0) },
+                               ids.map { $0 == ids.last }, scenario)
+                XCTAssertTrue(control.isEnabled, scenario)
+                if #available(macOS 27, *) {
+                    XCTAssertEqual(control.bounds.width, control.fittingSize.width, accuracy: 0.5,
+                                   "\(scenario): mounted width must match the native fitting width")
+                    try assertGlassOverlays(toolbar.stripForTesting, control: control, tabs: list,
+                                            style: style, scenario: scenario)
+                }
+
+                declare(selected: "b")
+                window.layoutIfNeeded()
+                let selected = try XCTUnwrap(mountedControl(), scenario)
+                XCTAssertTrue(selected === control, "\(scenario): changing selection must keep the mounted control")
+                XCTAssertEqual(selected.selectedSegment, 1, scenario)
+
+                declare(selected: "b", enabled: false)
+                let disabled = try XCTUnwrap(mountedControl(), scenario)
+                XCTAssertFalse(disabled.isEnabled, scenario)
+            }
+        }
+    }
+
+    private func assertGlassOverlays(_ strip: TabsStrip, control: NSSegmentedControl, tabs: [HelmHeaderTab],
+                                     style: HeaderTabLabels, scenario: String) throws {
+        let elements = try XCTUnwrap(strip.accessibilityChildren() as? [SegmentElement], scenario)
+        XCTAssertEqual(elements.map { $0.accessibilityLabel() }, tabs.map { Optional($0.title) }, scenario)
+        XCTAssertEqual(elements.map { $0.accessibilityHelp() }, tabs.map(\.attentionNote), scenario)
+        let frames = elements.map { $0.accessibilityFrameInParentSpace() }
+        let widths = HelmTabsMetrics.tabWidths(tabs, style)
+        // Our accessibility targets cover the ends and split each gap in the measured AppKit geometry.
+        let joins = (1..<tabs.count).map { index in
+            4 + widths.prefix(index).reduce(0, +) + 5 * CGFloat(index - 1) + 2.5
+        }
+        XCTAssertEqual(frames.map(\.minX), [0] + joins, scenario)
+        XCTAssertEqual(frames.map(\.maxX), joins + [control.bounds.width], scenario)
+
+        let glass = try XCTUnwrap(strip.subviews.first { $0 is NSGlassEffectView }, scenario)
+        let dots = strip.subviews.filter { $0 !== glass && !$0.isHidden }
+        XCTAssertEqual(dots.count, 1, scenario)
+        let dot = try XCTUnwrap(dots.first, scenario)
+        let tab = try XCTUnwrap(tabs.last, scenario)
+        let width = try XCTUnwrap(widths.last, scenario)
+        let center = control.bounds.width - 4 - width / 2
+        let offset = style == .icons ? 7 : HelmTabsMetrics.labelHalf(tab, style) + HelmTabsMetrics.dotGap
+        XCTAssertEqual(dot.frame.minX, center + offset, accuracy: 0.5, scenario)
+        XCTAssertNil(dot.hitTest(dot.frame.origin), scenario)
+    }
+
     /// The toolbar stays installed under both looks, the same object across every flip, with no items under Flat: a
     /// re-install on each flip makes the own-glass track fragile.
     func testTheToolbarStaysInstalledAcrossEveryFlipAndHasNoItemsUnderFlat() {
@@ -168,11 +259,8 @@ final class ThePageTabsAreTheToolbarsUnderGlassTests: XCTestCase {
         XCTAssertEqual(HelmTabsMetrics.height, 36)
     }
 
-    /// In a toolbar the control keeps its own inset either side of its segments, so segments summing to the item's
-    /// width make the control wider than its item: the first label sits on the track's edge and the last pill runs
-    /// past it. (The inset shows only in a live toolbar; off screen the control reads the plain sum, so the inset is
-    /// measured on a shot, Architecture/ThePageHeader.md § Glass tabs.)
-    func testTheItemIsTheSegmentsAndTheTracksInsetEitherSideInEveryStyle() {
+    /// The macOS 26 width formula and the current toolbar still share the same outer track budget.
+    func testTheTrackBudgetStillMatchesTheMacOS26WidthFormulaInEveryStyle() {
         XCTAssertEqual(HelmTabsMetrics.trackInset, 9)
         for style in [HeaderTabLabels.text, .icons, .iconsAndText] {
             let toolbar = SettingsToolbar()
