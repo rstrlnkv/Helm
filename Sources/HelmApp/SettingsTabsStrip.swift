@@ -40,6 +40,10 @@ import SwiftUI
         control.controlSize = .extraLarge
         // `.capsule`: with the default style even a fresh control draws a divider between unselected segments at times.
         control.segmentStyle = .capsule
+        if #available(macOS 27, *) {
+            // The automatic role highlights icon segments in place instead of moving the tab lens.
+            control.role = .tabs
+        }
         control.target = self
         control.action = #selector(picked(_:))
         control.setAccessibilityElement(false)
@@ -94,8 +98,9 @@ import SwiftUI
             control.setWidth(widths[index], forSegment: index)
             control.setLabel(style == .icons ? "" : tab.title, forSegment: index)
             let size: CGFloat = style == .icons ? HelmTabNumbers.iconSize : HelmTabNumbers.wordSize
+            // Match the Flat strip's symbol scale rather than inheriting the extra-large control's scale.
             control.setImage(style == .text ? nil : NSImage(systemSymbolName: tab.symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: size, weight: .regular)), forSegment: index)
+                .withSymbolConfiguration(.init(pointSize: size, weight: .regular, scale: .medium)), forSegment: index)
             control.setToolTip(style == .icons ? tab.title : nil, forSegment: index)
         }
         control.selectedSegment = tabs.firstIndex { $0.id == declaration.selected } ?? -1

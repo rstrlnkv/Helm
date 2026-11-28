@@ -86,8 +86,9 @@ the version scheme and the shape of a tag are described in ARCHITECTURE.md § Re
 
 ## Build from source
 
-Requires Xcode with the macOS 26 SDK and a Swift 6 toolchain, and its Metal toolchain component
-(`xcodebuild -downloadComponent MetalToolchain`).
+Requires Xcode with the macOS 27 SDK or later, a Swift 6 toolchain, and its Metal toolchain component
+(`xcodebuild -downloadComponent MetalToolchain`). The SDK is a build requirement; Helm still runs
+on macOS 26 and later.
 
 ```bash
 bash Scripts/test.sh            # the whole suite, read for you

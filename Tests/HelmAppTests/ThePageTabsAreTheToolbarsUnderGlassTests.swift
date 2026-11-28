@@ -104,6 +104,15 @@ final class ThePageTabsAreTheToolbarsUnderGlassTests: XCTestCase {
                                ids.map { $0 == ids.last }, scenario)
                 XCTAssertTrue(control.isEnabled, scenario)
                 if #available(macOS 27, *) {
+                    XCTAssertEqual(control.role, .tabs, "\(scenario): native segmented control role must be .tabs")
+                    if style != .text {
+                        let pointSize: CGFloat = style == .icons ? 15 : 13
+                        let expected = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .regular, scale: .medium)
+                        for segment in segments {
+                            XCTAssertEqual(control.image(forSegment: segment)?.symbolConfiguration, expected,
+                                           "\(scenario), segment \(segment): expected a \(pointSize) pt regular symbol at .medium scale")
+                        }
+                    }
                     XCTAssertEqual(control.bounds.width, control.fittingSize.width, accuracy: 0.5,
                                    "\(scenario): mounted width must match the native fitting width")
                     try assertGlassOverlays(toolbar.stripForTesting, control: control, tabs: list,
