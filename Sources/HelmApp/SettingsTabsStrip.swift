@@ -2,13 +2,14 @@ import AppKit
 import HelmUI
 import SwiftUI
 
-/// The toolbar item's view: the control's width (its segments and the track's inset either side) and `lift` more than
+/// The toolbar item's view: the span enclosing the control and `lift` more than
 /// its 36 pt in height, the control at the bottom (see `SettingsToolbar`). The control is the `contentView` of the
 /// strip's own glass track, and both are fresh each time the strip enters a window (a glass that re-enters draws
 /// empty; a control that re-enters draws a divider between unselected segments every second entry). The attention
 /// dots and the accessibility elements lie over the segments' places and take no press.
 @MainActor final class TabsStrip: NSView {
     var onPick: (Int) -> Void = { _ in }
+    var onAttach: (() -> Void)?
 
     /// The toolbar centres an item at window y 26 and the row centres at 30, so the strip reaches 8 above the control.
     static let lift = CGFloat(8)
@@ -63,6 +64,7 @@ import SwiftUI
         addSubview(fresh, positioned: .below, relativeTo: nil)
         glass = fresh
         apply(declaration)
+        onAttach?()
     }
 
     required init?(coder: NSCoder) { fatalError("not supported") }
@@ -73,6 +75,44 @@ import SwiftUI
     func dotAlphaForTesting(_ index: Int) -> CGFloat { dots[index].alphaValue }
     var selectedSegmentForTesting: Int { control.selectedSegment }
     var widthForTesting: CGFloat { widthConstraint.constant }
+
+    var trackWidth: CGFloat { glass.frame.width }
+
+    @discardableResult func reserveWidth(_ width: CGFloat) -> Bool {
+        guard widthConstraint.constant != width else { return false }
+        widthConstraint.constant = width
+        return true
+    }
+
+    /// Move the track, dots and AX hit frames together, without reconfiguring the native control.
+    func placeTrack(at x: CGFloat) {
+        let dx = x - glass.frame.minX
+        guard dx != 0 else { return }
+        glass.setFrameOrigin(NSPoint(x: x, y: glass.frame.minY))
+        for dot in dots { dot.setFrameOrigin(NSPoint(x: dot.frame.minX + dx, y: dot.frame.minY)) }
+        for element in elements {
+            element.setAccessibilityFrameInParentSpace(element.accessibilityFrameInParentSpace().offsetBy(dx: dx, dy: 0))
+        }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // The extra width is not a tab. Let the native viewer handle it as empty space.
+        guard let parent = superview else { return nil }
+        let x = convert(point, from: parent).x
+        guard x >= glass.frame.minX, x < glass.frame.maxX else { return nil }
+        return super.hitTest(point)
+    }
+
+    /// The actual capsule, not the taller toolbar item that carries it.
+    func trackGeometry(in content: NSView) -> (frame: CGRect, midpoint: CGFloat) {
+        let box = glass.convert(glass.bounds, to: content)
+        let y = content.isFlipped ? box.minY - content.bounds.minY : content.bounds.maxY - box.maxY
+        let frame = CGRect(x: box.minX - content.bounds.minX, y: y, width: box.width, height: box.height)
+        // Converting the whole rect can round the two edges separately. Read the midpoint as a point.
+        let center = NSPoint(x: glass.bounds.midX, y: glass.bounds.midY)
+        let midpoint = glass.convert(center, to: nil).x - content.convert(content.bounds.origin, to: nil).x
+        return (frame, midpoint)
+    }
 
     func select(_ index: Int) {
         control.selectedSegment = index
@@ -110,8 +150,10 @@ import SwiftUI
         control.selectedSegment = tabs.firstIndex { $0.id == declaration.selected } ?? -1
         control.isEnabled = declaration.enabled
         let total = HelmTabsMetrics.total(tabs, style)
-        widthConstraint.constant = total
-        glass.frame = NSRect(x: 0, y: Self.lift, width: total, height: HelmTabsMetrics.height)
+        if total != trackWidth {
+            glass.frame = NSRect(x: 0, y: Self.lift, width: total, height: HelmTabsMetrics.height)
+            reserveWidth(total)
+        }
         let segments = segmentGeometry()
         layoutDots(segments)
         refreshElements(segments)
@@ -164,7 +206,7 @@ import SwiftUI
             gap = 0
             endPadding = 0
         }
-        var x = inset
+        var x = glass.frame.minX + inset
         return (0..<control.segmentCount).map { index in
             let width = control.width(forSegment: index)
             // Keep the pill's center for the dot. On 27+ AX targets split each gap and reach the track edges.

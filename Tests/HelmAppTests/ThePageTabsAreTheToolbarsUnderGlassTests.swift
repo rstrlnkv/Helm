@@ -215,7 +215,7 @@ final class ThePageTabsAreTheToolbarsUnderGlassTests: XCTestCase {
     /// The window's frame stays the same across look flips: the frame after each of eight flips is the first one.
     func testTheSettingsWindowKeepsItsFrameAcrossEightLookFlips() throws {
         let before = AppSettings.barAppearance
-        let controller = SettingsWindow(host: .shared)
+        let controller = SettingsWindow(host: .shared, fullDiskAccessProbe: { .denied })
         controller.show(page: .general)
         defer {
             AppSettings.barAppearance = before

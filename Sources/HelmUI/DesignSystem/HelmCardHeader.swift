@@ -56,10 +56,15 @@ private struct CardHeader: ViewModifier {
                     HelmHeaderControls(content: controls, page: title)
                 }
                 .frame(height: Self.height)
+                .traceTabGeometry("card")
                 .background { Color.clear.contentShape(Rectangle()).gesture(WindowDragGesture()) }
             }
+            // The card header fills the detail host, so this origin is also the host's pixel origin.
+            .coordinateSpace(.named(CardHeaderSpace.pane))
     }
 }
+
+private enum CardHeaderSpace: Hashable { case pane }
 
 /// Tabs, then actions and search, in that order; each only where the page declared it. The tabs are the row's
 /// own part (`HeaderRole.tabs`, placed by `HeaderRowLayout`), the actions and the search two runs on the right, which the
@@ -89,6 +94,9 @@ private struct AdaptiveHeaderTabs: View {
 
     @Environment(\.helmTabsSink) private var sink
     @Environment(\.helmBarAppearance) private var look
+    @Environment(\.helmHeaderInCard) private var inCard
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.layoutDirection) private var direction
     @Environment(\.helmHeaderChoices) private var choices
     @Environment(\.helmTraits) private var traits
     @State private var owner = UUID()
@@ -102,10 +110,17 @@ private struct AdaptiveHeaderTabs: View {
                 if !expanded {
                     HelmHeaderTabMenu(width: proxy.size.width, tabs: content.tabs,
                                       selection: selected, enabled: content.tabsEnabled)
+                        .traceTabGeometry("menu", look: look, labels: choices.tabLabels)
                 } else if let target {
                     HelmTabsSlot(target: target, tabs: content.tabs, style: choices.tabLabels)
+                        .traceTabGeometry("glass-slot", look: look, labels: choices.tabLabels)
                 } else {
+                    let centre = inCard && look == .flat ? proxy.frame(in: .named(CardHeaderSpace.pane)).midX : nil
                     HelmHeaderTabs(tabs: content.tabs, selection: selected, enabled: content.tabsEnabled)
+                        .modifier(FlatTabPaintPhase(centre: centre, scale: displayScale, direction: direction))
+                        .traceTabGeometry("strip", look: look, labels: choices.tabLabels)
+                        // The drawn strip can be narrower than the measured slot. Centre its capsule, not its leading edge.
+                        .frame(width: inCard ? proxy.size.width : nil)
                 }
                 if let target {
                     // A compact menu clears the toolbar without retiring the owner that will restore the strip.
@@ -118,8 +133,23 @@ private struct AdaptiveHeaderTabs: View {
         .onChange(of: look) { _, now in if now != .liquidGlass { owner = UUID() } }
         .layoutValue(key: HeaderRoleKey.self, value: .tabs)
         .layoutValue(key: HeaderTabLayout.self, value: .init(strip: width,
-                                                           menu: HelmHeaderTabMenu.preferredWidth(for: content.tabs),
-                                                           besideActions: content.tabsBesideActions))
+                                                           menu: HelmHeaderTabMenu.preferredWidth(for: content.tabs)))
+    }
+}
+
+/// SwiftUI snaps the strip's paint to pixels in the detail host, not in the window. Restore the slot's
+/// exact centre after that snap using the drawn strip's width. Leave layout and fit in points.
+private struct FlatTabPaintPhase: GeometryEffect {
+    let centre: CGFloat?
+    let scale: CGFloat
+    let direction: LayoutDirection
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        guard let centre, scale > 0 else { return .init(.identity) }
+        let origin = centre - size.width / 2
+        let phase = origin - (origin * scale).rounded() / scale
+        // SwiftUI mirrors the transform, but the snap above uses a physical left edge.
+        return .init(.init(translationX: direction == .rightToLeft ? -phase : phase, y: 0))
     }
 }
 
@@ -133,7 +163,6 @@ struct HeaderRoleKey: LayoutValueKey {
 private struct HeaderTabLayout: LayoutValueKey {
     let strip: CGFloat
     let menu: CGFloat
-    let besideActions: Bool
     static let defaultValue: Self? = nil
 }
 
@@ -143,13 +172,13 @@ struct HeaderSearchModeKey: LayoutValueKey {
     static let defaultValue: HeaderSearchMode? = nil
 }
 
-/// **The row's parts: the name's side, the tab strip, and the runs (the actions, then the search) — the strip centred
-/// on the card's row unless the page places it beside the runs** (Architecture/ThePageHeader.md § The row's geometry). `shift`
-/// is how far the card's centre lies right of this layout's own, since the row's insets are not equal (`CardHeader`).
-/// The run's width is the room of every declared action, hidden or not, so the strip does not jump between one
-/// page's tabs. If the strip does not fit between the name and the runs, the tabs take a menu's width instead.
+/// The name, the tabs and the trailing runs (actions, then search). `shift` corrects for unequal row insets.
+/// In Settings the strip must fit at the card's centre; standalone rows can shift the strip to fit.
+/// The runs reserve space for hidden actions.
+/// See Architecture/ThePageHeader.md § The row's geometry.
 struct HeaderRowLayout: Layout {
     let shift: CGFloat
+    let requiresCenteredTabs: Bool
     static let nameGap = CGFloat(36)
 
     private struct Parts {
@@ -173,13 +202,14 @@ struct HeaderRowLayout: Layout {
         runs.reduce(0) { $0 + $1.width } + HelmHeaderActions.gap * CGFloat(max(0, runs.count - 1))
     }
 
-    private func widths(_ parts: Parts, in width: CGFloat?) -> (tabs: CGFloat, search: CGFloat, runs: CGFloat) {
+    private func fit(_ parts: Parts, in width: CGFloat?) -> (tabs: CGFloat, tabsX: CGFloat, search: CGFloat, runs: CGFloat) {
         let gap = HelmHeaderActions.gap
         let tabs = parts.tabs?.strip ?? 0
         let actions = runWidth(parts.actions)
         let searchGap = parts.search != nil && actions > 0 ? gap : 0
         let tabsGap = tabs > 0 && (actions > 0 || parts.search != nil) ? gap : 0
-        let occupied = parts.name.width + Self.nameGap + tabsGap + actions + searchGap
+        let earliest = parts.name.width + Self.nameGap
+        let occupied = earliest + tabsGap + actions + searchGap
         let available = width.map { $0 - occupied } ?? .infinity
         // The slot distinguishes menu from strip by width. Even for a group with
         // short labels, the compact proposal must be strictly below strip width.
@@ -193,12 +223,24 @@ struct HeaderRowLayout: Layout {
         }
         let menuFloor = min(compactTabs, HelmHeaderTabMenu.minimumWidth)
         let fittedMenu = min(compactTabs, max(menuFloor, available - search))
-        return (available >= tabs + search ? tabs : fittedMenu, search, actions + searchGap + search)
+        let runs = actions + searchGap + search
+        let end = (width ?? .infinity) - runs - tabsGap
+        let centre = width.map { $0 / 2 + shift }
+        let stripFits: Bool
+        if requiresCenteredTabs, let centre {
+            stripFits = centre - tabs / 2 >= earliest && centre + tabs / 2 <= end
+        } else {
+            stripFits = available >= tabs + search
+        }
+        let tabWidth = stripFits ? tabs : fittedMenu
+        let latest = end - tabWidth
+        let centred = centre.map { $0 - tabWidth / 2 } ?? earliest
+        return (tabWidth, max(earliest, min(centred, latest)), search, runs)
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let p = parts(subviews)
-        let widths = widths(p, in: proposal.width)
+        let widths = fit(p, in: proposal.width)
         let strip = widths.tabs + (widths.tabs > 0 && widths.runs > 0 ? HelmHeaderActions.gap : 0)
         let beside = strip + widths.runs
         let least = p.name.width + (beside > 0 ? Self.nameGap : 0) + beside
@@ -208,8 +250,7 @@ struct HeaderRowLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let p = parts(subviews)
-        let widths = widths(p, in: bounds.width)
+        let widths = fit(parts(subviews), in: bounds.width)
         let anchor = UnitPoint.leading
         func put(_ subview: LayoutSubview, _ x: CGFloat) {
             subview.place(at: CGPoint(x: x, y: bounds.midY), anchor: anchor, proposal: .unspecified)
@@ -228,12 +269,7 @@ struct HeaderRowLayout: Layout {
         }
         for subview in subviews where subview[HeaderRoleKey.self] == .name { put(subview, bounds.minX) }
         guard let tabs = subviews.first(where: { $0[HeaderRoleKey.self] == .tabs }) else { return }
-        let strip = widths.tabs
-        let latest = right - strip
-        let earliest = bounds.minX + p.name.width + Self.nameGap
-        let centred = bounds.midX + shift - strip / 2
-        let preferred = p.tabs?.besideActions == true && widths.runs > 0 ? latest : centred
-        tabs.place(at: CGPoint(x: max(earliest, min(preferred, latest)), y: bounds.midY), anchor: anchor,
-                   proposal: ProposedViewSize(width: strip, height: HelmTabsMetrics.height))
+        tabs.place(at: CGPoint(x: bounds.minX + widths.tabsX, y: bounds.midY), anchor: anchor,
+                   proposal: ProposedViewSize(width: widths.tabs, height: HelmTabsMetrics.height))
     }
 }

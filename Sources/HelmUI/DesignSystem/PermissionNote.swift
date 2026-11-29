@@ -120,9 +120,16 @@ private struct HelmScreenRecordingTracker: ViewModifier {
     }
 }
 
+package typealias HelmFullDiskAccessProbe = @MainActor @Sendable () async -> PermissionState
+
+extension EnvironmentValues {
+    @Entry package var helmFullDiskAccessProbe: HelmFullDiskAccessProbe?
+}
+
 /// The same three lines for Full Disk Access, asynchronous because the probe is
 /// four blocking file reads.
 private struct HelmFullDiskTracker: ViewModifier {
+    @Environment(\.helmFullDiskAccessProbe) private var probe
     let state: Binding<PermissionState>
     let extra: Notification.Name?
 
@@ -140,7 +147,8 @@ private struct HelmFullDiskTracker: ViewModifier {
     }
 
     private func answer() async -> PermissionState {
-        await PermissionCheck.fullDiskAccess()
+        if let probe { return await probe() }
+        return await PermissionCheck.fullDiskAccess()
     }
 }
 

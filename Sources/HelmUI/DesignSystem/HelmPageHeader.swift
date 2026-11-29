@@ -182,6 +182,7 @@ public struct HelmPageHeader<Trailing: View>: View {
     let trailingInset: CGFloat
     let trailing: Trailing
     @Environment(\.helmHeaderChoices) private var choices
+    @Environment(\.helmHeaderInCard) private var inCard
 
     public init(symbol: String, tint: Color, title: String,
                 bleeds: Bool = false, standsOnStillContent: Bool = false,
@@ -234,7 +235,7 @@ public struct HelmPageHeader<Trailing: View>: View {
     }
 
     private var row: some View {
-        HeaderRowLayout(shift: (trailingInset - leadingInset) / 2) {
+        HeaderRowLayout(shift: (trailingInset - leadingInset) / 2, requiresCenteredTabs: inCard) {
             HStack(spacing: 12) {
                 // 24, the Kit's `Toolbar` (Figma 309:216): the plate is 24 and the title starts 12 after it.
                 // Without Icon (`HelmHeaderChoices`) draws the name alone; the status after it stays.

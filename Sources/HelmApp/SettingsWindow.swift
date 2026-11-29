@@ -37,13 +37,14 @@ import HelmAppStrings
     private static let minSize = NSSize(width: 940, height: 540)
 
     /// The header row's band is the running system's decision (`HelmBandChoice.running`), handed to the pane.
-    init(host: ModuleHost) {
+    init(host: ModuleHost, fullDiskAccessProbe: HelmFullDiskAccessProbe? = nil) {
         let band = HelmBandChoice.running
         let model = SettingsModel(host: host)
         self.model = model
         let toolbar = SettingsToolbar()
         self.toolbar = toolbar
-        let shell = SettingsShellViewController(model: model, band: band, tabs: toolbar.sink)
+        let shell = SettingsShellViewController(model: model, band: band, tabs: toolbar.sink,
+                                               fullDiskAccessProbe: fullDiskAccessProbe)
         let window = NSWindow(contentViewController: shell)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.title = AppStr.settingsWindowTitle
@@ -60,7 +61,7 @@ import HelmAppStrings
         self.window = window
         super.init()
         window.delegate = self
-        toolbar.attach(to: window)
+        toolbar.attach(to: window, cardMidX: { [weak shell] in shell?.shell.paneFrameInWindow.midX })
         // **The window's title is the page's name**, set here on the
         // `NSWindow` rather than through SwiftUI, so it is this class's to
         // set. The page says what it is called with `HelmPageTitleKey`; this is the
@@ -295,16 +296,19 @@ enum SettingsSelection: Hashable {
     private let band: HelmBandChoice
     /// Where the row's tabs go under Glass (`SettingsToolbar`).
     private let tabs: HelmTabsSink
+    private let fullDiskAccessProbe: HelmFullDiskAccessProbe?
 
     private let fold = SidebarFold()
 
     /// Where the fold state is remembered (`AppSettings.sidebarCollapsed(in:)`).
     private let store = AppSettings.store
 
-    init(model: SettingsModel, band: HelmBandChoice, tabs: HelmTabsSink) {
+    init(model: SettingsModel, band: HelmBandChoice, tabs: HelmTabsSink,
+         fullDiskAccessProbe: HelmFullDiskAccessProbe? = nil) {
         self.model = model
         self.band = band
         self.tabs = tabs
+        self.fullDiskAccessProbe = fullDiskAccessProbe
         super.init(nibName: nil, bundle: nil)
         fold.collapsed = AppSettings.sidebarCollapsed(in: store)
     }
@@ -348,6 +352,7 @@ enum SettingsSelection: Hashable {
                 .safeAreaPadding(.top, ShellGeometry.titleBand)
                 .modifier(RebuiltOnLanguageChange(model: model))
                 // Its own hosting controller, its own root: the pane's environment stops at the pane.
+                .environment(\.helmFullDiskAccessProbe, fullDiskAccessProbe)
                 .helmRoot()
                 // The window survives closing (`isReleasedWhenClosed = false`),
                 // so without this both panes would go on re-rendering, and
@@ -369,6 +374,7 @@ enum SettingsSelection: Hashable {
                 // Whether the row wears Helm's band at all, as the system's decision.
                 .environment(\.helmBandChoice, band)
                 .environment(\.helmTabsSink, tabs)
+                .environment(\.helmFullDiskAccessProbe, fullDiskAccessProbe)
                 .modifier(TellsWindowActivity(model: model))
                 .onPreferenceChange(HelmPageTitleKey.self) { [model] title in
                     model.pageTitle = title

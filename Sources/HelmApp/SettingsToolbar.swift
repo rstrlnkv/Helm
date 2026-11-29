@@ -10,12 +10,10 @@ import HelmUI
 /// putting it back brings a glass the strip draws itself back empty.
 ///
 /// **How the page reaches it**: the page's declaration is relayed by `HelmTabsRelay` through `sink`, and a clear
-/// placeholder in the row (`HelmTabsSlot`) says where the card's row puts the strip; the row's layout keeps centring
-/// it on the card and giving way. The toolbar positions its items itself and a control cannot be placed by frame, so
-/// a leading spacer item is given the width that brings the strip's left edge to the placeholder's (`spacerWidth`),
-/// solved again whenever the placeholder, the window or the declaration moves. A reading taken before the toolbar has
-/// laid the strip out (the strip left of the spacer's end) is stale and writes nothing (`chrome`); the viewers'
-/// frame notifications ask again.
+/// placeholder (`HelmTabsSlot`) says when the full strip fits on the card's axis. A leading spacer places the item
+/// at a whole-point anchor; the strip places its own capsule at the exact card midpoint inside that item (`solve`).
+/// A measured leading offset seeds reinsertion. The mounted solver checks AppKit's placement against the slot,
+/// on attachment or when a viewer's frame changes.
 ///
 /// **Measured** (macOS 27.3, unified, icon-only): the toolbar is 52 pt tall and centres every item at window y 26,
 /// while the card's row centres at y 30 (`ShellGeometry.inset` 4 + `CardHeader.height` 52 / 2). A *bordered* item's
@@ -23,8 +21,8 @@ import HelmUI
 /// strip draws its own track (`NSGlassEffectView`) at the control's place, 12 to 48. The item's view is 44 pt tall
 /// (`TabsStrip.lift` above the control) so the toolbar's centring leaves the control at the row's centre. The price:
 /// the item's viewer takes presses over its whole frame, so the 8 pt band above the tabs no longer drags the window.
-/// The viewer also swallows clicks, so the item's width is exactly the control's, and there is no trailing ghost
-/// item: it would kill the button at the right.
+/// The viewer also swallows clicks. The item gets only the whole-point span enclosing the capsule. Its fractional
+/// gutter stays inside the row's existing clearance. A trailing spacer would take the presses meant for the row.
 ///
 /// **The items are in the toolbar only while the header declares an expanded Glass strip**: an item whose `isHidden` goes false is zoomed in
 /// from small by the toolbar (measured on video, about 4 frames; no transaction, animation context, layout pass or
@@ -51,6 +49,8 @@ import HelmUI
     private let strip = TabsStrip()
     private let lead = LeadSpacer()
     private weak var window: NSWindow?
+    private var cardMidX: (() -> CGFloat?)?
+    private var measuredChrome: (distance: CGFloat, mirrored: Bool)?
 
     private var owner: UUID?
     private var declaration: HelmTabsDeclaration?
@@ -64,6 +64,7 @@ import HelmUI
         toolbar.autosavesConfiguration = false
         toolbar.displayMode = .iconOnly
         strip.onPick = { [weak self] index in self?.picked(index) }
+        strip.onAttach = { [weak self] in self?.requestSolve() }
     }
 
     deinit {
@@ -82,8 +83,10 @@ import HelmUI
     // MARK: - the window
 
     /// Wears the toolbar, once, under every look.
-    func attach(to window: NSWindow) {
+    func attach(to window: NSWindow, cardMidX: (() -> CGFloat?)? = nil) {
         self.window = window
+        self.cardMidX = cardMidX
+        measuredChrome = nil
         window.toolbarStyle = .unified
         window.toolbar = toolbar
         window.titlebarSeparatorStyle = .none
@@ -151,6 +154,9 @@ import HelmUI
                 toolbar.removeItem(at: index)
             }
         } else {
+            if !toolbar.items.contains(where: { $0.itemIdentifier == Self.leadID }) {
+                prepareInsertion()
+            }
             for id in Self.ids where !toolbar.items.contains(where: { $0.itemIdentifier == id }) {
                 toolbar.insertItem(withItemIdentifier: id, at: toolbar.items.count)
             }
@@ -173,14 +179,11 @@ import HelmUI
 
     // MARK: - the spacer
 
-    /// Brings the strip's left edge to the placeholder's. It runs when the placeholder, the window or the declaration
-    /// moves, and again whenever the toolbar moves the items' viewers (`watchViewers`), since the toolbar's own layout
-    /// comes a turn after the width is written and again when an item is shown or hidden. It writes only when the
-    /// edge is more than half a point off, so it settles; `settling` stops a run that does not.
+    /// Bounds the number of spacer writes before the toolbar settles.
     private var settling = 0
 
-    /// What lies left of the strip besides the spacer, in the window's x. Nil while the strip does not yet stand right
-    /// of the spacer's viewer (the toolbar has not laid out: a stale reading, which can give a spacer wide enough to
+    /// What lies before the strip besides the spacer, in the toolbar's direction. Nil while the strip does not yet
+    /// stand after the spacer's viewer (a stale reading can give a spacer wide enough to
     /// push the tabs out of the toolbar for good).
     nonisolated static func chrome(stripMinX: CGFloat, viewerMinX: CGFloat, viewerWidth: CGFloat) -> CGFloat? {
         guard stripMinX.isFinite, viewerMinX.isFinite, viewerWidth.isFinite,
@@ -188,16 +191,74 @@ import HelmUI
         return stripMinX - viewerWidth
     }
 
-    private func solve() {
-        guard let window, window.toolbar === toolbar, declaration != nil, let slot, strip.window === window else { return }
-        watchViewers()
-        guard let viewer = lead.superview, viewer.window === window else { return }
+    private struct Placement {
+        let minX: CGFloat
+        let left: CGFloat
+        let capacity: CGFloat
+
+        init(center: CGFloat, trackWidth: CGFloat) {
+            minX = center - trackWidth / 2
+            left = minX.rounded(.down)
+            // A fractional left edge needs one extra point; adding the track width first can round it away.
+            capacity = trackWidth + (minX == left ? 0 : 1)
+        }
+
+        func anchor(mirrored: Bool) -> CGFloat { mirrored ? -(left + capacity) : left }
+    }
+
+    private func slotMidX(in window: NSWindow) -> CGFloat? {
+        // SwiftUI can round while converting the slot's bounds; the declared track width is a whole point.
+        guard let slot, slot.width > 0, slot.width.rounded() == strip.trackWidth else { return nil }
         let origin = window.contentView.map { $0.convert($0.bounds.origin, to: nil).x } ?? 0
-        guard let chrome = Self.chrome(stripMinX: strip.convert(strip.bounds, to: nil).minX,
-                                       viewerMinX: viewer.convert(viewer.bounds, to: nil).minX,
-                                       viewerWidth: viewer.frame.width) else { return }
-        let width = Self.spacerWidth(chrome: chrome, wantedMinX: origin + slot.minX)
-        guard abs(width - lead.width) > 0.5 else { settling = 0; return }
+        return origin + slot.midX
+    }
+
+    private func prepareInsertion() {
+        // With no measurement, start with the small spacer and let the mounted solver measure it.
+        guard let window, let measuredChrome, let center = cardMidX?() ?? slotMidX(in: window), center.isFinite,
+              measuredChrome.mirrored == (NSApp.userInterfaceLayoutDirection == .rightToLeft) else {
+            lead.width = 1
+            return
+        }
+        // An expanded declaration already says the strip fits. Seed its spacer and track before AppKit allocates them.
+        let placement = Placement(center: center, trackWidth: strip.trackWidth)
+        let chrome = measuredChrome.distance - (measuredChrome.mirrored ? window.frame.width : 0)
+        lead.width = Self.spacerWidth(chrome: chrome, wantedMinX: placement.anchor(mirrored: measuredChrome.mirrored))
+        strip.reserveWidth(placement.capacity)
+        strip.placeTrack(at: placement.minX - placement.left)
+    }
+
+    private func solve() {
+        defer { if HelmTabTrace.enabled { traceGeometry() } }
+        guard let window, window.toolbar === toolbar, declaration != nil, strip.window === window else { return }
+        // Track the mounted viewers even if SwiftUI has not yet reported a slot for this declaration.
+        watchViewers()
+        let trackWidth = strip.trackWidth
+        guard let slotMidX = slotMidX(in: window),
+              let viewer = lead.superview, viewer.window === window else { return }
+        let targetX = cardMidX?() ?? slotMidX
+        // After a resize, wait for the row to report that the track fits at the new midpoint.
+        guard targetX.isFinite, abs(targetX - slotMidX) <= targetX.ulp else { return }
+        let placement = Placement(center: targetX, trackWidth: trackWidth)
+        let mounted = strip.convert(strip.bounds, to: nil)
+        let leadFrame = viewer.convert(viewer.bounds, to: nil)
+        let mirrored = viewer.userInterfaceLayoutDirection == .rightToLeft
+        func start(_ rect: CGRect) -> CGFloat { mirrored ? -rect.maxX : rect.minX }
+        guard let chrome = Self.chrome(stripMinX: start(mounted), viewerMinX: start(leadFrame),
+                                       viewerWidth: leadFrame.width) else { return }
+        let capacity = placement.capacity
+        let anchor = placement.anchor(mirrored: mirrored)
+        if strip.reserveWidth(capacity) { requestSolve() }
+        let inset = placement.minX - mounted.minX
+        if mounted.width == capacity, inset >= 0, inset <= capacity - trackWidth {
+            strip.placeTrack(at: inset)
+            if start(mounted) == anchor, leadFrame.width == lead.width {
+                // Store distance from the leading window edge, not the signed RTL coordinate that moves on resize.
+                measuredChrome = (chrome + (mirrored ? window.frame.width : 0), mirrored)
+            }
+        }
+        let width = Self.spacerWidth(chrome: chrome, wantedMinX: anchor)
+        guard width != lead.width else { settling = 0; return }
         guard settling < 40 else { return }
         settling += 1
         lead.width = width
@@ -205,7 +266,43 @@ import HelmUI
             toolbar.removeItem(at: index)
             toolbar.insertItem(withItemIdentifier: Self.leadID, at: index)
         }
-        DispatchQueue.main.async { [weak self] in self?.solve() }
+        requestSolve()
+    }
+
+    /// Mount and reinsertion can occur during AppKit layout. Read the current slot and views afterward, not those
+    /// from the event that queued this pass.
+    private var solvePending = false
+
+    private func requestSolve() {
+        guard !solvePending else { return }
+        solvePending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.solvePending = false
+            self.solve()
+        }
+    }
+
+    private var lastGeometry: (labels: HeaderTabLabels?, slot: CGRect?, actual: CGRect?, midpoint: CGFloat?, axis: CGFloat?)?
+
+    /// Record the placement after each solve, including a slot without a mounted strip.
+    private func traceGeometry() {
+        let labels = declaration?.style
+        guard labels != nil || lastGeometry?.labels != nil else { return }
+        let wanted = labels == nil ? nil : slot
+        var actual: CGRect?
+        var midpoint: CGFloat?
+        var axis: CGFloat?
+        if labels != nil, let window, let content = window.contentView, strip.window === window,
+           toolbar.visibleItems?.contains(where: { $0.itemIdentifier == Self.tabsID }) == true {
+            (actual, midpoint) = strip.trackGeometry(in: content)
+            axis = cardMidX?().map { $0 - content.convert(content.bounds.origin, to: nil).x }
+        }
+        if let last = lastGeometry, last.labels == labels, last.slot == wanted, last.actual == actual,
+           last.midpoint == midpoint, last.axis == axis { return }
+        lastGeometry = (labels, wanted, actual, midpoint, axis)
+        HelmTabTrace.record("glass-native", look: .liquidGlass, labels: labels,
+                            actual: actual, midpoint: midpoint, slot: wanted, axis: axis)
     }
 
     /// The toolbar's viewers are the views the items' views sit in; their frames change when the toolbar lays out. An
@@ -229,7 +326,7 @@ import HelmUI
             let token = NotificationCenter.default.addObserver(
                 forName: NSView.frameDidChangeNotification, object: view, queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.solve() }
+                MainActor.assumeIsolated { self?.requestSolve() }
             }
             watching[ObjectIdentifier(view)] = Watch(view: view, token: token)
         }
