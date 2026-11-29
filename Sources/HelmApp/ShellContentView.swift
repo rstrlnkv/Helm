@@ -16,10 +16,9 @@ import HelmUI
 /// so the two cannot part; the card, and inside it the clip,
 /// and inside that the pane; last, the window buttons' capsule
 /// (`ShellWindowButtons`), above everything and hit by nothing.
-/// The card carries the fill and the shadow and never masks, so the shadow is
-/// not cut; the clip masks, so the pane's band does not run square to the
-/// window's corner. The sidebar and the pane are handed in. This view names no
-/// page and builds no toolbar.
+/// The card carries the edge and shadow and never masks. The clip rounds the
+/// material and the pane together. The sidebar and the pane are handed in;
+/// this view names no page and builds no toolbar.
 ///
 /// **The pane starts where AppKit's strip ends:** this view adds nothing to the
 /// pane's top safe-area inset, and both hosting controllers take none from the
@@ -85,11 +84,12 @@ final class ShellContentView: NSView {
     /// places the buttons by.
     var buttonsStandInRail: Bool { foldTarget != nil || ShellGeometry.isRail(sidebarWidth: sidebarWidth) }
 
-    /// Carries the fill, the radius and the shadow; never masks.
+    /// Carries the edge, the radius and the shadow; never masks.
     private let card = NSView()
 
-    /// Masks at the card's radius; holds the pane.
+    /// Masks at the card's radius; holds the material and pane.
     private let clip = NSView()
+    private let cardGround = NSVisualEffectView()
 
     private let sidebar: NSView
     private let pane: NSView
@@ -131,9 +131,7 @@ final class ShellContentView: NSView {
         card.wantsLayer = true
         card.layer?.cornerCurve = .continuous
         card.layer?.masksToBounds = false
-        // NSView.shadow, not the layer's shadow properties: the layer's
-        // shadowOpacity reads 0 after the fill is set again on an appearance
-        // change. 0.12, 6 and -1 are tuned by eye and belong on no ladder.
+        // Keep the shadow outside the clip.
         let shadow = NSShadow()
         shadow.shadowColor = NSColor.black.withAlphaComponent(0.12)
         shadow.shadowBlurRadius = 6
@@ -148,33 +146,46 @@ final class ShellContentView: NSView {
         // above 0 is set, and until then the clip would be square.
         clip.layer?.masksToBounds = true
         card.addSubview(clip)
+        // The opaque window material lets AppKit apply Desktop Tinting in Dark Mode.
+        // Keep it behind the host, not around it, so the page does not inherit vibrancy.
+        cardGround.material = .windowBackground
+        cardGround.blendingMode = .behindWindow
+        cardGround.state = .followsWindowActiveState
+        clip.addSubview(cardGround)
         clip.addSubview(pane)
 
         if cornerIsTheToken { apply(ShellGeometry.cardRadius(windowRadius: HelmRadius.window)) }
-        resolveFill()
+        resolveEdge()
     }
 
     required init?(coder: NSCoder) { fatalError("ShellContentView is built in code") }
 
-    // MARK: - fill
+    // MARK: - edge
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        resolveFill()
+        resolveEdge()
     }
 
-    /// The fill is a colour of one appearance, so it is resolved here and again
-    /// when the appearance changes, not in `layout()`.
-    private func resolveFill() {
+    private func resolveEdge() {
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            card.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+            card.layer?.borderColor = dark ? NSColor.separatorColor.cgColor : nil
         }
+        // A nil border color falls back to black unless the width is also zero.
+        card.layer?.borderWidth = dark ? 1 / (window?.backingScaleFactor ?? 1) : 0
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        resolveEdge()
     }
 
     // MARK: - the corner
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        resolveEdge()
         buttons.attach(to: window)
         if let foldTarget { fold(to: foldTarget, animated: false) }
         if let window, window !== journalWindow {
@@ -254,6 +265,7 @@ final class ShellContentView: NSView {
         let frame = ShellGeometry.cardFrame(in: bounds.size, sidebarWidth: sidebarWidth)
         card.frame = frame
         clip.frame = card.bounds
+        cardGround.frame = clip.bounds
         pane.frame = clip.bounds
         sidebar.frame = CGRect(x: 0, y: 0, width: max(frame.minX, 0), height: bounds.height)
         let rail = buttonsStandInRail

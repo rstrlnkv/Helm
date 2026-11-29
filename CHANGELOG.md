@@ -5,9 +5,25 @@ what kind of change it is: **NEW** — added, **FIX** — fixed, **UPD** — rew
 
 The same list, in your own language, is in the app: Settings → About Helm → What’s New.
 
-Releases with a `-dev.N` suffix go out on the Dev channel first; everything they
-carry is listed under the version they lead to. The Beta channel gets a version
+DEV builds go out first, tagged `vX.Y.Z.DEV.N`. The Beta channel gets a version
 only once it has no known problems left.
+
+## [Unreleased]
+
+### Added
+
+- Launchpad can open from its own Dock icon.
+
+### Changed
+
+- Toolbar tabs stay centred over the detail card and collapse into a menu when space runs out. Search expands in the toolbar without opening a popover.
+- The detail card has more space around its edges and a thin outline in Dark Mode.
+
+### Fixed
+
+- Detail pages share one backdrop and respect macOS’s wallpaper tint setting.
+- Log’s “More actions” menu shows named, usable commands instead of blank or disabled rows. Logging stays on in Dev builds.
+- Resizing keeps toolbar search text and selection, and switching Glass tabs keeps the native selection animation.
 
 ## 0.11.1 — 2026-11-16
 

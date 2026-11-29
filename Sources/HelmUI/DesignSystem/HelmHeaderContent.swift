@@ -32,16 +32,15 @@ public struct HelmHeaderTab {
     }
 }
 
-/// One item in a `.menu`-kind `HelmHeaderAction`'s submenu: a check beside a
-/// title, with a press of its own (Leftovers' kind filter, one per `StaleKind`).
+/// One item in a header action's menu: a command, or a choice with a checkmark.
 public struct HelmHeaderMenuItem {
     let id: String
     public let title: String
-    let isOn: Bool
+    let isOn: Bool?
     let isEnabled: Bool
     let perform: () -> Void
 
-    public init(id: String, title: String, isOn: Bool, isEnabled: Bool = true,
+    public init(id: String, title: String, isOn: Bool? = nil, isEnabled: Bool = true,
                 perform: @escaping () -> Void) {
         self.id = id
         self.title = title

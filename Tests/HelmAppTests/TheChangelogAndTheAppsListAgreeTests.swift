@@ -10,9 +10,8 @@ import HelmUI
 /// **What this does not compare:** the text of an entry. The file is the
 /// canonical English record and the in-app list is written for the person who
 /// updated, so they say different things about one release
-/// (`ChangelogData.swift`). This also does not read `Info.plist`: the tree's
-/// version trails the changelog by a `-dev.N` between a version bump and its
-/// entry, and pinning that gap would be red for no defect.
+/// (`ChangelogData.swift`). Unreleased changes do not have an in-app release
+/// entry, and the running build can report their upcoming version.
 ///
 /// **No `AppLanguage.each` for versions and dates:** they are literals on both
 /// sides, and `L()` never touches them.
@@ -33,9 +32,8 @@ final class TheChangelogAndTheAppsListAgreeTests: XCTestCase {
     /// own order.
     ///
     /// A fenced block is skipped rather than scanned — a `## ` inside one would
-    /// not be a section — but a `## ` heading this cannot split on the em dash
-    /// fails the test instead of being dropped: a reader that drops what it
-    /// cannot parse is comparing two *filtered* lists and calling that agreement.
+    /// not be a section. Only the exact `[Unreleased]` heading is exempt from
+    /// the dated-release format; other headings must parse or fail the test.
     private func recorded() throws -> [Release] {
         var releases: [Release] = []
         var inFence = false
@@ -47,6 +45,7 @@ final class TheChangelogAndTheAppsListAgreeTests: XCTestCase {
             }
             guard !inFence, line.hasPrefix("## ") else { continue }
             let heading = String(line.dropFirst(3))
+            if heading == "[Unreleased]" { continue }
             guard let range = heading.range(of: Self.separator) else {
                 XCTFail("CHANGELOG.md:\(offset + 1) reads as a section heading, "
                         + "\"\(heading)\", with no \"\(Self.separator)\" to split "

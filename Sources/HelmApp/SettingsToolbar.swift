@@ -16,11 +16,11 @@ import HelmUI
 /// on attachment or when a viewer's frame changes.
 ///
 /// **Measured** (macOS 27.3, unified, icon-only): the toolbar is 52 pt tall and centres every item at window y 26,
-/// while the card's row centres at y 30 (`ShellGeometry.inset` 4 + `CardHeader.height` 52 / 2). A *bordered* item's
+/// while the card's row centres at y 34 (`ShellGeometry.inset` 8 + `CardHeader.height` 52 / 2). A *bordered* item's
 /// glass track follows the item view's alignment rect and stays centred at 26, so the item is *unbordered* and the
-/// strip draws its own track (`NSGlassEffectView`) at the control's place, 12 to 48. The item's view is 44 pt tall
+/// strip draws its own track (`NSGlassEffectView`) at the control's place, 16 to 52. The item's view is 52 pt tall
 /// (`TabsStrip.lift` above the control) so the toolbar's centring leaves the control at the row's centre. The price:
-/// the item's viewer takes presses over its whole frame, so the 8 pt band above the tabs no longer drags the window.
+/// the item's viewer takes presses over its whole frame, so the band above the tabs does not drag the window.
 /// The viewer also swallows clicks. The item gets only the whole-point span enclosing the capsule. Its fractional
 /// gutter stays inside the row's existing clearance. A trailing spacer would take the presses meant for the row.
 ///

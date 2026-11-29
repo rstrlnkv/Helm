@@ -96,8 +96,16 @@ struct HelmHeaderActions: View {
         case .menu(let items):
             Menu {
                 ForEach(items, id: \.id) { item in
-                    Toggle(item.title, isOn: Binding(get: { item.isOn }, set: { _ in item.perform() }))
-                        .disabled(!item.isEnabled)
+                    // The hosting root styles controls as page rows; a menu needs native items instead.
+                    if let isOn = item.isOn {
+                        Toggle(item.title, isOn: Binding(get: { isOn }, set: { _ in item.perform() }))
+                            .toggleStyle(.automatic)
+                            .disabled(!item.isEnabled)
+                    } else {
+                        Button(item.title, action: item.perform)
+                            .buttonStyle(.automatic)
+                            .disabled(!item.isEnabled)
+                    }
                 }
             } label: {
                 glyph(action)

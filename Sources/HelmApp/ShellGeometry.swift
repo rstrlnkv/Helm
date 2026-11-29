@@ -25,7 +25,7 @@ enum ShellGeometry {
 
     /// The gap between the window's edge and the card on the three sides the
     /// card does not share with the sidebar.
-    nonisolated static let inset: CGFloat = 4
+    nonisolated static let inset: CGFloat = 8
 
     /// The sidebar's width when it is folded to the rail.
     nonisolated static let railWidth: CGFloat = 56

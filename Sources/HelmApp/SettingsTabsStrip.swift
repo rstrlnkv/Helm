@@ -11,8 +11,9 @@ import SwiftUI
     var onPick: (Int) -> Void = { _ in }
     var onAttach: (() -> Void)?
 
-    /// The toolbar centres an item at window y 26 and the row centres at 30, so the strip reaches 8 above the control.
-    static let lift = CGFloat(8)
+    /// The toolbar and the card's row are 52 pt high. The item is centred, so twice
+    /// the card inset above the capsule moves its centre down by that inset.
+    static let lift = 2 * ShellGeometry.inset
 
     private var control = NSSegmentedControl()
     private var glass = NSGlassEffectView()

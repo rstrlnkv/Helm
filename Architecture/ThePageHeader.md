@@ -48,11 +48,13 @@ The toolbar remembers the offset from the window's leading edge once AppKit has 
 
 To read the coordinates on local Helm Dev, quit only Helm Dev, start `log stream --level debug --predicate 'subsystem == "com.helm.app.dev" AND category == "TabsGeometry"'`, then launch `open -a '/Applications/Helm Dev.app' --args -HelmTraceTabs` from a second terminal. The trace reports the card header, the Flat strip or compact menu, and the Glass slot and native capsule. Rectangles are `x,y,width,height` in window content points from the upper left. `deltaX` subtracts the slot midpoint from the native capsule midpoint. `cardX` names the card axis, and `cardDeltaX` subtracts it from the native capsule midpoint. Both deltas read the capsule midpoint as a point; AppKit may round a rectangle's edges separately. The trace does not round to a fixed number of decimals; `-` means unavailable. These are layout readings, not rendered animation frames. Quit and reopen normally to stop tracing. The published app, even on the dev channel, does not enable it. The trace reads no titles, selection or search text.
 
-The toolbar is 52 pt tall and centres its items at y 26 while the row centres at 30, so the tabs' item is 44 pt tall with the control at its bottom (`TabsStrip.lift`). The toolbar holds only the spacer and the expanded Glass strip, and is empty under Flat, on a page without tabs, or when the tabs are a menu. The sidebar holds the title bar's Flat band (`ShellGeometry.titleBand`) because the toolbar grows its safe area, and with the toolbar the window's three buttons stand lower and further right (`ShellGeometry.toolbarShift`; `ShellWindowButtons.placed` holds them at one place under both looks, reading the window's own state: `window.toolbar?.isVisible`).
+The toolbar is 52 pt tall and centres its items at y 26 while the row centres at y 34. The tabs' item adds twice the card inset above the control (`TabsStrip.lift`) to align the control with the row. The toolbar holds only the spacer and the expanded Glass strip, and is empty under Flat, on a page without tabs, or when the tabs are a menu. The sidebar holds the title bar's Flat band (`ShellGeometry.titleBand`) because the toolbar grows its safe area, and with the toolbar the window's three buttons stand lower and further right (`ShellGeometry.toolbarShift`; `ShellWindowButtons.placed` holds them at one place under both looks, reading the window's own state: `window.toolbar?.isVisible`).
 
 ## Actions
 
 `HelmHeaderActions`: **the row holds the room of every declared action, visible or not**, so the actions that stay do not slide when another comes or goes. Under Flat one capsule of `HelmSurface.barPlate` stands behind the visible actions only, 36 high; under Glass the buttons are joined glass buttons.
+
+Header menus use native checkmarked choices and plain commands. Their controls do not inherit the page's custom toggle style, which cannot supply a native menu row.
 
 ## Search
 

@@ -31,7 +31,7 @@ import HelmAppStrings
     /// The height is the owner's decision: it holds the composer with every
     /// module listed.
     nonisolated static let defaultSize = NSSize(width: 1211, height: 760)
-    /// The expanded sidebar and card inset leave a 736 pt pane. This keeps the widest
+    /// The expanded sidebar and card inset leave a 732 pt pane. This keeps the widest
     /// measured Duplicates row (721 pt, French) usable. The header's expanded controls
     /// no longer set the window's minimum: tabs can move into a menu.
     private static let minSize = NSSize(width: 940, height: 540)
@@ -436,6 +436,8 @@ private struct SettingsDetail: View {
         let _ = activityRevision
         let identity = ShellPageIdentity.of(settled, host: model.host)
         content
+            // Forms and lists share the card's backdrop; their rows keep their own surfaces.
+            .scrollContentBackground(.hidden)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .helmCardHeader(symbol: identity.symbol, tint: identity.tint, title: identity.title,
                             status: identity.status)

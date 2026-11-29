@@ -71,10 +71,11 @@ reachability rather than presentation. And in the window between a beta shipping
 next dev build being cut, the newest entry in the whole releases list *is* the beta, so
 the Dev channel answers "up to date" and is right.
 
-One release is one `CHANGELOG.md` section, one git tag, and both a `.dmg` and a `.zip`
+Each build gets a git tag and both a `.dmg` and a `.zip`
 attached with a `sha256` line for each in the notes, which `Scripts/make-zip.sh` and
 `Scripts/make-dmg.sh` each print. The zip is what the in-app updater downloads for a
-silent install; the dmg is the manual drag-install path.
+silent install; the dmg is the manual drag-install path. DEV and BETA take their notes
+from `[Unreleased]`; only a stable release gets a new dated changelog section.
 
 `Scripts/package-app.sh` builds with
 `swift build -c release --product HelmApp --explicit-target-dependency-import-check error` and the same for
@@ -167,10 +168,9 @@ and only a manual check clears the spinner, and only while it is the newest manu
 `CHANGELOG.md` at the root of the tree is the canonical English record and is not
 bundled — nothing in `Scripts/package-app.sh` or `Package.swift` names it.
 `Sources/HelmAppStrings/ChangelogData.swift` is the same list inside the app; the two are
-kept in step by `TheChangelogAndTheAppsListAgreeTests`, which holds them to the same releases and dates. A version heading in
-the file is `## X.Y.Z — YYYY-MM-DD`, one line per change with `**NEW**` / `**UPD**` /
-`**FIX**` first, newest version first. `command grep -c '^### ' CHANGELOG.md` prints zero:
-the file carries no sub-headings at all.
+kept in step by `TheChangelogAndTheAppsListAgreeTests`, which holds them to the same published releases and dates.
+The `[Unreleased]` section groups upcoming changes by kind. The dated archive uses
+`## X.Y.Z — YYYY-MM-DD` headings and `**NEW**`, `**UPD**` or `**FIX**` markers.
 
 The text of a changelog entry is written for the person who updated and is not part of
 making the code change. An entry that names a control is read against the running app and

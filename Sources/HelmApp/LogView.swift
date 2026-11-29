@@ -213,10 +213,10 @@ struct LogView: View {
                         AppSettings.loggingOverride = on
                         HelmLog.shared.setEnabled(on)
                     },
-                    HelmHeaderMenuItem(id: "reveal", title: HelmWord.showInFinder, isOn: false) {
+                    HelmHeaderMenuItem(id: "reveal", title: HelmWord.showInFinder) {
                         HelmReveal.inFinder(HelmLog.fileURL.path)
                     },
-                    HelmHeaderMenuItem(id: "clear", title: HelmWord.clear, isOn: false,
+                    HelmHeaderMenuItem(id: "clear", title: HelmWord.clear,
                                         // The file, not the page: with logging
                                         // off the tail is empty and the log on
                                         // disk is what a person wants gone.
