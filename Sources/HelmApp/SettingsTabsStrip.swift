@@ -99,8 +99,12 @@ import SwiftUI
             control.setLabel(style == .icons ? "" : tab.title, forSegment: index)
             let size: CGFloat = style == .icons ? HelmTabNumbers.iconSize : HelmTabNumbers.wordSize
             // Match the Flat strip's symbol scale rather than inheriting the extra-large control's scale.
-            control.setImage(style == .text ? nil : NSImage(systemSymbolName: tab.symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: size, weight: .regular, scale: .medium)), forSegment: index)
+            var image = style == .text ? nil : Self.configuredSymbol(tab.symbol, pointSize: size)
+            if #available(macOS 27, *), style == .iconsAndText, let symbol = image {
+                image = Self.spacedSymbol(symbol, named: tab.symbol, pointSize: size,
+                                          direction: control.userInterfaceLayoutDirection)
+            }
+            control.setImage(image, forSegment: index)
             control.setToolTip(style == .icons ? tab.title : nil, forSegment: index)
         }
         control.selectedSegment = tabs.firstIndex { $0.id == declaration.selected } ?? -1
@@ -111,6 +115,36 @@ import SwiftUI
         let segments = segmentGeometry()
         layoutDots(segments)
         refreshElements(segments)
+    }
+
+    private nonisolated static func configuredSymbol(_ name: String, pointSize: CGFloat) -> NSImage? {
+        NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: pointSize, weight: .regular, scale: .medium))
+    }
+
+    /// AppKit ignores alignment edits on a system symbol here. A wider template adds the missing 4 pt
+    /// without changing the native label or lens. Keep the source's height and baseline; put the space next to the word.
+    private static func spacedSymbol(_ symbol: NSImage, named symbolName: String, pointSize: CGFloat,
+                                     direction: NSUserInterfaceLayoutDirection) -> NSImage {
+        let gap: CGFloat = 4
+        let source = symbol.size
+        let canvas = NSSize(width: source.width + gap, height: source.height)
+        let left = direction == .rightToLeft ? gap : 0
+        // AppKit can call this on any drawing thread. Create the source image on that thread for each draw.
+        let image = NSImage(size: canvas, flipped: false) { @Sendable [canvas, source, left, direction, symbolName, pointSize] rect in
+            guard let symbol = TabsStrip.configuredSymbol(symbolName, pointSize: pointSize) else { return false }
+            let scaleX = rect.width / canvas.width
+            symbol.draw(in: NSRect(x: rect.minX + left * scaleX, y: rect.minY,
+                                   width: source.width * scaleX, height: rect.height),
+                        from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false,
+                        hints: [.userInterfaceLayoutDirection: direction.rawValue])
+            return true
+        }
+        image.isTemplate = symbol.isTemplate
+        var alignment = symbol.alignmentRect
+        alignment.size.width += gap
+        image.alignmentRect = alignment
+        return image
     }
 
     private struct SegmentGeometry {

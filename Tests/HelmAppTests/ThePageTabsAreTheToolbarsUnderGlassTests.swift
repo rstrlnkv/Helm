@@ -79,7 +79,11 @@ final class ThePageTabsAreTheToolbarsUnderGlassTests: XCTestCase {
         for style in [HeaderTabLabels.icons, .iconsAndText, .text] {
             for ids in [["a", "b"], ["a", "b", "c"]] {
                 let scenario = "\(ids.count) tabs, \(style)"
-                let list = tabs(ids, attention: ids.last)
+                let symbols = ["camera.viewfinder", "pencil.tip.crop.circle", "command"]
+                let list = zip(ids, symbols).map { id, symbol in
+                    HelmHeaderTab(id: id, title: "Tab " + id, symbol: symbol,
+                                  needsAttention: id == ids.last, attentionNote: id == ids.last ? "Look" : nil)
+                }
                 func declare(selected: String, enabled: Bool = true) {
                     toolbar.sink.declare(owner, HelmTabsDeclaration(tabs: list, selected: selected, enabled: enabled,
                                                                     style: style, increasedContrast: false, select: { _ in }))
@@ -103,16 +107,9 @@ final class ThePageTabsAreTheToolbarsUnderGlassTests: XCTestCase {
                 XCTAssertEqual(segments.map { toolbar.stripForTesting.hasDotForTesting($0) },
                                ids.map { $0 == ids.last }, scenario)
                 XCTAssertTrue(control.isEnabled, scenario)
+                try assertGlassImages(control, tabs: list, style: style, scenario: scenario)
                 if #available(macOS 27, *) {
                     XCTAssertEqual(control.role, .tabs, "\(scenario): native segmented control role must be .tabs")
-                    if style != .text {
-                        let pointSize: CGFloat = style == .icons ? 15 : 13
-                        let expected = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .regular, scale: .medium)
-                        for segment in segments {
-                            XCTAssertEqual(control.image(forSegment: segment)?.symbolConfiguration, expected,
-                                           "\(scenario), segment \(segment): expected a \(pointSize) pt regular symbol at .medium scale")
-                        }
-                    }
                     XCTAssertEqual(control.bounds.width, control.fittingSize.width, accuracy: 0.5,
                                    "\(scenario): mounted width must match the native fitting width")
                     try assertGlassOverlays(toolbar.stripForTesting, control: control, tabs: list,
@@ -128,6 +125,31 @@ final class ThePageTabsAreTheToolbarsUnderGlassTests: XCTestCase {
                 declare(selected: "b", enabled: false)
                 let disabled = try XCTUnwrap(mountedControl(), scenario)
                 XCTAssertFalse(disabled.isEnabled, scenario)
+            }
+        }
+    }
+
+    private func assertGlassImages(_ control: NSSegmentedControl, tabs: [HelmHeaderTab],
+                                   style: HeaderTabLabels, scenario: String) throws {
+        guard style != .text else { return }
+        let pointSize: CGFloat = style == .icons ? 15 : 13
+        let configuration = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .regular, scale: .medium)
+        for (index, tab) in tabs.enumerated() {
+            let context = "\(scenario), segment \(index)"
+            let image = try XCTUnwrap(control.image(forSegment: index), context)
+            if #available(macOS 27, *), style == .iconsAndText {
+                let source = try XCTUnwrap(NSImage(systemSymbolName: tab.symbol, accessibilityDescription: nil)?
+                    .withSymbolConfiguration(configuration), context)
+                // These are the mounted image metrics, not the visible gap or the drawn glyph bounds.
+                var alignment = source.alignmentRect
+                alignment.size.width += 4
+                XCTAssertEqual(image.size, NSSize(width: source.size.width + 4, height: source.size.height),
+                               "\(context): the template canvas adds 4 pt of width and keeps the source height")
+                XCTAssertEqual(image.alignmentRect, alignment, "\(context): preserve the symbol baseline and add 4 pt of alignment width")
+                XCTAssertTrue(image.isTemplate, "\(context): AppKit tints the padded template")
+            } else {
+                XCTAssertEqual(image.symbolConfiguration, configuration,
+                               "\(context): expected a \(pointSize) pt regular symbol at .medium scale")
             }
         }
     }
