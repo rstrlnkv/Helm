@@ -64,6 +64,7 @@ struct HeaderEdgeLight: ViewModifier {
                     // opaque band is a backdrop filter with nothing to filter.
                     if overContent { Rectangle().fill(Self.material) }
                     Color.primary.opacity(lit ? Self.fill : 0)
+                        .animation(HelmMotion.hover(entering: lit), value: live)
                 }
             }
             .overlay(alignment: .bottom) {
@@ -73,9 +74,8 @@ struct HeaderEdgeLight: ViewModifier {
                 Rectangle()
                     .fill(Color.primary.opacity(lit ? Self.rule : 0))
                     .frame(height: 1 / displayScale)
+                    .animation(HelmMotion.hover(entering: lit), value: live)
             }
-            // `lit` is what is drawn, `live` is what may move it (see `live`).
-            .animation(HelmMotion.hover(entering: lit), value: live)
     }
 }
 

@@ -62,6 +62,8 @@ The toolbar is 52 pt tall and centres its items at y 26 while the row centres at
 
 Where `HelmBandChoice` lets Helm draw its own band, Flat and Glass use the same `.bar` material over scrollable content. The fill and bottom rule follow the current theme and scroll or hover state, not the toolbar style. There is no separate dark shade under the Glass controls.
 
+`HeaderEdgeLight` animates only the fill and bottom rule. The header contents do not inherit that animation when tab labels change in the same update. The native Glass selection lens is still owned by AppKit.
+
 ## Where the row is drawn, and where it is not
 
 The window sets the environment value `helmHeaderInCard` (`SettingsWindow`); where it is true, `helmPageHeader` draws no row in the page and `helmPageBar(title:)` reports the page's name (`HelmPageTitleKey`) and whether its scroll view has moved under the row (`HelmPageScrolledKey`) up to the card. Where it is false — a sheet, a page mounted on its own, a test — `helmPageHeader` draws the header in the page (`HelmPageHeader`) rather than in a card that does not exist for it (§ The header strip, below), and `helmPageBar` does nothing: a page that uses only it, like About, has no header outside the card, and `LogView` draws its own row by its own `inCard` check.
