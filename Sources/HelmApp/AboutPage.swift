@@ -42,6 +42,7 @@ private enum ChannelInk {
 /// Internal rather than `private` because the router that chooses it lives in
 /// `SettingsWindow.swift`, and nothing outside `HelmApp` names it.
 struct AboutHelmView: View {
+    @ObservedObject var devGeometry: DevWindowGeometry
     @State private var showWhatsNew = false
     @State private var channel = UpdateService.shared.channel
     @ObservedObject private var updater = UpdateService.shared
@@ -65,6 +66,10 @@ struct AboutHelmView: View {
             Spacer(minLength: HelmSpace.s6).frame(maxHeight: HelmSpace.s7)
             instrumentRow
                 .padding(.bottom, HelmSpace.s5)
+            if devGeometry.isUnlocked {
+                DevWindowGeometrySection(geometry: devGeometry)
+                    .padding(.bottom, HelmSpace.s5)
+            }
             // The same gap the strip above it takes, so the author card sits
             // at one distance from both neighbours.
             authorRow
@@ -173,10 +178,16 @@ struct AboutHelmView: View {
     }
 
     private var instrumentRow: some View {
-        HelmMetricStrip([
+        let onBuildPress: (@MainActor () -> Void)?
+        if devGeometry.isAvailable {
+            onBuildPress = { devGeometry.pressBuildNumber() }
+        } else {
+            onBuildPress = nil
+        }
+        return HelmMetricStrip([
             .init(VersionLabel.split(shortVersion).figure,
                   VersionLabel.caption(AppStr.metricVersion, for: shortVersion)),
-            .init(buildNumber, AppStr.metricBuild),
+            .init(buildNumber, AppStr.metricBuild, onPress: onBuildPress),
             .init("\(moduleCount)", AppStr.metricModules),
         ])
         .helmCard(padding: 12)

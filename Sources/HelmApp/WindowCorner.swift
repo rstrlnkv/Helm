@@ -4,8 +4,8 @@ import HelmLaunch
 import HelmRuntime
 
 /// **A window's corner radius on macOS 26, read in order, and which reading said
-/// so.** On macOS 27 nobody reads it: the corner is `HelmRadius.window`, measured
-/// on that system, and `ShellContentView` does not come here. The radius is what
+/// so.** Shipped builds use the measured `HelmRadius.window` token on macOS 27.
+/// Helm Dev also reads the window on 27 so the card follows the actual radius. The radius is what
 /// `ShellGeometry.cardRadius(windowRadius:)` is handed; a number of Helm's own is
 /// never passed off as one the system gave, because `rung` says where it came
 /// from and `logLine` says it in words.
@@ -50,6 +50,7 @@ nonisolated struct WindowCorner: Equatable {
     /// The window's own key; the only one the radius is ever read from, and the
     /// only file under `Sources` that spells it.
     nonisolated static let selector = "_cornerRadius"
+    private static let setter = "_setCornerRadius:"
 
     /// Printed in the line, never fed to the card.
     nonisolated static let alsoPrinted = ["_topCornerRadius", "_bottomCornerRadius"]
@@ -85,13 +86,29 @@ nonisolated struct WindowCorner: Equatable {
     /// answer": the ladder goes down a rung, it does not land on a bound. A
     /// finite one is held in `believable`.
     nonisolated static func read(from window: NSObject?, systemMajor: Int) -> WindowCorner {
-        if let own = number(window, selector)?.clampedIfFinite(to: believable), own > 0 {
+        if let own = measured(on: window) {
             return WindowCorner(radius: own, rung: .windowSelector)
         }
         if let guessed = guess(systemMajor: systemMajor) {
             return WindowCorner(radius: guessed, rung: .guess)
         }
         return WindowCorner(radius: 0, rung: .none)
+    }
+
+    nonisolated static func measured(on window: NSObject?) -> CGFloat? {
+        guard let own = number(window, selector)?.clampedIfFinite(to: believable), own > 0 else { return nil }
+        return own
+    }
+
+    // AppKit has no public NSWindow corner setter. Keep this call on the local
+    // developer path, where the native frame, shadow and toolbar stay intact.
+    static func supportsOverride(on window: NSObject) -> Bool {
+        measured(on: window) != nil && HelmCanWriteNumber(window, setter)
+    }
+
+    @discardableResult static func setOverride(_ radius: Int?, on window: NSObject) -> Bool {
+        // Zero removes the override; it does not mean a square corner.
+        HelmWriteNumber(window, setter, Double(radius ?? 0))
     }
 
     /// The number `window` answers for `key`, as it came.
@@ -117,8 +134,8 @@ nonisolated struct WindowCorner: Equatable {
     /// question "does it respond" is asked in Swift, with `responds(to:)`; every
     /// value is read through `HelmReadNumber`.
     nonisolated static func logLine(_ corner: WindowCorner, window: NSObject?, override: Any?,
-                                    system: OperatingSystemVersion) -> String {
-        let card = ShellGeometry.cardRadius(windowRadius: corner.radius)
+                                    system: OperatingSystemVersion, inset: CGFloat = ShellGeometry.inset) -> String {
+        let card = ShellGeometry.cardRadius(windowRadius: corner.radius, inset: inset)
         let shown: String
         switch override {
         case nil: shown = "-"

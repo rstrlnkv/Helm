@@ -8,6 +8,10 @@ public enum AppStr {
     /// of the section is reading the app in another language, so its own labels
     /// have to be right in that language too.
     public static var developerSection: String { L(.developerSection) }
+    public static var devCardInset: String { L(.devCardInset) }
+    public static var devGeometryDefault: String { L(.devGeometryDefault) }
+    public static var devRadiusSystem: String { L(.devRadiusSystem) }
+    public static var devWindowRadius: String { L(.devWindowRadius) }
     public static var interfaceLanguage: String { L(.interfaceLanguage) }
     /// Named after the place the answer comes from, the way macOS names it
     /// there: «System Settings», «Настройки системы», and so on out of each

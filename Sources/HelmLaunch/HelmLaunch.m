@@ -36,3 +36,29 @@ NSNumber * _Nullable HelmReadNumber(NSObject *object, NSString *key) {
         return nil;
     }
 }
+
+static BOOL acceptsDouble(NSObject *object, SEL setter) {
+    if (![object respondsToSelector:setter]) { return NO; }
+    NSMethodSignature *shape = [object methodSignatureForSelector:setter];
+    return shape.numberOfArguments == 3 && strcmp(shape.methodReturnType, @encode(void)) == 0
+        && strcmp([shape getArgumentTypeAtIndex:2], @encode(double)) == 0;
+}
+
+BOOL HelmCanWriteNumber(NSObject *object, NSString *name) {
+    @try {
+        return acceptsDouble(object, NSSelectorFromString(name));
+    } @catch (...) {
+        return NO;
+    }
+}
+
+BOOL HelmWriteNumber(NSObject *object, NSString *name, double value) {
+    @try {
+        SEL setter = NSSelectorFromString(name);
+        if (!acceptsDouble(object, setter)) { return NO; }
+        ((void (*)(id, SEL, double))objc_msgSend)(object, setter, value);
+        return YES;
+    } @catch (...) {
+        return NO;
+    }
+}

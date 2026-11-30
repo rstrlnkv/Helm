@@ -21,6 +21,8 @@ import SwiftUI
     private var elements: [SegmentElement] = []
     private var declaration: HelmTabsDeclaration?
     private var widthConstraint: NSLayoutConstraint!
+    private var heightConstraint: NSLayoutConstraint!
+    private var trackLift = TabsStrip.lift
 
     override var isFlipped: Bool { true }
 
@@ -28,7 +30,8 @@ import SwiftUI
         super.init(frame: NSRect(x: 0, y: 0, width: 1, height: HelmTabsMetrics.height + Self.lift))
         translatesAutoresizingMaskIntoConstraints = false
         widthConstraint = widthAnchor.constraint(equalToConstant: 1)
-        NSLayoutConstraint.activate([widthConstraint, heightAnchor.constraint(equalToConstant: HelmTabsMetrics.height + Self.lift)])
+        heightConstraint = heightAnchor.constraint(equalToConstant: HelmTabsMetrics.height + trackLift)
+        NSLayoutConstraint.activate([widthConstraint, heightConstraint])
         control = makeControl()
         glass.contentView = control
         glass.cornerRadius = HelmTabsMetrics.height / 2
@@ -87,12 +90,25 @@ import SwiftUI
 
     /// Move the track, dots and AX hit frames together, without reconfiguring the native control.
     func placeTrack(at x: CGFloat) {
-        let dx = x - glass.frame.minX
-        guard dx != 0 else { return }
-        glass.setFrameOrigin(NSPoint(x: x, y: glass.frame.minY))
-        for dot in dots { dot.setFrameOrigin(NSPoint(x: dot.frame.minX + dx, y: dot.frame.minY)) }
+        placeTrack(at: NSPoint(x: x, y: trackLift))
+    }
+
+    func setCardInset(_ inset: CGFloat) {
+        let lift = 2 * inset
+        guard lift != trackLift else { return }
+        trackLift = lift
+        heightConstraint.constant = HelmTabsMetrics.height + lift
+        placeTrack(at: NSPoint(x: glass.frame.minX, y: lift))
+    }
+
+    private func placeTrack(at origin: NSPoint) {
+        let dx = origin.x - glass.frame.minX
+        let dy = origin.y - glass.frame.minY
+        guard dx != 0 || dy != 0 else { return }
+        glass.setFrameOrigin(origin)
+        for dot in dots { dot.frame = dot.frame.offsetBy(dx: dx, dy: dy) }
         for element in elements {
-            element.setAccessibilityFrameInParentSpace(element.accessibilityFrameInParentSpace().offsetBy(dx: dx, dy: 0))
+            element.setAccessibilityFrameInParentSpace(element.accessibilityFrameInParentSpace().offsetBy(dx: dx, dy: dy))
         }
     }
 
@@ -152,7 +168,7 @@ import SwiftUI
         control.isEnabled = declaration.enabled
         let total = HelmTabsMetrics.total(tabs, style)
         if total != trackWidth {
-            glass.frame = NSRect(x: 0, y: Self.lift, width: total, height: HelmTabsMetrics.height)
+            glass.frame = NSRect(x: 0, y: trackLift, width: total, height: HelmTabsMetrics.height)
             reserveWidth(total)
         }
         let segments = segmentGeometry()
@@ -214,7 +230,7 @@ import SwiftUI
             let before = index == 0 ? endPadding : gap / 2
             let after = index == control.segmentCount - 1 ? endPadding : gap / 2
             let segment = SegmentGeometry(center: x + width / 2,
-                                          hitFrame: NSRect(x: x - before, y: Self.lift, width: before + width + after,
+                                          hitFrame: NSRect(x: x - before, y: trackLift, width: before + width + after,
                                                            height: HelmTabsMetrics.height))
             x += width + gap
             return segment
@@ -237,10 +253,10 @@ import SwiftUI
             // is; on a glyph alone it sits on the glyph's top right, as `.flat`'s does.
             let mid = segments[index].center
             if declaration.style == .icons {
-                dot.frame = NSRect(x: mid + 7, y: Self.lift + 8, width: size, height: size)
+                dot.frame = NSRect(x: mid + 7, y: trackLift + 8, width: size, height: size)
             } else {
                 dot.frame = NSRect(x: mid + HelmTabsMetrics.labelHalf(tab, declaration.style) + HelmTabsMetrics.dotGap,
-                                   y: Self.lift + (HelmTabsMetrics.height - size) / 2, width: size, height: size)
+                                   y: trackLift + (HelmTabsMetrics.height - size) / 2, width: size, height: size)
             }
             // Dimmed with the control, as `.flat`'s group is.
             dot.alphaValue = declaration.enabled ? 1 : HelmTabNumbers.dimmed

@@ -58,6 +58,23 @@ final class ThePageTabsAreTheToolbarsUnderGlassTests: XCTestCase {
         XCTAssertEqual(toolbar.itemIdentifiersForTesting, [], "no declaration, no items: a hidden item zooms in when shown")
     }
 
+    func testTheNativeTrackAndAccessibleSegmentsFollowTheCardInsetWithoutReplacingTheControl() throws {
+        let strip = TabsStrip()
+        strip.apply(declaration(["a", "b"], selected: "b", attention: "b"))
+        let control = try XCTUnwrap(strip.everyView(ofType: NSSegmentedControl.self).first)
+        let before = strip.trackGeometry(in: strip).frame
+        let element = try XCTUnwrap(strip.accessibilityChildren()?.first as? NSAccessibilityElement)
+        let beforeHit = element.accessibilityFrameInParentSpace()
+
+        strip.setCardInset(5.5)
+        let after = strip.trackGeometry(in: strip).frame
+        XCTAssertEqual(after, before.offsetBy(dx: 0, dy: 3))
+        XCTAssertEqual(element.accessibilityFrameInParentSpace(), beforeHit.offsetBy(dx: 0, dy: 3))
+        XCTAssertTrue(strip.everyView(ofType: NSSegmentedControl.self).first === control)
+        XCTAssertEqual(control.selectedSegment, 1)
+        XCTAssertTrue(strip.hasDotForTesting(1))
+    }
+
     func testMountedGlassTabsMatchTheirFittingWidth() async throws {
         _ = NSApplication.shared
         let window = window()

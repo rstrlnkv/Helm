@@ -14,18 +14,18 @@ import HelmRuntime
 /// Helm holds them, and its *hover zone* is the area in which the pointer keeps
 /// it open.
 ///
-/// **The window's corner radius is not held here.** `cardRadius(windowRadius:)`
+/// **The window's corner radius is not held here.** `cardRadius(windowRadius:inset:)`
 /// takes it as a parameter, so the card stays concentric with the corner it is
-/// handed: on macOS 27 the token `HelmRadius.window`, on 26 what `WindowCorner` read.
+/// handed by `ShellContentView`.
 ///
-/// `inset` is the owner's fixed gap. `railWidth`, `defaultSidebarWidth`,
+/// `inset` is the default gap. `railWidth`, `defaultSidebarWidth`,
 /// `capsuleSize`, `capsuleShift`, `capsulePad` and `hoverMargin`
 /// are the owner's numbers too, tuned by eye on a running window, not measured.
 enum ShellGeometry {
 
     /// The gap between the window's edge and the card on the three sides the
     /// card does not share with the sidebar.
-    nonisolated static let inset: CGFloat = 8
+    nonisolated static let inset: CGFloat = 4
 
     /// The sidebar's width when it is folded to the rail.
     nonisolated static let railWidth: CGFloat = 56
@@ -82,7 +82,7 @@ enum ShellGeometry {
     /// used as given, also past the window's edge or below zero, since the width
     /// is only ever between `railWidth` and `defaultSidebarWidth` and
     /// bending it here would put x and the sidebar in two places.
-    nonisolated static func cardFrame(in size: CGSize, sidebarWidth: CGFloat) -> CGRect {
+    nonisolated static func cardFrame(in size: CGSize, sidebarWidth: CGFloat, inset: CGFloat = ShellGeometry.inset) -> CGRect {
         let sidebar = sidebarWidth.isFinite ? sidebarWidth : 0
         let widest = CGFloat.greatestFiniteMagnitude
         let width = (size.width - sidebar - inset).clamped(to: 0...widest, whenNotANumber: 0)
@@ -94,7 +94,7 @@ enum ShellGeometry {
     /// the window's less `inset`, so the two corners share a centre. Never
     /// below zero (a corner smaller than the gap is square); not-a-number or
     /// infinite reads 0, a card drawn square, since neither is a corner.
-    nonisolated static func cardRadius(windowRadius: CGFloat) -> CGFloat {
+    nonisolated static func cardRadius(windowRadius: CGFloat, inset: CGFloat = ShellGeometry.inset) -> CGFloat {
         windowRadius.isFinite ? max(windowRadius - inset, 0) : 0
     }
 

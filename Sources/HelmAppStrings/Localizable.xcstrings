@@ -1591,6 +1591,58 @@
         }
       }
     },
+    "devCardInset": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": { "stringUnit": { "state": "translated", "value": "Kartenabstand" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Card inset" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Margen de la tarjeta" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Retrait de la carte" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "カードの余白" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Margem do cartão" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Отступ карточки" } },
+        "zh": { "stringUnit": { "state": "translated", "value": "卡片边距" } }
+      }
+    },
+    "devGeometryDefault": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": { "stringUnit": { "state": "translated", "value": "Standard" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Default" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Por omisión" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Par défaut" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "デフォルト" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Padrão" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "По умолчанию" } },
+        "zh": { "stringUnit": { "state": "translated", "value": "默认" } }
+      }
+    },
+    "devRadiusSystem": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": { "stringUnit": { "state": "translated", "value": "Systemvorgabe" } },
+        "en": { "stringUnit": { "state": "translated", "value": "System" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Sistema" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Système" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "システム" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Sistema" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Системное" } },
+        "zh": { "stringUnit": { "state": "translated", "value": "系统" } }
+      }
+    },
+    "devWindowRadius": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": { "stringUnit": { "state": "translated", "value": "Fenstereckenradius" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Window corner radius" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Radio de las esquinas" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Arrondi de la fenêtre" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ウインドウの角の半径" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Raio dos cantos da janela" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Скругление окна" } },
+        "zh": { "stringUnit": { "state": "translated", "value": "窗口圆角半径" } }
+      }
+    },
     "developerSection": {
       "extractionState": "manual",
       "localizations": {

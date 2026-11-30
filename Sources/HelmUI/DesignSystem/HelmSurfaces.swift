@@ -188,11 +188,13 @@ public struct HelmMetricStrip: View {
         let value: String
         public let label: String
         let tint: Color?
+        let onPress: (@MainActor () -> Void)?
 
-        public init(_ value: String, _ label: String, tint: Color? = nil) {
+        public init(_ value: String, _ label: String, tint: Color? = nil, onPress: (@MainActor () -> Void)? = nil) {
             self.value = value
             self.label = label
             self.tint = tint
+            self.onPress = onPress
         }
     }
 
@@ -208,32 +210,39 @@ public struct HelmMetricStrip: View {
                         .fill(HelmSurface.hairline)
                         .frame(width: 1, height: 26)
                 }
-                VStack(spacing: HelmSpace.s1) {
-                    Text(metric.value)
-                        .helmMetricFigure()
-                        // Figures roll rather than cut; Keep Awake's is a
-                        // countdown at 1 Hz.
-                        .contentTransition(.numericText())
-                        .animation(HelmMotion.interface, value: metric.value)
-                        // A system tint is built for a dark background, so it is
-                        // darkened in light for the figure to read in both (`legible`).
-                        .foregroundStyle(metric.tint.map { Self.legible($0, in: traits.scheme) } ?? .primary)
-                    Text(metric.label)
-                        // 10, the scale's bottom step.
-                        .font(.system(size: 10, weight: .semibold))
-                        .tracking(0.7)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        // The token: `.tertiary` here falls below every threshold.
-                        .foregroundStyle(HelmText.quiet)
+                Group {
+                    if let onPress = metric.onPress {
+                        Button(action: onPress) { cell(metric) }
+                            .buttonStyle(.plain)
+                    } else {
+                        cell(metric)
+                    }
                 }
-                // "Running, State" as one VoiceOver stop, not two in
-                // value-then-label order.
-                .accessibilityElement(children: .combine)
                 .frame(maxWidth: .infinity)
             }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 4)
+    }
+
+    private func cell(_ metric: Metric) -> some View {
+        VStack(spacing: HelmSpace.s1) {
+            Text(metric.value)
+                .helmMetricFigure()
+                // Figures roll rather than cut; Keep Awake's is a countdown at 1 Hz.
+                .contentTransition(.numericText())
+                .animation(HelmMotion.interface, value: metric.value)
+                // Darken a system tint in Light so the figure still reads (`legible`).
+                .foregroundStyle(metric.tint.map { Self.legible($0, in: traits.scheme) } ?? .primary)
+            Text(metric.label)
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(0.7)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .foregroundStyle(HelmText.quiet)
+        }
+        .contentShape(Rectangle())
+        // "Running, State" as one VoiceOver stop, not two.
+        .accessibilityElement(children: .combine)
     }
 }

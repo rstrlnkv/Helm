@@ -4,17 +4,17 @@ import XCTest
 
 @MainActor
 final class TheSettingsCardTests: XCTestCase {
-    func testTheCardKeepsAnEightPointGutterWithoutMovingTheSidebarSeam() {
+    func testTheCardKeepsAFourPointGutterWithoutMovingTheSidebarSeam() {
         let size = CGSize(width: 940, height: 540)
         for sidebar in [ShellGeometry.defaultSidebarWidth, ShellGeometry.railWidth] {
             let card = ShellGeometry.cardFrame(in: size, sidebarWidth: sidebar)
             XCTAssertEqual(card.minX, sidebar)
-            XCTAssertEqual(card.minY, 8)
-            XCTAssertEqual(size.width - card.maxX, 8)
-            XCTAssertEqual(size.height - card.maxY, 8)
+            XCTAssertEqual(card.minY, 4)
+            XCTAssertEqual(size.width - card.maxX, 4)
+            XCTAssertEqual(size.height - card.maxY, 4)
         }
-        XCTAssertEqual(ShellGeometry.cardRadius(windowRadius: 26), 18)
-        XCTAssertEqual(TabsStrip.lift / 2, 8, "the native capsule follows the card's row down")
+        XCTAssertEqual(ShellGeometry.cardRadius(windowRadius: 26), 22)
+        XCTAssertEqual(TabsStrip.lift / 2, 4, "the native capsule follows the card's row down")
     }
 
     func testThePaneSitsOnTheSystemWindowMaterialWithAnEdgeOnlyInDark() throws {
@@ -34,14 +34,15 @@ final class TheSettingsCardTests: XCTestCase {
         XCTAssertTrue(clip.layer?.masksToBounds == true)
         XCTAssertNil(card.layer?.backgroundColor)
 
-        shell.appearance = NSAppearance(named: .aqua)
-        shell.viewDidChangeEffectiveAppearance()
-        XCTAssertNil(card.layer?.borderColor)
-        XCTAssertEqual(card.layer?.borderWidth, 0, "a nil layer color still draws a default black border")
         shell.appearance = NSAppearance(named: .darkAqua)
         shell.viewDidChangeEffectiveAppearance()
         XCTAssertNotNil(card.layer?.borderColor)
         XCTAssertEqual(card.layer?.borderWidth, 1, "the unmounted view defaults to 1×")
+
+        shell.appearance = NSAppearance(named: .aqua)
+        shell.viewDidChangeEffectiveAppearance()
+        XCTAssertNil(card.layer?.borderColor)
+        XCTAssertEqual(card.layer?.borderWidth, 0, "a nil layer color still draws a default black border")
         XCTAssertNotNil(card.shadow)
     }
 }

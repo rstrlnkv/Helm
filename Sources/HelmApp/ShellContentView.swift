@@ -110,16 +110,19 @@ final class ShellContentView: NSView {
     /// different window starts a new one.
     private weak var journalWindow: NSWindow?
     private let system = ProcessInfo.processInfo.operatingSystemVersion
+    private let readsWindowCorner: Bool
+    private var cardInset = ShellGeometry.inset
 
     /// Whether the corner is the token's (macOS 27 and later) and not read.
-    private var cornerIsTheToken: Bool { system.majorVersion >= 27 }
+    private var cornerIsTheToken: Bool { system.majorVersion >= 27 && !readsWindowCorner }
 
     override var isFlipped: Bool { true }
 
     /// The views are held for as long as this view lives.
-    init(sidebar: NSView, pane: NSView) {
+    init(sidebar: NSView, pane: NSView, readsWindowCorner: Bool = false) {
         self.sidebar = sidebar
         self.pane = pane
+        self.readsWindowCorner = readsWindowCorner
         super.init(frame: .zero)
 
         ground.material = .sidebar
@@ -154,7 +157,7 @@ final class ShellContentView: NSView {
         clip.addSubview(cardGround)
         clip.addSubview(pane)
 
-        if cornerIsTheToken { apply(ShellGeometry.cardRadius(windowRadius: HelmRadius.window)) }
+        if system.majorVersion >= 27 { apply(ShellGeometry.cardRadius(windowRadius: HelmRadius.window)) }
         resolveEdge()
     }
 
@@ -257,12 +260,18 @@ final class ShellContentView: NSView {
 
     // MARK: - layout
 
+    func setCardInset(_ inset: CGFloat) {
+        cardInset = inset
+        // The window corner can change even when the inset has not.
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
 
         ground.frame = bounds
 
-        let frame = ShellGeometry.cardFrame(in: bounds.size, sidebarWidth: sidebarWidth)
+        let frame = ShellGeometry.cardFrame(in: bounds.size, sidebarWidth: sidebarWidth, inset: cardInset)
         card.frame = frame
         clip.frame = card.bounds
         cardGround.frame = clip.bounds
@@ -271,10 +280,14 @@ final class ShellContentView: NSView {
         let rail = buttonsStandInRail
         buttons.place(rail: rail)
 
-        guard !cornerIsTheToken else { return }
+        if cornerIsTheToken {
+            apply(ShellGeometry.cardRadius(windowRadius: HelmRadius.window, inset: cardInset))
+            return
+        }
         let corner = WindowCorner.read(from: window, systemMajor: system.majorVersion)
-        apply(ShellGeometry.cardRadius(windowRadius: corner.radius))
-        writeLine(corner)
+        let radius = corner.rung == .none && system.majorVersion >= 27 ? HelmRadius.window : corner.radius
+        apply(ShellGeometry.cardRadius(windowRadius: radius, inset: cardInset))
+        if system.majorVersion < 27 { writeLine(corner) }
     }
 
     /// Hands the window's activity to the buttons' capsule, whose dots are coloured only while it is active
@@ -289,7 +302,7 @@ final class ShellContentView: NSView {
         guard let line = journal.line(for: corner, {
             WindowCorner.logLine(corner, window: window,
                                  override: UserDefaults.standard.object(forKey: WindowCorner.overrideKey),
-                                 system: system)
+                                 system: system, inset: cardInset)
         }) else { return }
         switch corner.rung {
         case .windowSelector: HelmLog.shared.info(WindowCorner.logCategory, line)

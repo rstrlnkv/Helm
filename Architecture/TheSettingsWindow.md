@@ -8,12 +8,21 @@ frame comes from `ShellGeometry`. The ground is an `NSVisualEffectView` with `.s
 `.behindWindow` and `.followsWindowActiveState` under both toolbar styles. The card lays
 AppKit's opaque `.windowBackground` material behind the page so the system can tint it
 with the wallpaper. Forms and lists show that same backdrop without inheriting vibrancy.
-An 8 pt gutter separates the card from the window's top, right and bottom edges. The card
-has an unclipped shadow and a one-pixel separator in Dark Mode. The window's corner is the token
+A 4 pt gutter separates the card from the window's top, right and bottom edges. The card
+has an unclipped shadow; only Dark Mode adds a one-pixel separator. The window's corner is the token
 `HelmRadius.window` on macOS 27 and the card is cut from it; on macOS 26 `WindowCorner`
 reads it. The sidebar and the page are each an `NSHostingController` with
 `sizingOptions = []`, so a pane fills what the window gives it and never sizes the window;
 the comment above `sidebar.sizingOptions` says why.
+
+In local Helm Dev, pressing the build number ten times on About reveals two window
+geometry controls. The inset override is in physical pixels and is converted using the
+window's backing scale. The corner override is in points and is offered only if AppKit
+exposes a compatible window setter; System removes the override. `ShellContentView`
+subtracts the inset in points from the radius AppKit reports (minimum zero). The same
+inset moves the native tabs with the card, without replacing the segmented control.
+The values persist in the Dev preferences domain, but the unlock does not survive a
+relaunch. Shipped bundles neither offer nor read the overrides.
 
 The sidebar is `ShellSidebar`: a column of rows for the modules that are on, and one row
 at the foot for General, the Log and About. A module that is switched off has no row, and
@@ -25,7 +34,7 @@ A row is the kit's `HelmSidebarRow`; it dims in a window that is not the active 
 
 The window is one of the host's open windows: it joins `HostWindow`'s count when it is brought forward and leaves it when it closes (`SettingsWindow.counted`), so the activation policy is `.regular` while Settings or any other host-owned window is open and `.accessory` only when the last one closes. Bringing it forward reads whether it is key or main at once (`updateWindowAppearsActive()`), so a window shown while another app is in front dims without waiting for a notification. Opening Helm a second time reaches the running copy as the reopen event, and `AppDelegate.applicationShouldHandleReopen` posts `.helmOpenSettings` when no window is visible (a minimised Settings counts as not visible), and `bringForward()` activates and orders Settings front.
 
-One window size serves every page, so navigation never resizes the window. `defaultSize` starts wide and `minSize` stops at 940 pt, leaving 732 pt for the pane with the sidebar open. The contents adapt to the available width, not the reverse (§ The page header). The window sets the sidebar to `ShellGeometry.defaultSidebarWidth` or `ShellGeometry.railWidth`, and nothing drags it. A person's flip of the sidebar is remembered (`AppSettings.sidebarCollapsed(in:)`) and `ShellContentView` drives the width from one to the other for `HelmMotion.sidebarFoldDuration`, writing it by the timestamps of a display link it owns (`DisplayFoldLink`, `ShellContentView.fold(to:animated:)`); a fold set from code, a flip back to the width already standing and any fold under Reduce Motion are cuts.
+One window size serves every page, so navigation never resizes the window. `defaultSize` starts wide and `minSize` stops at 940 pt, leaving 736 pt for the pane with the sidebar open. The contents adapt to the available width, not the reverse (§ The page header). The window sets the sidebar to `ShellGeometry.defaultSidebarWidth` or `ShellGeometry.railWidth`, and nothing drags it. A person's flip of the sidebar is remembered (`AppSettings.sidebarCollapsed(in:)`) and `ShellContentView` drives the width from one to the other for `HelmMotion.sidebarFoldDuration`, writing it by the timestamps of a display link it owns (`DisplayFoldLink`, `ShellContentView.fold(to:animated:)`); a fold set from code, a flip back to the width already standing and any fold under Reduce Motion are cuts.
 Both detail frames, `SettingsDetail`'s and `ModuleDetailView`'s, are pinned
 `.topLeading`; the comment on `ModuleDetailView`'s says why.
 

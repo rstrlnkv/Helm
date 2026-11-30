@@ -69,4 +69,10 @@ BOOL HelmLaunchTask(NSTask *task, NSError * _Nullable * _Nullable error);
 /// answer comes from the examined method rather than a `get<Key>` variant.
 NSNumber * _Nullable HelmReadNumber(NSObject *object, NSString *key);
 
+/// Whether the named setter takes one double and returns void.
+BOOL HelmCanWriteNumber(NSObject *object, NSString *name);
+
+/// Calls the checked setter, or returns NO if its shape changed or it raised.
+BOOL HelmWriteNumber(NSObject *object, NSString *name, double value);
+
 NS_ASSUME_NONNULL_END

@@ -8,8 +8,8 @@ import Module_Duplicates_Engine
 ///
 /// The settings window is 940 pt wide at its minimum (`SettingsWindow`'s
 /// `minSize`), and the card takes the window less the 200 pt sidebar
-/// (`ShellGeometry.defaultSidebarWidth`) and an 8 pt inset
-/// (`ShellGeometry.inset`): 732 pt, the narrowest pane the page is given.
+/// (`ShellGeometry.defaultSidebarWidth`) and a 4 pt inset
+/// (`ShellGeometry.inset`): 736 pt, the narrowest pane the page is given.
 ///
 /// The toolbar is measured by drawing the real row offscreen in each of the
 /// eight languages and by summing AppKit control metrics (the two agree within
@@ -20,7 +20,7 @@ import Module_Duplicates_Engine
 /// | toolbar: path and three labelled controls             |  721 pt   | fr     |
 /// | basket: count, labelled clear control, trash button   |  587.3 pt | de     |
 ///
-/// Both fit in 732 pt, so the toolbar's controls and the basket's keep their
+/// Both fit in 736 pt, so the toolbar's controls and the basket's keep their
 /// words at every width, and the path is the one piece that truncates, down to
 /// `pathWidth`'s floor, because `/…re` is not a location.
 enum DuplicatesLayout {

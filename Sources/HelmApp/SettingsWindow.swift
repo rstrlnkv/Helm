@@ -31,7 +31,7 @@ import HelmAppStrings
     /// The height is the owner's decision: it holds the composer with every
     /// module listed.
     nonisolated static let defaultSize = NSSize(width: 1211, height: 760)
-    /// The expanded sidebar and card inset leave a 732 pt pane. This keeps the widest
+    /// The expanded sidebar and card inset leave a 736 pt pane. This keeps the widest
     /// measured Duplicates row (721 pt, French) usable. The header's expanded controls
     /// no longer set the window's minimum: tabs can move into a menu.
     private static let minSize = NSSize(width: 940, height: 540)
@@ -69,9 +69,41 @@ import HelmAppStrings
         titleWatch = model.$pageTitle.sink { [weak self] title in
             self?.applyTitle(title)
         }
+        if model.devGeometry.isAvailable {
+            model.devGeometry.setRadiusSupport(WindowCorner.supportsOverride(on: window))
+            model.devGeometry.updateSystemRadius(WindowCorner.measured(on: window))
+            geometryWatch = model.devGeometry.$preferences.sink { [weak self] preferences in
+                self?.applyGeometry(preferences)
+            }
+        }
     }
 
     private var titleWatch: AnyCancellable?
+    private var geometryWatch: AnyCancellable?
+    private var appliedWindowRadius: Int?
+
+    func windowDidChangeBackingProperties(_ notification: Notification) {
+        guard model.devGeometry.isAvailable else { return }
+        applyGeometry(model.devGeometry.preferences)
+    }
+
+    private func applyGeometry(_ preferences: DevWindowGeometry.Preferences) {
+        guard let controller = window.contentViewController as? SettingsShellViewController else { return }
+        let dev = model.devGeometry
+        dev.updateScale(window.backingScaleFactor)
+        if dev.canSetWindowRadius, appliedWindowRadius != preferences.windowRadius {
+            if WindowCorner.setOverride(preferences.windowRadius, on: window) {
+                appliedWindowRadius = preferences.windowRadius
+                window.invalidateShadow()
+            } else {
+                dev.setRadiusSupport(false)
+            }
+        }
+        if appliedWindowRadius == nil { dev.updateSystemRadius(WindowCorner.measured(on: window)) }
+        let inset = preferences.insetPoints(scale: window.backingScaleFactor)
+        controller.shell.setCardInset(inset)
+        toolbar.setCardInset(inset)
+    }
 
     /// Writes what the page published as the window's title. `titleVisibility` is `.hidden`, written once by the
     /// initialiser: the card's header row draws the name, and the title stays the window's (the Window menu and
@@ -218,6 +250,7 @@ enum SettingsSelection: Hashable {
 
 @MainActor final class SettingsModel: ObservableObject {
     let host: ModuleHost
+    let devGeometry = DevWindowGeometry()
     @Published var selection: SettingsSelection? = .general
     /// What the page on screen calls itself, for the window's title bar.
     @Published var pageTitle: String?
@@ -394,7 +427,8 @@ enum SettingsSelection: Hashable {
         detail.safeAreaRegions = []
         addChild(sidebar)
         addChild(detail)
-        return ShellContentView(sidebar: sidebar.view, pane: detail.view)
+        return ShellContentView(sidebar: sidebar.view, pane: detail.view,
+                                readsWindowCorner: model.devGeometry.isAvailable)
     }
 }
 
@@ -466,7 +500,7 @@ private struct SettingsDetail: View {
             MenuBarSettingsView()
                 .helmHeaderContent(tabs)
         case .about:
-            AboutHelmView()
+            AboutHelmView(devGeometry: model.devGeometry)
                 .helmHeaderContent(tabs)
         case .log:
             LogView(settingsTabs: tabs)

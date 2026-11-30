@@ -17,7 +17,7 @@ only once it has no known problems left.
 ### Changed
 
 - Toolbar tabs stay centred over the detail card and collapse into a menu when space runs out. Search expands in the toolbar without opening a popover.
-- The detail card has more space around its edges and a thin outline in Dark Mode.
+- The detail card has a thin outline in Dark Mode and keeps its shadow without an outline in Light Mode.
 
 ### Fixed
 
