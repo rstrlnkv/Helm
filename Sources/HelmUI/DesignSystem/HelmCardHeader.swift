@@ -112,7 +112,7 @@ private struct AdaptiveHeaderTabs: View {
                                       selection: selected, enabled: content.tabsEnabled)
                         .traceTabGeometry("menu", look: look, labels: choices.tabLabels)
                 } else if let target {
-                    HelmTabsSlot(target: target, tabs: content.tabs, style: choices.tabLabels)
+                    HelmTabsSlot(target: target, width: width)
                         .traceTabGeometry("glass-slot", look: look, labels: choices.tabLabels)
                 } else {
                     let centre = inCard && look == .flat ? proxy.frame(in: .named(CardHeaderSpace.pane)).midX : nil

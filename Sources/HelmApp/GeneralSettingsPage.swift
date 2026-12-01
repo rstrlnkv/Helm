@@ -48,7 +48,9 @@ struct MenuBarSettingsView: View {
     /// somebody who never said so.
     @State private var disabledScans: Set<String>?
     @State private var lastScanAt = AppSettings.lastScanAt
-    private let adHocBuild = PermissionCheck.isAdHocSigned()
+    // This describes the running build, not a permission that can change while it runs.
+    nonisolated private static let signedAdHoc = PermissionCheck.isAdHocSigned()
+    @State private var adHocBuild = false
 
     /// The needed permissions macOS is currently withholding.
     private var withheldPermissions: [PermissionNeed] {
@@ -388,6 +390,9 @@ struct MenuBarSettingsView: View {
             // `readTheOffList` takes the answer if it is in hand and otherwise
             // leaves it nil until a task it does not wait for brings one.
             readTheOffList()
+            // Inspecting the on-disk signature can stall the first frame, too.
+            let signedAdHoc = await offTheCooperativePool { Self.signedAdHoc }
+            if !Task.isCancelled, adHocBuild != signedAdHoc { adHocBuild = signedAdHoc }
         }
         .confirmationDialog(AppStr.resetConfirmTitle, isPresented: $confirmingReset,
                             titleVisibility: .visible) {

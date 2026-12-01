@@ -494,16 +494,14 @@ private struct SettingsDetail: View {
                                           selectedTab: SettingsTabs.binding($model.selection))
         // A module that is off reads as General, as it does in the sidebar,
         // whatever the selection still says.
-        switch ShellSidebarRows.settled(model.selection, enabled: model.host.enabledModuleIDs) {
-        case .none, .general:
-            // General and About put nothing in the row but the tabs.
-            MenuBarSettingsView()
-                .helmHeaderContent(tabs)
-        case .about:
-            AboutHelmView(devGeometry: model.devGeometry)
-                .helmHeaderContent(tabs)
-        case .log:
-            LogView(settingsTabs: tabs)
+        switch settled {
+        case .none, .general, .about, .log:
+            ZStack {
+                SettingsPageHosts(showGeneral: settled == .log ? nil : settled != .about, devGeometry: model.devGeometry)
+                    .helmHeaderContent(settled == .log ? nil : tabs)
+                    .preference(key: HelmPageTitleKey.self, value: AppStr.settingsPane)
+                if settled == .log { LogView(settingsTabs: tabs) }
+            }
         case .module(let id):
             if let descriptor = ModuleRegistry.descriptor(id) {
                 ModuleDetailView(host: model.host, descriptor: descriptor, id: id)

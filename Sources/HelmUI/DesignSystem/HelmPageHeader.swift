@@ -400,9 +400,9 @@ public struct HelmPageTitleKey: PreferenceKey {
 
 /// Whether the page's content has scrolled under the header row. The page's scroll view is the only thing that
 /// knows, and the row (`CardHeader`) is the thing that draws it, so the answer travels up as a preference.
-struct HelmPageScrolledKey: PreferenceKey {
-    static let defaultValue = false
-    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+package struct HelmPageScrolledKey: PreferenceKey {
+    package static let defaultValue = false
+    package static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
 /// **Whether what sits directly under the header row is a scroll view** — the page's own structural claim,

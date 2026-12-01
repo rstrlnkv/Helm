@@ -52,10 +52,9 @@ struct LogView: View {
     @State private var following = true
     /// Where the reader is, by the line (`LogReaderPlace`).
     @State private var place = LogReaderPlace()
-    /// How many times `drawnAtOpen` is doubled (`drawn(rowsBefore:)`). Raised
-    /// only by `LogReaderPlace.drawEarlier`, through `earlierAfterAsk`, never
-    /// lowered; a filter changing does not clear it.
-    @State private var earlier = 0
+    /// Older launches enter on the reader's existing demand, not during tab selection.
+    @State private var earlier = Self.drawnAtOpen
+    @State private var loaded = false
     /// The launches whose start-up fold is open, by the id of their first line.
     @State private var openStartups: Set<LogEntry.ID> = []
     @State private var tick: RepeatingTick?
@@ -90,7 +89,7 @@ struct LogView: View {
                                title: AppStr.logPane,
                                bleeds: true, standsOnStillContent: true)
             }
-            lines(page)
+            if loaded { lines(page) } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
             Divider()
             footer(page)
         }
@@ -103,8 +102,13 @@ struct LogView: View {
         .helmPageBar(title: AppStr.settingsPane)
         // Declared unconditionally: this page's shape never changes.
         .helmHeaderContent(headerContent(page))
-        .onAppear {
-            refresh()
+        .task {
+            // The first snapshot seeds the tail from disk. Do not block the native tab press on that read.
+            let (read, stored) = await offTheCooperativePool { (HelmLog.shared.recentEntries(), HelmLog.anyFileExists()) }
+            guard !Task.isCancelled else { return }
+            entries = read
+            hasStoredLog = stored
+            loaded = true
             // One second: the log is read, not animated.
             let made = RepeatingTick(interval: 1) { refresh() }
             tick = made
@@ -279,7 +283,7 @@ struct LogView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: HelmSpace.s5) {
-                        ForEach(page.drawn(rowsBefore: Self.drawnAtOpen << earlier)) { card in
+                        ForEach(page.drawn(rowsBefore: earlier)) { card in
                             cardView(card)
                         }
                         Color.clear.frame(height: 0).id(Self.endMarker)
@@ -404,30 +408,16 @@ struct LogView: View {
     /// `drawnAtOpen` is Architecture/DiagnosticsLog.md § The log pane.
     static let lazyAbove = 400
 
-    /// How many rows the launches before the newest hold, at least, when the
-    /// page opens (`LogPresentation.drawn(rowsBefore:)`): a threshold reached or
-    /// passed, since launches are added whole. Chosen, not measured: it keeps
-    /// the rows laid out at open from growing with the log. Each doubling of it
-    /// (`earlier`) is a step of an ask for earlier launches.
-    static let drawnAtOpen = 100
+    /// The newest matching launch is always complete, even with no older rows requested.
+    static let drawnAtOpen = 0
 
-    /// What `earlier` becomes when the reader asks for earlier launches: the
-    /// nearest count above it at which `page` draws a launch more. Nil when every
-    /// launch is drawn already, and then nothing is written, so an ask with
-    /// nothing to give does not redraw the page.
-    ///
-    /// A doubling that adds no launch is stepped over, never written: a page
-    /// that drew nothing new would not move, nothing would rest, and nothing
-    /// would ask again, leaving a reader at a top that is not the log's. The
-    /// loop ends because `drawn(rowsBefore:)` never draws fewer with a larger
-    /// figure and draws every launch once the figure passes the page's rows.
-    /// `drawnAtOpen << next` stays positive up to 56, and `earlier` is written
-    /// only with this function's answers, so it never gets that far.
+    /// Add whole launches only when the reader needs more. A large launch can cover several
+    /// doubling steps; skip those that would not change the page and trigger no further layout.
     static func earlierAfterAsk(_ earlier: Int, in page: LogPresentation) -> Int? {
-        let now = page.drawn(rowsBefore: drawnAtOpen << earlier).count
+        let now = page.drawn(rowsBefore: earlier).count
         guard now < page.cards.count else { return nil }
-        var next = earlier + 1
-        while page.drawn(rowsBefore: drawnAtOpen << next).count == now { next += 1 }
+        var next = max(100, earlier * 2)
+        while page.drawn(rowsBefore: next).count == now { next *= 2 }
         return next
     }
 

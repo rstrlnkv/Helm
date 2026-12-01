@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import XCTest
+import HelmTestSupport
 import HelmUI
 
 @MainActor
@@ -119,6 +120,89 @@ final class SearchOpensInTheToolbarTests: XCTestCase {
 
         try press(at: NSPoint(x: 80, y: 160))
         XCTAssertNil(searchField(in: host), "a click inside the window and outside the editor still closes search")
+    }
+
+    func testAnAlreadyVisibleEditorKeepsItsFocusAndSelectionAcrossWidthAndLookChanges() async throws {
+        _ = NSApplication.shared
+        let state = SearchHeaderState()
+        let window = KeyWindow(contentRect: CGRect(x: -2000, y: 0, width: state.width, height: 400),
+                               styleMask: [.titled], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .aqua)
+        let host = NSHostingView(rootView: ResizableSearchHeader(state: state))
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        func mountedSearch() -> NSSearchField? {
+            host.layoutSubtreeIfNeeded()
+            return host.everyView(ofType: NSSearchField.self).first { $0.window === window }
+        }
+        await waitUntil("automatic search mounted in the wide header") { mountedSearch() != nil }
+        let search = try XCTUnwrap(mountedSearch())
+        let fullWidth = search.bounds.width
+        XCTAssertGreaterThan(fullWidth, 200)
+        XCTAssertNil(search.currentEditor(), "the field is visible before the user focuses it")
+        XCTAssertTrue(window.makeFirstResponder(search))
+        let editor = try XCTUnwrap(search.currentEditor() as? NSTextView)
+        // Let the header receive AppKit's deferred begin-editing callback before changing its width.
+        await grace()
+        editor.insertText("curl tools", replacementRange: editor.selectedRange())
+        await waitUntil("editing updates the page's query") { state.query == "curl tools" }
+        let selection = NSRange(location: 2, length: 3)
+        editor.setSelectedRange(selection)
+
+        func checkEditor(_ phase: String) {
+            XCTAssertTrue(mountedSearch() === search, "\(phase): keep the inline search field")
+            XCTAssertTrue(search.currentEditor() === editor, "\(phase): keep editing in the same field")
+            XCTAssertTrue(window.firstResponder === editor, "\(phase): preserve keyboard focus")
+            XCTAssertEqual(editor.selectedRange(), selection, "\(phase): do not move or select all text")
+            XCTAssertEqual(editor.string, "curl tools", phase)
+            XCTAssertEqual(state.query, "curl tools", phase)
+        }
+        checkEditor("before changing the header")
+
+        state.width = 736
+        await waitUntil("the narrow header shortens the field") {
+            if let width = mountedSearch()?.bounds.width { return width > 36 && width < fullWidth }
+            return false
+        }
+        checkEditor("narrow Flat")
+
+        state.look = .liquidGlass
+        await grace()
+        checkEditor("narrow Liquid Glass")
+
+        state.width = 1100
+        await waitUntil("the wide header restores the field's width") { mountedSearch()?.bounds.width == fullWidth }
+        checkEditor("wide Liquid Glass")
+
+        state.look = .flat
+        await grace()
+        checkEditor("back to Flat")
+    }
+
+    private final class SearchHeaderState: ObservableObject {
+        @Published var query = ""
+        @Published var width: CGFloat = 1100
+        @Published var look = HelmBarAppearance.flat
+    }
+
+    private struct ResizableSearchHeader: View {
+        @ObservedObject var state: SearchHeaderState
+
+        var body: some View {
+            let tabs = ["General", "Log", "About Helm"].map { HelmHeaderTab(id: $0, title: $0, symbol: "circle") }
+            let actions = (0..<5).map { HelmHeaderAction(id: String($0), title: "Action", symbol: "circle") {} }
+            Color.clear
+                .helmHeaderContent(HelmHeaderContent(tabs: tabs, selectedTab: .constant("Log"), actions: actions,
+                                                     search: HelmHeaderQuery(prompt: "Suchen", text: $state.query)))
+                .helmCardHeader(symbol: "gearshape", tint: .blue, title: "Einstellungen", status: nil)
+                .environment(\.helmHeaderInCard, true)
+                .environment(\.helmBarAppearance, state.look)
+                .environment(\.helmHeaderChoices, HelmHeaderChoices(pageBar: .moduleName, tabLabels: .iconsAndText,
+                                                                    collapseSearch: false))
+                .frame(width: state.width, height: 400)
+        }
     }
 
     // Give the local shortcut monitor a key window without taking desktop focus.

@@ -128,7 +128,7 @@ import HelmUI
             arrival = nil
         }
         self.declaration = declaration
-        apply(declaration)
+        refreshItems()
     }
 
     private func place(_ owner: UUID, _ rect: CGRect?) {
@@ -148,11 +148,12 @@ import HelmUI
         self.owner = nil
         declaration = nil
         slot = nil
-        apply(nil)
+        refreshItems()
     }
 
     /// Shows `declaration` in the strip; nil takes the items out of the toolbar (never hides them, see the header).
-    func apply(_ declaration: HelmTabsDeclaration?) {
+    private func refreshItems() {
+        let declaration = self.declaration
         strip.apply(declaration)
         if declaration == nil {
             for index in toolbar.items.indices.reversed() where Self.ids.contains(toolbar.items[index].itemIdentifier) {
@@ -344,7 +345,7 @@ import HelmUI
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.leadID, Self.tabsID]
+        Self.ids
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
@@ -353,16 +354,14 @@ import HelmUI
         switch identifier {
         case Self.leadID:
             item.view = lead
-            item.isBordered = false
-            item.visibilityPriority = .user
         case Self.tabsID:
             item.view = strip
-            // Unbordered: the strip draws its own track (`TabsStrip`), the bordered one stays at y 26.
-            item.isBordered = false
-            item.visibilityPriority = .user
         default:
             return nil
         }
+        // Unbordered: the strip draws its own track (`TabsStrip`), the bordered one stays at y 26.
+        item.isBordered = false
+        item.visibilityPriority = .user
         return item
     }
 }

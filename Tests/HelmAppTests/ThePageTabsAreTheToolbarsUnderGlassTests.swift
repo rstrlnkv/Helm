@@ -146,6 +146,58 @@ final class ThePageTabsAreTheToolbarsUnderGlassTests: XCTestCase {
         }
     }
 
+    func testMountedGlassTabsKeepTheControlAndSelectionAcrossLabelFormats() async throws {
+        _ = NSApplication.shared
+        let toolbar = SettingsToolbar()
+        let width = HeaderWidth()
+        width.selected = "updates"
+        let titles = ["Installed Packages", "Available Updates", "Package History"]
+        let list = zip(["installed", "updates", "history"], titles).map { id, title in
+            HelmHeaderTab(id: id, title: title, symbol: "circle", needsAttention: id == "history",
+                          attentionNote: id == "history" ? "Review changes" : nil)
+        }
+        let page = ResizableHeader(width: width, tabs: list)
+            .environment(\.helmBarAppearance, .liquidGlass)
+            .environment(\.helmTabsSink, toolbar.sink)
+        let mount = MountedRender(page, width: 900, height: 400, appearance: .aqua)
+        let window = try XCTUnwrap(mount.window)
+        window.setFrameOrigin(NSPoint(x: -2000, y: 0))
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        toolbar.attach(to: window)
+        window.orderBack(nil)
+        defer { window.orderOut(nil); mount.drop() }
+
+        func mountedStrip() -> TabsStrip? {
+            mount.host.layoutSubtreeIfNeeded()
+            window.layoutIfNeeded()
+            let strip = window.toolbar?.visibleItems?.first { $0.itemIdentifier == SettingsToolbar.tabsID }?.view as? TabsStrip
+            return strip?.window === window ? strip : nil
+        }
+        await waitUntil("expanded Glass strip mounted") { mountedStrip() != nil }
+        let firstStrip = try XCTUnwrap(mountedStrip(), "the expanded Glass strip must be in the toolbar")
+        let original = try XCTUnwrap(firstStrip.everyView(ofType: NSSegmentedControl.self).first)
+        for style in [HeaderTabLabels.text, .icons, .iconsAndText, .text] {
+            width.labels = style
+            let expectedLabel = style == .icons ? "" : "Available Updates"
+            await waitUntil("\(style): format reached the mounted Glass strip") {
+                guard let control = mountedStrip()?.everyView(ofType: NSSegmentedControl.self).first,
+                      control.segmentCount == 3, !control.bounds.isEmpty else { return false }
+                return control.label(forSegment: 1) == expectedLabel && (control.image(forSegment: 1) != nil) == (style != .text)
+            }
+            let strip = try XCTUnwrap(mountedStrip(), "\(style): keep the expanded Glass strip mounted")
+            let control = try XCTUnwrap(strip.everyView(ofType: NSSegmentedControl.self).first)
+            XCTAssertTrue(control === original, "\(style): a format change must not replace the mounted control")
+            XCTAssertEqual(control.selectedSegment, 1, "\(style): keep the non-first selection")
+            XCTAssertEqual(width.selected, "updates", "\(style): do not change the page's selection")
+            XCTAssertEqual((0..<3).map { strip.hasDotForTesting($0) }, [false, false, true], "\(style)")
+            let elements = try XCTUnwrap(strip.accessibilityChildren() as? [NSAccessibilityElement])
+            XCTAssertEqual(elements.map { $0.accessibilityLabel() }, titles.map { Optional($0) }, "\(style)")
+            XCTAssertEqual(elements.map { $0.accessibilityHelp() }, [nil, nil, "Review changes"], "\(style)")
+            XCTAssertEqual(elements.map { $0.accessibilityValue() as? Int }, [0, 1, 0], "\(style)")
+        }
+    }
+
     private func assertGlassImages(_ control: NSSegmentedControl, tabs: [HelmHeaderTab],
                                    style: HeaderTabLabels, scenario: String) throws {
         guard style != .text else { return }
@@ -388,6 +440,7 @@ final class ThePageTabsAreTheToolbarsUnderGlassTests: XCTestCase {
     func testTabsLeaveTheNativeToolbarInACompactHeaderAndReturnAfterWidening() {
         let toolbar = SettingsToolbar()
         let width = HeaderWidth()
+        width.selected = "2"
         let titles = ["The first long tab name", "The second long tab name", "The third long tab name"]
         let tabs = titles.enumerated().map { HelmHeaderTab(id: String($0.offset), title: $0.element, symbol: "circle") }
         let page = ResizableHeader(width: width, tabs: tabs)
@@ -401,20 +454,18 @@ final class ThePageTabsAreTheToolbarsUnderGlassTests: XCTestCase {
         let inlineItems = [SettingsToolbar.leadID, SettingsToolbar.tabsID]
         mount.settle()
         XCTAssertEqual(toolbar.itemIdentifiersForTesting, inlineItems)
+        XCTAssertEqual(toolbar.stripForTesting.selectedSegmentForTesting, 2)
 
         width.value = 270
         mount.settle()
         XCTAssertTrue(toolbar.isInstalledForTesting)
         XCTAssertEqual(toolbar.itemIdentifiersForTesting, [], "A compact tab menu must not leave a second, clipped tab strip in the toolbar")
-        func findMenu(in view: NSView) -> NSPopUpButton? {
-            if let button = view as? NSPopUpButton { return button }
-            return view.subviews.lazy.compactMap { findMenu(in: $0) }.first
-        }
-        guard let root = window.contentView, let button = findMenu(in: root), let menu = button.menu else {
+        guard let root = window.contentView, let button = root.everyView(ofType: NSPopUpButton.self).first,
+              let menu = button.menu else {
             return XCTFail("A compact header must provide a selectable tab menu")
         }
         XCTAssertEqual(button.itemTitles, titles)
-        XCTAssertEqual(button.indexOfSelectedItem, 0)
+        XCTAssertEqual(button.indexOfSelectedItem, 2, "the compact menu starts on the non-first tab from the strip")
         // The 270 pt pane is centred in the 900 pt host. The right inset of the
         // toolbar is 10 pt; the native picker must also leave room for its capsule padding.
         let pickerBounds = button.convert(button.bounds, to: root)
@@ -429,6 +480,7 @@ final class ThePageTabsAreTheToolbarsUnderGlassTests: XCTestCase {
         width.value = 860
         mount.settle()
         XCTAssertEqual(toolbar.itemIdentifiersForTesting, inlineItems)
+        XCTAssertTrue(root.everyView(ofType: NSPopUpButton.self).isEmpty, "the expanded strip replaces the compact menu")
         XCTAssertEqual(toolbar.stripForTesting.segmentCountForTesting, 3)
         XCTAssertEqual(toolbar.stripForTesting.selectedSegmentForTesting, 1)
     }
@@ -436,6 +488,7 @@ final class ThePageTabsAreTheToolbarsUnderGlassTests: XCTestCase {
     private final class HeaderWidth: ObservableObject {
         @Published var value: CGFloat = 860
         @Published var selected = "0"
+        @Published var labels = HeaderTabLabels.text
     }
 
     private struct ResizableHeader: View {
@@ -446,6 +499,8 @@ final class ThePageTabsAreTheToolbarsUnderGlassTests: XCTestCase {
             Color.clear
                 .helmHeaderContent(HelmHeaderContent(tabs: tabs, selectedTab: $width.selected))
                 .helmCardHeader(symbol: "gearshape", tint: .blue, title: "Settings", status: nil)
+                .environment(\.helmHeaderInCard, true)
+                .environment(\.helmHeaderChoices, HelmHeaderChoices(pageBar: .moduleName, tabLabels: width.labels))
                 .frame(width: width.value)
         }
     }

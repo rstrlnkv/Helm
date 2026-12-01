@@ -164,12 +164,11 @@ struct HelmTabsRelay: NSViewRepresentable {
 /// the row's layout; it reports its rectangle in the window to the sink.
 struct HelmTabsSlot: View {
     let target: HelmTabsTarget
-    let tabs: [HelmHeaderTab]
-    let style: HeaderTabLabels
+    let width: CGFloat
 
     var body: some View {
         Color.clear
-            .frame(width: HelmTabsMetrics.total(tabs, style), height: HelmTabsMetrics.height)
+            .frame(width: width, height: HelmTabsMetrics.height)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { target.sink.place(target.owner, $0) }
             .onDisappear { target.sink.place(target.owner, nil) }
             .accessibilityHidden(true)

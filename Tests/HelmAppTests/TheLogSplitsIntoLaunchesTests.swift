@@ -260,6 +260,28 @@ final class TheLogSplitsIntoLaunchesTests: XCTestCase {
                               language: language.rawValue, calendar: utc)
     }
 
+    @MainActor func testOpeningDrawsOnlyTheNewestMatchingLaunchAndDemandStillReachesAllHistory() throws {
+        let lines = (0..<32).flatMap { i in
+            let date = Double(i * 200)
+            return [start(date), line(date + 20, .warn, "vpn", i.isMultiple(of: 2) ? "needle" : "other")]
+        }
+        for query in ["", "needle"] {
+            let page = build(lines, query: query)
+            XCTAssertEqual(page.cards.count, query.isEmpty ? 32 : 16)
+            let newest = try XCTUnwrap(page.cards.last)
+            var budget = LogView.drawnAtOpen
+            var shown = page.drawn(rowsBefore: budget)
+            guard shown.map(\.id) == [newest.id] else { return XCTFail("opened with \(shown.count) launches instead of the newest matching launch") }
+            while let next = LogView.earlierAfterAsk(budget, in: page) {
+                let more = page.drawn(rowsBefore: next)
+                guard more.count > shown.count else { return XCTFail("a history request must add a launch") }
+                budget = next
+                shown = more
+            }
+            XCTAssertEqual(shown.map(\.id), page.cards.map(\.id))
+        }
+    }
+
     func testWithNoFilterEveryLaunchIsACardAndTheLinesAreTheTail() {
         let lines = tail()
         let page = build(lines)
