@@ -124,21 +124,15 @@ A reader who is not at the end is held by the line at the top of the view and no
 scroll offset (`LogReaderPlace`), with one known exception, a line taller than the room
 below it; a reader inside a larger card is held no better than the lazy estimate allows.
 
-Which launches are drawn is bounded, because a stack lays out every row it is given. At open the
-page draws the newest launch and, before it, the nearest older launches, whole, while those
-older ones hold fewer than `LogView.drawnAtOpen` rows between them
-(`LogPresentation.drawn(rowsBefore:)`; a launch is never split). The figure is a threshold
-reached or passed, so a log of many launches each under `LogView.lazyAbove` draws fewer than `drawnAtOpen` plus twice
-`lazyAbove` rows at open: a bound that depends on both figures and is not tight. The newest
-launch is outside the count and is drawn whole, because it is the only one that grows: a
-line entering it cannot move the cut. A line that opens a new launch can, and the oldest launches drawn may leave the
-page from above.
+Which launches are drawn is bounded, because a stack lays out every row it is given. At open the page draws the newest matching launch whole. It reads the initial snapshot off the main thread.
+Older launches are not mounted during tab selection. A short opening page requests more through the same
+viewport check as a reader near the top. A line growing the newest launch cannot move the cut. A new
+launch can move it and remove an older launch from above the reader.
 
 A reader who comes to rest within a view's height of the top of what is drawn, with a
 remembered line or with Follow lit at the end holding the view, asks for earlier launches
 (`LogReaderPlace.drawEarlier`; at rest only, never from a scroll). An ask draws
-at least one launch more whenever one is not drawn: the page keeps a count of doublings of
-`drawnAtOpen` and the ask raises it to the nearest count that adds a launch
+at least one launch more whenever one is not drawn: the first ask requests 100 older rows; later asks double that budget until it adds a launch
 (`LogView.earlierAfterAsk`). What is drawn never
 shrinks because of an ask, and once every launch is drawn an ask writes no state. A tail at its cap is wholly drawn after
 as many doublings as it takes to reach `HelmLog.tailLimit`, so at most that many
