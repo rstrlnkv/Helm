@@ -80,6 +80,31 @@ final class ShellWindowButtons {
                                           hoverZone: ShellGeometry.capsuleHoverZone(buttons: buttons)))
     }
 
+    struct FoldAppearance {
+        let offset: CGSize
+        let capsule: Capsule
+        let plate: CGRect
+        let dots: CGFloat
+        let buttons: CGFloat
+    }
+
+    nonisolated static func foldAppearance(home: CGRect, amount: CGFloat, toolbar: Bool) -> FoldAppearance? {
+        guard let expanded = placed(home: home, rail: false, toolbar: toolbar),
+              let folded = placed(home: home, rail: true, toolbar: toolbar),
+              let capsule = folded.capsule else { return nil }
+        func mix(_ start: CGFloat, _ end: CGFloat) -> CGFloat { start + (end - start) * amount }
+        let open = capsule.open.offsetBy(dx: expanded.offset.width - folded.offset.width,
+                                         dy: expanded.offset.height - folded.offset.height)
+        let closed = capsule.closed
+        return FoldAppearance(offset: CGSize(width: mix(expanded.offset.width, folded.offset.width),
+                                             height: mix(expanded.offset.height, folded.offset.height)),
+                              capsule: capsule,
+                              plate: CGRect(x: mix(open.minX, closed.minX), y: mix(open.minY, closed.minY),
+                                            width: mix(open.width, closed.width),
+                                            height: mix(open.height, closed.height)),
+                              dots: amount, buttons: 1 - amount)
+    }
+
     /// The hover-zone view: the plate and three dots. It is the content view's topmost subview and answers
     /// no click.
     var capsule: NSView { view }
@@ -101,7 +126,7 @@ final class ShellWindowButtons {
     private var homesUnderToolbar: [ObjectIdentifier: Bool] = [:]
     private var wanted: [ObjectIdentifier: CGPoint] = [:]
     private var isPlacing = false
-    private var rail = false
+    private var foldAmount: CGFloat = 0
     private var current: Placement?
     private var applied: Applied?
 
@@ -114,6 +139,7 @@ final class ShellWindowButtons {
     /// cannot cut a running animation short.
     private struct Applied: Equatable {
         var plate: CGRect
+        var plateAlpha: CGFloat = 1
         var dots: CGFloat
         var buttons: CGFloat
     }
@@ -210,7 +236,7 @@ final class ShellWindowButtons {
         homes[id] = button.frame.origin
         homesUnderToolbar[id] = window?.toolbar?.isVisible == true
         applied = nil
-        place(rail: rail)
+        place(foldAmount: foldAmount)
         view.superview?.needsLayout = true
     }
 
@@ -219,7 +245,12 @@ final class ShellWindowButtons {
     /// Puts the buttons and the capsule where `rail` says; holds nothing (`release()`) in full screen,
     /// with no window, with a button missing or hidden, or with no place for the home.
     func place(rail: Bool) {
-        self.rail = rail
+        place(foldAmount: rail ? 1 : 0)
+    }
+
+    /// Intermediate appearances are written directly by the sidebar's display link, not by a second clock.
+    func place(foldAmount: CGFloat) {
+        self.foldAmount = foldAmount
         guard let window, let content = view.superview, !window.styleMask.contains(.fullScreen) else {
             return release()
         }
@@ -237,7 +268,10 @@ final class ShellWindowButtons {
             home = home.union(content.convert(CGRect(origin: origin, size: button.frame.size), from: superview))
         }
         let underToolbar = buttons.first.flatMap { homesUnderToolbar[ObjectIdentifier($0)] } ?? false
-        guard let placement = Self.placed(home: home, rail: rail, toolbar: underToolbar) else { return release() }
+        let morph = foldAmount > 0 && foldAmount < 1
+            ? Self.foldAppearance(home: home, amount: foldAmount, toolbar: underToolbar) : nil
+        guard let placement = morph.map({ Placement(offset: $0.offset, capsule: $0.capsule) })
+                ?? Self.placed(home: home, rail: foldAmount == 1, toolbar: underToolbar) else { return release() }
         current = placement
 
         isPlacing = true
@@ -257,11 +291,17 @@ final class ShellWindowButtons {
         if let zone = placement.capsule {
             view.isHidden = false
             if view.frame != zone.hoverZone { view.frame = zone.hoverZone }
-            if window.isVisible {
-                isOpen = view.bounds.contains(view.convert(window.mouseLocationOutsideOfEventStream, from: nil))
-            }
             view.layoutDots(around: zone.closed.offsetBy(dx: -zone.hoverZone.minX, dy: -zone.hoverZone.minY))
-            show(animated: false)
+            if let morph {
+                isOpen = false
+                show(Applied(plate: morph.plate.offsetBy(dx: -zone.hoverZone.minX, dy: -zone.hoverZone.minY),
+                             plateAlpha: morph.dots, dots: morph.dots, buttons: morph.buttons), animated: false)
+            } else {
+                if window.isVisible {
+                    isOpen = view.bounds.contains(view.convert(window.mouseLocationOutsideOfEventStream, from: nil))
+                }
+                show(animated: false)
+            }
         } else {
             giveBack(buttons)
         }
@@ -296,6 +336,8 @@ final class ShellWindowButtons {
         isOpen = false
         applied = nil
         view.isHidden = true
+        isPlacing = true
+        defer { isPlacing = false }
         for button in buttons where button.alphaValue != 1 { button.alphaValue = 1 }
     }
 
@@ -304,12 +346,12 @@ final class ShellWindowButtons {
     /// and applies the placement again.
     func setWindowAppearsActive(_ active: Bool) {
         view.active = active
-        place(rail: rail)
+        place(foldAmount: foldAmount)
     }
 
     /// What the tracking area's enter and exit call. Without a capsule there is nothing to open.
     func hover(_ inside: Bool) {
-        guard current?.capsule != nil else {
+        guard foldAmount == 1, current?.capsule != nil else {
             isOpen = false
             return
         }
@@ -324,21 +366,29 @@ final class ShellWindowButtons {
     private func show(animated: Bool) {
         guard let zone = current?.capsule else { return }
         let rect = (isOpen ? zone.open : zone.closed).offsetBy(dx: -zone.hoverZone.minX, dy: -zone.hoverZone.minY)
-        let target = Applied(plate: rect, dots: isOpen ? 0 : 1, buttons: isOpen ? 1 : 0)
+        show(Applied(plate: rect, dots: isOpen ? 0 : 1, buttons: isOpen ? 1 : 0), animated: animated)
+    }
+
+    private func show(_ target: Applied, animated: Bool) {
         guard target != applied else { return }
         applied = target
-        view.plate.cornerRadius = rect.height / 2
+        view.plate.cornerRadius = target.plate.height / 2
+        view.plate.alphaValue = target.plateAlpha
         let real = watched.map(\.button)
         guard animated, HelmMotion.moves(reduceMotion: HelmMotion.reduceMotion) else {
-            view.plate.frame = rect
+            view.plate.frame = target.plate
             for dot in view.dots { dot.alphaValue = target.dots }
+            // AppKit may reset the standard button origins as a side effect of an alpha write.
+            // Do not mistake that for a new home while advancing the sidebar fold.
+            isPlacing = true
+            defer { isPlacing = false }
             for button in real { button.alphaValue = target.buttons }
             return
         }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = HelmMotion.interfaceDuration
             context.timingFunction = HelmMotion.interfaceCurve
-            view.plate.animator().frame = rect
+            view.plate.animator().frame = target.plate
             for dot in view.dots { dot.animator().alphaValue = target.dots }
             for button in real { button.animator().alphaValue = target.buttons }
         }, completionHandler: { [weak self] in

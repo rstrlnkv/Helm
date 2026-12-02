@@ -30,8 +30,16 @@ enum ShellGeometry {
     /// The sidebar's width when it is folded to the rail.
     nonisolated static let railWidth: CGFloat = 56
 
-    /// The width the sidebar has when it is expanded; nothing in the window drags it.
+    /// The width the sidebar has when it first opens.
     nonisolated static let defaultSidebarWidth: CGFloat = 200
+    nonisolated static let sidebarWidthRange: ClosedRange<CGFloat> = 160...320
+
+    /// Leave the same usable pane at the minimum window width as before the seam could be dragged.
+    nonisolated static let minimumPaneWidth: CGFloat = 736
+
+    nonisolated static func maximumSidebarWidth(in windowWidth: CGFloat) -> CGFloat {
+        (windowWidth - minimumPaneWidth - inset).clamped(to: sidebarWidthRange, whenNotANumber: defaultSidebarWidth)
+    }
 
     /// The closed capsule's size.
     nonisolated static let capsuleSize = CGSize(width: 40, height: 18)
@@ -80,7 +88,7 @@ enum ShellGeometry {
     /// 0 — for x as well as for the width the card loses to it — because a
     /// frame whose origin is not a number cannot be placed; a finite width is
     /// used as given, also past the window's edge or below zero, since the width
-    /// is only ever between `railWidth` and `defaultSidebarWidth` and
+    /// is only ever between `railWidth` and the upper bound of `sidebarWidthRange` and
     /// bending it here would put x and the sidebar in two places.
     nonisolated static func cardFrame(in size: CGSize, sidebarWidth: CGFloat, inset: CGFloat = ShellGeometry.inset) -> CGRect {
         let sidebar = sidebarWidth.isFinite ? sidebarWidth : 0
@@ -113,6 +121,11 @@ enum ShellGeometry {
     }
 
     // MARK: - the capsule
+
+    nonisolated static func capsuleFoldAmount(sidebarWidth: CGFloat, expandedWidth: CGFloat) -> CGFloat {
+        guard expandedWidth > railWidth, expandedWidth.isFinite, sidebarWidth.isFinite else { return 0 }
+        return ((expandedWidth - sidebarWidth) / (expandedWidth - railWidth)).clamped(to: 0...1, whenNotANumber: 0)
+    }
 
     /// The capsule's frame closed: `capsuleSize`, at the rail's centre moved
     /// right by `capsuleShift`, centred on the row of `buttons`. `ShellWindowButtons.placed(home:rail:)` hands it the
