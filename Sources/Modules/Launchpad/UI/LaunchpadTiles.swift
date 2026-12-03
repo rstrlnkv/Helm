@@ -105,26 +105,19 @@ enum LaunchpadMetrics {
     static let popScale: CGFloat = 1.18
 }
 
-/// The press, the pointer and the arrow keys' choice, as the kit's two row washes.
+/// A wash for an app press or a drop target. A folder opens without an outer wash.
 private struct TileStyle: ButtonStyle {
-    let hovering: Bool
-    let selected: Bool
+    let showsButtonPress: Bool
     /// Pressed by the window's own mouse routing (the panel takes the press before a button sees it), or a drop's target.
     let pressed: Bool
-    let glowSize: CGSize
+
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background(
                 RoundedRectangle(cornerRadius: HelmRadius.card, style: .continuous)
-                    .fill(configuration.isPressed || pressed || selected ? HelmSurface.rowSelection : hovering ? HelmSurface.rowHover : Color.clear)
-                    .colorEffect(LaunchpadGlow.shader(size: glowSize), isEnabled: selected && LaunchpadGlow.on)
+                    .fill(pressed || (showsButtonPress && configuration.isPressed) ? HelmSurface.rowSelection : Color.clear)
             )
-            .overlay {
-                if selected && !LaunchpadGlow.on {
-                    RoundedRectangle(cornerRadius: HelmRadius.card, style: .continuous).strokeBorder(LaunchpadMetrics.selectionRing, lineWidth: 2)
-                }
-            }
             .animation(HelmMotion.wellFade, value: pressed)
             .contentShape(RoundedRectangle(cornerRadius: HelmRadius.card, style: .continuous))
     }
@@ -210,7 +203,7 @@ struct LaunchpadTile<Mark: View>: View {
     let name: String
     let accessibleName: String
     let iconSize: CGFloat
-    let selected: Bool
+
     let open: () -> Void
     let hide: (() -> Void)?
     /// The tile's cell, for the glow's light to be placed in it.
@@ -238,11 +231,16 @@ struct LaunchpadTile<Mark: View>: View {
     var editMode: LaunchpadTileEdit?
     /// VoiceOver's "show menu" (VO-Shift-M): nil for a tile with no menu (a category block, the Hidden block).
     var showMenu: (() -> Void)?
+    var hoverLift = false
+    var well: FolderTileWell?
     @ViewBuilder let mark: Mark
     @State private var hovering = false
     /// The hover scroll's offset (0 or negative): moved by `.task(id: marqueeOn)`, which owns it.
     @State private var scrolled: CGFloat = 0
     @Environment(\.helmTraits) private var traits
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.launchpadPageDragging) private var pageDragging
+    @Environment(\.isEnabled) private var enabled
 
     /// The "new" dot at the icon art's top right corner (`LaunchpadMetrics.newDot(icon:)`).
     private var newDot: some View {
@@ -298,12 +296,23 @@ struct LaunchpadTile<Mark: View>: View {
         withAnimation(HelmMotion.interface) { scrolled = 0 }
     }
 
+    @ViewBuilder private var tileMark: some View {
+        let reduced = systemReduceMotion || HelmMotion.reduceMotion
+        let available = hoverLift && enabled && !inHidden && editMode == nil && !popped && !pageDragging
+        let held = reduced ? nil : well?.heldHover
+        let target = held ?? LaunchpadHoverLift.target(hovered: hovering, available: available, reduceMotion: reduced)
+        let fixed = held ?? (available && !reduced ? nil : 0)
+        let preview = mark.frame(width: iconSize, height: iconSize)
+            .modifier(LaunchpadWiggle(seed: editMode?.seed ?? 0, on: editMode != nil))
+            .modifier(LaunchpadHoverMark(progress: target, fixedProgress: fixed, wellSide: well?.side, onSample: well?.sampleHover))
+            .animation(fixed == nil ? HelmMotion.hover(entering: hovering) : nil, value: target)
+        if let well { preview.modifier(well) } else { preview }
+    }
+
     var body: some View {
         Button(action: open) {
             VStack(spacing: HelmSpace.s3 * scale) {
-                mark
-                    .frame(width: iconSize, height: iconSize)
-                    .modifier(LaunchpadWiggle(seed: editMode?.seed ?? 0, on: editMode != nil))
+                tileMark
                     .scaleEffect(popped && !HelmMotion.reduceMotion ? LaunchpadMetrics.popScale : 1)
                     .animation(HelmMotion.interface, value: popped)
                     .overlay(alignment: .topTrailing) {
@@ -329,9 +338,10 @@ struct LaunchpadTile<Mark: View>: View {
             .padding(.horizontal, LaunchpadLabel.sidePadding(scale: scale))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .buttonStyle(TileStyle(hovering: hovering, selected: selected, pressed: pressed, glowSize: glowSize))
+        .buttonStyle(TileStyle(showsButtonPress: well == nil, pressed: pressed))
         .help(name)
-        .onHover { hovering = $0 }
+        .onHover { hovering = $0 && enabled }
+        .onChange(of: enabled) { _, on in if !on { hovering = false } }
         .task(id: marqueeOn) { await scroll(by: marqueeDistance) }
         .overlay(alignment: .topLeading) { badges }
         .accessibilityLabel(accessibleName)
@@ -387,15 +397,15 @@ struct LaunchpadTile<Mark: View>: View {
 
 extension LaunchpadTile where Mark == Image {
     /// An application's tile; the icon is the caller's, from the window's own cache (nil until it is drawn: an empty slot of the same frame).
-    init(app: CatalogApp, icon: NSImage?, iconSize: CGFloat, selected: Bool, glowSize: CGSize, popped: Bool, pressed: Bool = false, inHidden: Bool = false,
+    init(app: CatalogApp, icon: NSImage?, iconSize: CGFloat, cell: CGSize, popped: Bool, pressed: Bool = false, inHidden: Bool = false,
          open: @escaping () -> Void, hide: @escaping () -> Void, reorder: LaunchpadTileMoves? = nil,
          files: LaunchpadFileActions? = nil, showName: Bool = true, oneLine: Bool = false, isNew: Bool = false, scale: CGFloat = 1,
-         editMode: LaunchpadTileEdit? = nil, showMenu: (() -> Void)? = nil) {
-        self.init(name: app.name, accessibleName: isNew ? LpStr.appIsNew(app.name) : app.name, iconSize: iconSize, selected: selected, open: open, hide: hide,
-                  glowSize: glowSize, popped: popped, pressed: pressed,
+         editMode: LaunchpadTileEdit? = nil, showMenu: (() -> Void)? = nil, hoverLift: Bool = false) {
+        self.init(name: app.name, accessibleName: isNew ? LpStr.appIsNew(app.name) : app.name, iconSize: iconSize, open: open, hide: hide,
+                  glowSize: cell, popped: popped, pressed: pressed,
                   inHidden: inHidden,
                   reorder: reorder, files: files, hidesName: !showName, oneLine: oneLine, isNew: isNew, scale: scale,
-                  editMode: editMode, showMenu: showMenu) {
+                  editMode: editMode, showMenu: showMenu, hoverLift: hoverLift) {
             Image(nsImage: icon ?? LaunchpadIcons.empty).resizable()
         }
     }
@@ -423,8 +433,7 @@ private struct LaunchpadMiniIconPress: ViewModifier {
     }
 }
 
-/// A saved folder: a well with up to nine of its apps' icons, three by three, no border. The icons and the room round them
-/// follow the tile's size, like the icon does.
+/// A saved folder's preview: up to nine of its apps' icons, three by three. The icons and the room round them follow the well's size.
 struct LaunchpadFolderMark: View {
     let icons: [NSImage?]
     let size: CGFloat
@@ -458,24 +467,20 @@ struct LaunchpadFolderMark: View {
     }
 
     var body: some View {
-        let gap = Self.gap(size, edge: edge), mini = Self.mini(size, edge: edge), well = Self.well(size, edge: edge)
-        ZStack {
-            RoundedRectangle(cornerRadius: LaunchpadMetrics.wellCorner * well, style: .continuous).fill(LaunchpadMetrics.wellFill)
-                .frame(width: well, height: well)
-            VStack(spacing: gap) {
-                ForEach(0..<3, id: \.self) { row in
-                    HStack(spacing: gap) {
-                        ForEach(0..<3, id: \.self) { column in
-                            let index = row * 3 + column
-                            if index < icons.count {
-                                Image(nsImage: icons[index] ?? LaunchpadIcons.empty).resizable()
-                                    .frame(width: mini, height: mini)
-                                    .modifier(LaunchpadMiniIconPress(side: mini, index: index, pressed: pressed, popped: popped))
-                            } else if index == 8, !overflow.isEmpty {
-                                LaunchpadClusterCell(icons: overflow, side: mini)
-                            } else {
-                                Color.clear.frame(width: mini, height: mini)
-                            }
+        let gap = Self.gap(size, edge: edge), mini = Self.mini(size, edge: edge)
+        VStack(spacing: gap) {
+            ForEach(0..<3, id: \.self) { row in
+                HStack(spacing: gap) {
+                    ForEach(0..<3, id: \.self) { column in
+                        let index = row * 3 + column
+                        if index < icons.count {
+                            Image(nsImage: icons[index] ?? LaunchpadIcons.empty).resizable()
+                                .frame(width: mini, height: mini)
+                                .modifier(LaunchpadMiniIconPress(side: mini, index: index, pressed: pressed, popped: popped))
+                        } else if index == 8, !overflow.isEmpty {
+                            LaunchpadClusterCell(icons: overflow, side: mini)
+                        } else {
+                            Color.clear.frame(width: mini, height: mini)
                         }
                     }
                 }
@@ -544,10 +549,6 @@ struct LaunchpadCategoryMark: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            let well = LaunchpadFolderMark.well(size, edge: edge), inset = LaunchpadFolderMark.inset(size, edge: edge)
-            RoundedRectangle(cornerRadius: LaunchpadMetrics.wellCorner * well, style: .continuous).fill(LaunchpadMetrics.wellFill)
-                .frame(width: well, height: well)
-                .offset(x: inset, y: inset)
             ForEach(Array(large.prefix(4).enumerated()), id: \.offset) { index, icon in
                 let frame = Self.frame(ofQuadrant: index, size: size, edge: edge)
                 Image(nsImage: icon ?? LaunchpadIcons.empty).resizable()
@@ -564,21 +565,14 @@ struct LaunchpadCategoryMark: View {
     }
 }
 
-/// The locked Hidden block: the same well as a category block's, empty, and a lock in it. Nothing of what is behind it is drawn: no icons, no count.
+/// The locked Hidden block's preview: no app icons, no count.
 struct LaunchpadHiddenMark: View {
     let size: CGFloat
-    /// The well's inset (`LaunchpadGeometry.largeEdge`).
-    var edge: CGFloat?
 
     var body: some View {
-        let well = LaunchpadFolderMark.well(size, edge: edge)
-        ZStack {
-            RoundedRectangle(cornerRadius: LaunchpadMetrics.wellCorner * well, style: .continuous).fill(LaunchpadMetrics.wellFill)
-                .frame(width: well, height: well)
-            Image(systemName: "lock.fill")
-                .font(.system(size: size * 0.34, weight: .regular))
-                .foregroundStyle(Color.white)
-        }
-        .frame(width: size, height: size)
+        Image(systemName: "lock.fill")
+            .font(.system(size: size * 0.34, weight: .regular))
+            .foregroundStyle(Color.white)
+            .frame(width: size, height: size)
     }
 }

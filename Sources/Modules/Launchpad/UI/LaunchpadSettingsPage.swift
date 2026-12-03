@@ -189,6 +189,11 @@ struct LaunchpadSettingsPage: View {
                     .labelsHidden()
                     .accessibilityLabel(LpStr.showAppNames)
             }
+            HelmSettingRow(LpStr.hoverLift, note: LpStr.hoverLiftNote) {
+                Toggle(LpStr.hoverLift, isOn: Binding(get: { grid.hoverLift }, set: { var next = grid; next.hoverLift = $0; lvm.setGrid(next) }))
+                    .labelsHidden()
+                    .accessibilityLabel(LpStr.hoverLift)
+            }
             HelmSettingRow(LpStr.gridResetTitle, note: LpStr.gridResetNote) {
                 Button { lvm.resetGrid() } label: { Text(LpStr.gridReset).fixedSize() }
                     .disabled(grid.isStandard)

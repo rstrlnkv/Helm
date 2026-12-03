@@ -19,6 +19,11 @@ struct LaunchpadScreen: View {
     @State private var armed = false
     @State private var cardShown = false
     @Environment(\.helmTraits) private var traits
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+
+    private var reduceFolderMotion: Bool { systemReduceMotion || HelmMotion.reduceMotion }
+    private var folderAnimation: Animation? { reduceFolderMotion ? nil : HelmMotion.disclosure }
+    private var hoverLiftAvailable: Bool { vm.grid.hoverLift && state.hoverLiftAvailable }
 
     var body: some View {
         let g = state.geometry
@@ -29,22 +34,23 @@ struct LaunchpadScreen: View {
                 .onTapGesture { state.backgroundClicked() }
             // The content settles from a little larger as the window is revealed (a scrub or a settle, `state.reveal`); the scrim stays out of the zoom.
             ZStack(alignment: .topLeading) {
-                pages(g)
-                states
-                searchField(g)
-                if g.switchFits { viewSwitch(g) }
-                if state.editing, g.doneFits { doneButton(g) }
-                bottom(g)
-                if state.openFolder != nil {
-                    folderScrim(g)
-                    folderCard(g)
+                ZStack(alignment: .topLeading) {
+                    pages(g).disabled(state.openFolder != nil)
+                    states
+                    searchField(g)
+                    if g.switchFits { viewSwitch(g).disabled(state.openFolder != nil) }
+                    if state.editing, g.doneFits { doneButton(g).disabled(state.openFolder != nil) }
+                    bottom(g).disabled(state.openFolder != nil)
                 }
+                .allowsHitTesting(state.openFolder == nil)
+                .accessibilityHidden(state.openFolder != nil)
+                folderLayer(g)
                 if let ask = state.removalAsk { removalCard(ask, g) }
                 if let carried = state.lift {
                     // The carried tile keeps its own size: a large folder's block is two cells a side.
                     let size = CGSize(width: g.cellWidth * (carried.entry.isLarge ? 2 : 1), height: g.cellHeight * (carried.entry.isLarge ? 2 : 1))
                     LiftOverlay(point: state.liftPoint, cell: size) {
-                        tile(carried.entry, selected: false, size: size, g, carrying: true)
+                        tile(carried.entry, size: size, g, carrying: true)
                     }
                 }
             }
@@ -60,26 +66,39 @@ struct LaunchpadScreen: View {
         .accessibilityAction(.escape) { state.escape() }
         .onChange(of: vm.snapshot, initial: true) { _, new in state.update(snapshot: new) }
         .onChange(of: vm.grid) { _, new in state.regrid(new) }
-        .onChange(of: state.openFolder) { _, open in if open == nil { searchFocused = true } }
+        .onChange(of: state.openFolder) { _, open in if open == nil, canFocusSearch { searchFocused = true } }
         .onChange(of: state.renaming) { _, on in
             if on {
                 nameFocused = true
                 if state.selectNameOnFocus { Task { @MainActor in nameSelection = TextSelection(range: state.nameDraft.startIndex..<state.nameDraft.endIndex) } }
             } else {
                 nameFocused = false
-                if state.openFolder != nil { searchFocused = true }
+                if state.openFolder != nil, canFocusSearch { searchFocused = true }
             }
         }
         // The field lost the keyboard some other way (a click elsewhere): what was typed is kept.
         .onChange(of: nameFocused) { _, focused in
-            if focused { state.renaming = true } else if state.renaming { state.commitName() }
+            if focused, state.folderControlsReady { state.renaming = true }
+            else if state.renaming { state.commitName() }
         }
-        // False first: the field may already hold the flag (set before the panel was key), and a flag set again is no change to act on.
-        .onChange(of: state.searchFocusRequest) {
+        // A request can precede the hosting view's first update. When the flag is already set, clear it first so SwiftUI acts on the request.
+        .onChange(of: state.searchFocusRequest, initial: true) { _, request in
+            guard canApplySearchFocusRequest(request) else { return }
+            guard searchFocused else { searchFocused = true; return }
             searchFocused = false
-            Task { @MainActor in searchFocused = true }
+            DispatchQueue.main.async {
+                if canApplySearchFocusRequest(request) { searchFocused = true }
+            }
         }
-        .onAppear { searchFocused = true }
+    }
+
+    private var canFocusSearch: Bool {
+        // A click can focus the name editor before its change reaches state.renaming.
+        state.removalAsk == nil && !state.renaming && (state.openFolder == nil || !nameFocused)
+    }
+
+    private func canApplySearchFocusRequest(_ request: Int) -> Bool {
+        request != 0 && request == state.searchFocusRequest && canFocusSearch
     }
 
     // MARK: - Pages
@@ -107,7 +126,9 @@ struct LaunchpadScreen: View {
             ForEach(Array(entries.enumerated()), id: \.element.id) { at, entry in
                 if slots.indices.contains(at) {
                     let frame = g.frame(of: slots[at])
-                    tile(entry, selected: state.openFolder == nil && state.selection == state.flatIndex(page: index, slot: at), size: frame.size, g)
+                    let morphing = index == state.page && entry.id == state.openFolder?.uuidString &&
+                        state.folderFlight?.source != nil && !reduceFolderMotion
+                    tile(entry, size: frame.size, g, onPage: index, morphing: morphing)
                         .offset(x: frame.minX, y: frame.minY)
                 }
             }
@@ -115,58 +136,60 @@ struct LaunchpadScreen: View {
         .frame(width: g.pageWidth, height: g.pageHeight, alignment: .topLeading)
     }
 
-    private func tile(_ entry: LaunchpadEntry, selected: Bool, size: CGSize, _ g: LaunchpadGeometry, carrying: Bool = false) -> some View {
+    private func tile(_ entry: LaunchpadEntry, size: CGSize, _ g: LaunchpadGeometry,
+                      carrying: Bool = false, onPage: Int? = nil, morphing: Bool = false) -> some View {
         // The edit mode's wiggle and badges stay with the tiles in the page; the one the pointer carries is plain.
         let wearing = state.editing && !carrying
+        let hoverLift = hoverLiftAvailable && onPage == state.page && state.openFolder == nil
         return Group {
             switch entry {
             case .app(let app):
-                LaunchpadTile(app: app, icon: state.icons.image(for: app.path, side: g.icon), iconSize: g.icon, selected: selected,
-                              glowSize: size, popped: state.launching == app.id,
+                LaunchpadTile(app: app, icon: state.icons.image(for: app.path, side: g.icon), iconSize: g.icon, cell: size,
+                              popped: state.launching == app.id,
                               pressed: state.pressedID == app.id || state.lift?.onto == app.id,
                               open: { [weak state] in state?.openApp(app.id, app.name) }, hide: { [weak state] in state?.onHide?(app.id) },
                               reorder: state.moves(for: app.id),
                               files: state.fileActions(for: app), showName: g.names, isNew: isNew(app) && !state.editing, scale: g.scale,
-                              editMode: wearing ? appEdit(app) : nil, showMenu: { [weak state] in state?.requestMenu(forTile: app.id) })
-            case .folder(let id, let name, let apps, let large):
+                              editMode: wearing ? appEdit(app) : nil, showMenu: { [weak state] in state?.requestMenu(forTile: app.id) },
+                              hoverLift: hoverLift)
+            case .folder(let id, let name, _, let large):
+                let iconSize = large ? g.largeMark : g.icon
+                let returning = state.folderFlight?.folder == id ? state.folderFlight?.exit : nil
+                let ownWell = onPage == state.page && id != LaunchpadHiddenBlock.id
+                let sampleHover: ((CGFloat) -> Void)? = if let onPage, id != LaunchpadHiddenBlock.id {
+                    { [weak state] in state?.recordFolderHover($0, folder: id, page: onPage) }
+                } else { nil }
+                let well = FolderTileWell(side: LaunchpadFolderMark.well(iconSize, edge: large ? g.largeEdge : nil),
+                                          travelling: morphing, animation: returning?.fadesInPlace == true ? nil : folderAnimation,
+                                          heldHover: ownWell && state.hoverLiftCanHold ? state.folderHoverHeld(for: id) : nil,
+                                          sampleHover: sampleHover)
                 if state.categoriesShown, id == LaunchpadHiddenBlock.id {
                     // The locked block: a lock and a name, nothing of what it holds; a press or Return asks the system.
-                    LaunchpadTile(name: LpStr.hiddenBlock, accessibleName: LpStr.hiddenLocked, iconSize: g.largeMark, selected: selected,
+                    LaunchpadTile(name: LpStr.hiddenBlock, accessibleName: LpStr.hiddenLocked, iconSize: g.largeMark,
                                   open: { [weak state] in state?.open(folder: id) }, hide: nil, glowSize: size,
-                                  pressed: state.pressedID == entry.id, oneLine: !g.names, scale: g.scale) {
-                        LaunchpadHiddenMark(size: g.largeMark, edge: g.largeEdge)
+                                  oneLine: !g.names, scale: g.scale, well: well) {
+                        folderMark(entry, g, onTile: true)
                     }
                 } else if state.categoriesShown {
                     // A category block: three large icons that launch and a cluster of four small ones, or four large ones when it has no more
                     // (`LaunchpadHit.categoryIcon`). It has no menu of its own, and none for VoiceOver: it is no folder of the person's. A right-click on a
                     // large icon pops the app's menu (the panel's, `LaunchpadScreenState.menu(at:)`); VoiceOver reaches those apps through the card.
-                    let large = apps.prefix(apps.count > 4 ? 3 : 4)
-                    let mine = state.pressedID == entry.id
-                    LaunchpadTile(name: name, accessibleName: LpStr.category(name), iconSize: g.largeMark, selected: selected,
+                    LaunchpadTile(name: name, accessibleName: LpStr.category(name), iconSize: g.largeMark,
                                   open: { [weak state] in state?.open(folder: id) }, hide: nil, glowSize: size,
-                                  pressed: mine && state.pressedIcon == nil, oneLine: !g.names, scale: g.scale) {
-                        let quadrant = LaunchpadCategoryMark.quadrant(g.largeMark, edge: g.largeEdge)
-                        LaunchpadCategoryMark(large: large.map { state.icons.image(for: $0.path, side: quadrant) },
-                                              cluster: apps.dropFirst(3).prefix(apps.count > 4 ? 4 : 0).map { state.icons.image(for: $0.path, side: LaunchpadClusterCell.tiny(quadrant)) },
-                                              size: g.largeMark, edge: g.largeEdge,
-                                              pressed: mine ? large.firstIndex { $0.id == state.pressedIcon } : nil,
-                                              popped: state.popped(block: entry.id, among: large))
+                                  oneLine: !g.names, scale: g.scale, hoverLift: hoverLift && state.pressedIcon == nil, well: well) {
+                        folderMark(entry, g, onTile: true)
                     }
                 } else {
                     // A large folder shows the first eight apps and, past nine, four more in the ninth cell, or the first nine; the mark's icons are plain images, and a click on one is the state's (the panel takes the press).
-                    let cells = LaunchpadFolderMark.cells(apps, large: large)
-                    let mini = large ? LaunchpadFolderMark.mini(g.largeMark, edge: g.largeEdge) : LaunchpadFolderMark.mini(g.icon)
-                    LaunchpadTile(name: name, accessibleName: LpStr.folder(name), iconSize: large ? g.largeMark : g.icon, selected: selected,
+                    LaunchpadTile(name: name, accessibleName: LpStr.folder(name), iconSize: iconSize,
                                   open: { [weak state] in state?.open(folder: id) }, hide: nil, glowSize: size,
-                                  pressed: (state.pressedID == entry.id && state.pressedIcon == nil) || state.lift?.onto == entry.id,
+                                  pressed: state.lift?.onto == entry.id,
                                   resize: (large ? LpStr.shrinkFolder : LpStr.enlargeFolder, { [weak state] in state?.resize(id, large: !large) }),
                                   reorder: state.moves(for: entry.id), oneLine: !g.names, scale: g.scale,
                                   editMode: wearing ? LaunchpadTileEdit(seed: LaunchpadTileEdit.seed(of: entry.id)) : nil,
-                                  showMenu: { [weak state] in state?.requestMenu(forTile: entry.id) }) {
-                        LaunchpadFolderMark(icons: cells.shown.map { state.icons.image(for: $0.path, side: mini) }, size: large ? g.largeMark : g.icon, edge: large ? g.largeEdge : nil,
-                                            overflow: cells.overflow.map { state.icons.image(for: $0.path, side: LaunchpadClusterCell.tiny(mini)) },
-                                            pressed: large ? cells.shown.firstIndex { $0.id == state.pressedIcon } : nil,
-                                            popped: large ? cells.shown.firstIndex { $0.id == state.launching } : nil)
+                                  showMenu: { [weak state] in state?.requestMenu(forTile: entry.id) },
+                                  hoverLift: hoverLift && state.pressedIcon == nil, well: well) {
+                        folderMark(entry, g, onTile: true)
                     }
                 }
             case .gap:
@@ -174,6 +197,32 @@ struct LaunchpadScreen: View {
             }
         }
         .frame(width: size.width, height: size.height)
+    }
+
+    /// The same preview draws on the grid and on the moving well. Only the grid version can show a press or launch.
+    @ViewBuilder private func folderMark(_ entry: LaunchpadEntry, _ g: LaunchpadGeometry, onTile: Bool) -> some View {
+        if case .folder(let id, _, let apps, let large) = entry {
+            if id == LaunchpadHiddenBlock.id {
+                LaunchpadHiddenMark(size: g.largeMark)
+            } else if state.categoriesShown {
+                let big = apps.prefix(apps.count > 4 ? 3 : 4)
+                let quadrant = LaunchpadCategoryMark.quadrant(g.largeMark, edge: g.largeEdge)
+                LaunchpadCategoryMark(large: big.map { state.icons.image(for: $0.path, side: quadrant) },
+                                      cluster: apps.dropFirst(3).prefix(apps.count > 4 ? 4 : 0).map { state.icons.image(for: $0.path, side: LaunchpadClusterCell.tiny(quadrant)) },
+                                      size: g.largeMark, edge: g.largeEdge,
+                                      pressed: onTile && state.pressedID == entry.id ? big.firstIndex { $0.id == state.pressedIcon } : nil,
+                                      popped: onTile ? state.popped(block: entry.id, among: big) : nil)
+            } else {
+                let size = large ? g.largeMark : g.icon
+                let edge = large ? g.largeEdge : nil
+                let cells = LaunchpadFolderMark.cells(apps, large: large)
+                let mini = LaunchpadFolderMark.mini(size, edge: edge)
+                LaunchpadFolderMark(icons: cells.shown.map { state.icons.image(for: $0.path, side: mini) }, size: size, edge: edge,
+                                    overflow: cells.overflow.map { state.icons.image(for: $0.path, side: LaunchpadClusterCell.tiny(mini)) },
+                                    pressed: onTile && large ? cells.shown.firstIndex { $0.id == state.pressedIcon } : nil,
+                                    popped: onTile && large ? cells.shown.firstIndex { $0.id == state.launching } : nil)
+            }
+        }
     }
 
     /// What an app's tile wears in the edit mode: the eye, and the × where the Uninstaller offers the app.
@@ -188,8 +237,6 @@ struct LaunchpadScreen: View {
     private func isNew(_ app: CatalogApp) -> Bool {
         LaunchpadCategories.isNew(added: app.added, launches: vm.snapshot?.launchCounts[app.id] ?? 0, now: state.wallClock())
     }
-
-    private func glowSize(_ g: LaunchpadGeometry) -> CGSize { CGSize(width: g.cellWidth, height: g.cellHeight) }
 
     // MARK: - States
 
@@ -219,7 +266,7 @@ struct LaunchpadScreen: View {
         .allowsHitTesting(state.openFolder == nil)
     }
 
-    /// "Apps" and "Categories" at the left of the search field, on its row, from the grid's left edge. The kit's segmented tabs; dimmed
+    /// "Apps" and "Categories" at the left of the search field, on its row, at the same anchor in both views. The kit's segmented tabs; dimmed
     /// and off while a search is typed, since a search shows its matches flat.
     private func viewSwitch(_ g: LaunchpadGeometry) -> some View {
         let tabs = [HelmHeaderTab(id: LaunchpadViewMode.apps.rawValue, title: HelmWord.apps, symbol: "square.grid.2x2"),
@@ -232,11 +279,11 @@ struct LaunchpadScreen: View {
             .allowsHitTesting(state.openFolder == nil)
     }
 
-    /// "Done" at the right of the search field, on its row, from the grid's right edge: the mirror of the switch. A window with no room for it (`doneFits`) has it above the dots (`bottom`).
+    /// "Done" at the right of the search field, on its row, at the grid's right edge. A window with no room for it (`doneFits`) has it above the dots (`bottom`).
     private func doneButton(_ g: LaunchpadGeometry) -> some View {
         Button(HelmWord.done) { [weak state] in state?.endEditing() }
             .frame(height: LaunchpadMetrics.switchHeight)
-            .padding(.trailing, g.sideInset)
+            .padding(.trailing, g.gridLeft)
             .frame(width: g.size.width, alignment: .trailing)
             .padding(.top, g.searchTop - (LaunchpadMetrics.switchHeight - LaunchpadMetrics.searchHeight) / 2)
             .allowsHitTesting(state.openFolder == nil)
@@ -257,7 +304,7 @@ struct LaunchpadScreen: View {
     private func pageDots(count: Int, current: Int, dot: CGFloat, hit: CGFloat) -> some View {
         HStack(spacing: 0) {
             ForEach(0..<count, id: \.self) { index in
-                Button { withAnimation(HelmMotion.interface) { state.go(to: index) } } label: {
+                Button { state.animatePage(to: index) } label: {
                     Circle().fill(Color.white.opacity(index == current ? 0.9 : LaunchpadMetrics.unlitDot))
                         .frame(width: dot, height: dot)
                         .frame(width: hit, height: hit)
@@ -272,13 +319,63 @@ struct LaunchpadScreen: View {
 
     // MARK: - A folder's card
 
-    private func folderCard(_ g: LaunchpadGeometry) -> some View {
+    private func folderLayer(_ g: LaunchpadGeometry) -> some View {
         let entries = state.cardEntries
         let grid = LaunchpadSurface.Card(geometry: g, count: entries.count, page: state.cardPage)
-        let card = grid.rect
-        let from = state.folderOrigin
-        let delta = CGSize(width: from.x - g.size.width / 2, height: from.y - g.size.height / 2)
-        return VStack(spacing: g.cardGap) {
+        let flights = state.openFolder != nil ? state.folderFlight.map { [$0] } ?? [] : []
+        let ticket = state.pendingFolderReveal
+        let returningHover = state.folderHoverReturnTickets
+        return ZStack(alignment: .topLeading) {
+            if state.openFolder != nil { folderScrim(g, card: grid.rect).zIndex(0) }
+            // A stable slot per folder lets SwiftUI reverse an interrupted transition without moving another folder's plate.
+            ForEach(flights, id: \.folder) { flight in
+                let source = flight.source
+                let morph = folderMorph(source, grid)
+                ZStack {
+                    FolderMorphPlate(flight: flight, morph: morph) {
+                        if let source {
+                            folderMark(source.entry, source.geometry, onTile: false).frame(width: source.mark, height: source.mark)
+                        }
+                    }
+                    if flight.folder != LaunchpadHiddenBlock.id {
+                        folderContents(grid, entries, g).modifier(FolderMorphContents(morph: morph))
+                    }
+                }
+                .frame(width: g.size.width, height: g.contentHeight)
+                .transition(FolderMorphTransition(flight: flight))
+                .zIndex(1)
+            }
+            if let flight = flights.first, flight.folder == LaunchpadHiddenBlock.id {
+                // The lock and plate can return to the tile; the private contents cannot outlive the unlocked card.
+                let morph = folderMorph(flight.source, grid)
+                folderContents(grid, entries, g)
+                    .modifier(FolderMorphContents(morph: morph))
+                    .transition(.asymmetric(insertion: AnyTransition(FolderMorphTransition(flight: flight)), removal: .identity))
+                    .zIndex(2)
+            }
+        }
+        .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
+        .transaction(value: ticket) { [weak state] transaction in
+            guard let ticket else { return }
+            transaction.addAnimationCompletion(criteria: .removed) {
+                Task { @MainActor in state?.finishFolderReveal(ticket) }
+            }
+        }
+        .transaction(value: returningHover) { [weak state] transaction in
+            guard let tickets = state?.claimFolderHoverReturns(returningHover), !tickets.isEmpty else { return }
+            transaction.addAnimationCompletion(criteria: .removed) {
+                Task { @MainActor in for ticket in tickets { state?.finishFolderHoverReturn(ticket) } }
+            }
+        }
+        .animation(folderAnimation, value: state.openFolder)
+    }
+
+    private func folderMorph(_ source: LaunchpadFolderSource?, _ grid: LaunchpadSurface.Card) -> LaunchpadFolderMorph {
+        LaunchpadFolderMorph(source: source?.rect, card: grid.rect, reduceMotion: reduceFolderMotion)
+    }
+
+    private func folderContents(_ grid: LaunchpadSurface.Card, _ entries: [LaunchpadEntry], _ g: LaunchpadGeometry) -> some View {
+        VStack(spacing: g.cardGap) {
             Group {
                 if state.categoriesShown {
                     // A category's name is the block's, not a name a person gives.
@@ -302,11 +399,11 @@ struct LaunchpadScreen: View {
             }
         }
         .padding(g.cardPadding)
-        .frame(width: card.width, height: card.height)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: HelmRadius.panel, style: .continuous))
-        .frame(width: g.size.width, height: g.size.height)
-        .transition(.modifier(active: FolderZoom(delta: delta, scale: 0.25, shown: false),
-                              identity: FolderZoom(delta: .zero, scale: 1, shown: true)))
+        .frame(width: grid.rect.width, height: grid.rect.height)
+        .frame(width: g.size.width, height: g.contentHeight)
+        .disabled(!state.folderControlsReady)
+        .allowsHitTesting(state.folderControlsReady)
+        .accessibilityHidden(!state.folderControlsReady)
     }
 
     /// The card's tiles, a page at a time: the shown page and its neighbours, each at its place in the card's own width, the
@@ -318,7 +415,7 @@ struct LaunchpadScreen: View {
                 ZStack(alignment: .topLeading) {
                     ForEach(Array(grid.range(ofPage: index)), id: \.self) { at in
                         let slot = at - index * grid.capacity
-                        cardTile(entries[at], index: at, g)
+                        cardTile(entries[at], g, onCurrentPage: index == grid.page)
                             .frame(width: g.cellWidth, height: g.cellHeight)
                             .offset(x: CGFloat(slot % grid.columns) * g.cellWidth, y: CGFloat(slot / grid.columns) * g.cellHeight)
                     }
@@ -334,17 +431,18 @@ struct LaunchpadScreen: View {
         .clipped()
     }
 
-    @ViewBuilder private func cardTile(_ entry: LaunchpadEntry, index: Int, _ g: LaunchpadGeometry) -> some View {
+    @ViewBuilder private func cardTile(_ entry: LaunchpadEntry, _ g: LaunchpadGeometry, onCurrentPage: Bool) -> some View {
         let inHidden = state.openFolder == LaunchpadHiddenBlock.id
         if case .app(let app) = entry {
             LaunchpadTile(app: app, icon: state.icons.image(for: app.path, side: g.icon), iconSize: g.icon,
-                          selected: state.selection == index, glowSize: glowSize(g),
+                          cell: CGSize(width: g.cellWidth, height: g.cellHeight),
                           popped: state.launching == app.id, pressed: state.pressedID == app.id,
                           inHidden: inHidden, open: { [weak state] in state?.openApp(app.id, app.name) },
                           hide: { [weak state] in inHidden ? state?.onUnhide?(app.id) : state?.onHide?(app.id) },
                           reorder: state.moves(for: app.id),
                           files: state.fileActions(for: app), showName: inHidden || state.namesAsked, oneLine: !g.names, isNew: isNew(app) && !state.editing, scale: g.scale,
-                          editMode: state.editing && !inHidden ? appEdit(app) : nil, showMenu: { [weak state] in state?.requestMenu(forTile: app.id) })
+                          editMode: state.editing && !inHidden ? appEdit(app) : nil, showMenu: { [weak state] in state?.requestMenu(forTile: app.id) },
+                          hoverLift: hoverLiftAvailable && onCurrentPage && state.folderControlsReady)
         } else {
             Color.clear
         }
@@ -403,13 +501,16 @@ struct LaunchpadScreen: View {
     }
 
     /// The dimming behind the card; it fades and takes no clicks on its way out.
-    private func folderScrim(_ g: LaunchpadGeometry) -> some View {
+    private func folderScrim(_ g: LaunchpadGeometry, card: CGRect) -> some View {
         Color.black.opacity(LaunchpadMetrics.scrim)
             .frame(width: g.size.width, height: g.size.height)
             .contentShape(Rectangle())
-            .onTapGesture { state.backgroundClicked() }
-            .transition(.modifier(active: FolderZoom(delta: .zero, scale: 1, shown: false),
-                                  identity: FolderZoom(delta: .zero, scale: 1, shown: true)))
+            .onTapGesture(coordinateSpace: .local) { point in
+                // An empty part of the real card is not an outside click. The moving plate is decorative.
+                let shape = RoundedRectangle(cornerRadius: HelmRadius.panel, style: .continuous)
+                if state.openFolder != nil, !shape.path(in: card).contains(point) { state.backgroundClicked() }
+            }
+            .transition(FolderScrimFade())
     }
 }
 
@@ -418,7 +519,9 @@ struct LaunchpadScreen: View {
 private struct PageDragOffset: ViewModifier {
     @ObservedObject var drag: LaunchpadPageDrag
 
-    func body(content: Content) -> some View { content.offset(x: drag.offset) }
+    func body(content: Content) -> some View {
+        content.environment(\.launchpadPageDragging, drag.offset != 0).offset(x: drag.offset)
+    }
 }
 
 /// The carried tile, one step larger than its neighbours (none under Reduce Motion), where the pointer is. Its own observer of
@@ -434,23 +537,15 @@ private struct LiftOverlay<Content: View>: View {
             .scaleEffect(grown && !HelmMotion.reduceMotion ? LaunchpadMetrics.liftScale : 1)
             .offset(x: point.point.x + point.grab.x - cell.width / 2, y: point.point.y + point.grab.y - cell.height / 2)
             .allowsHitTesting(false)
+            .accessibilityHidden(true)
             .onAppear { withAnimation(HelmMotion.reorder) { grown = true } }
     }
 }
 
-/// A folder's card between its tile and the middle of the window: small and at the tile when it is not `shown`. A card on
-/// its way out takes no clicks, so a click during the fold falls to nothing and does not close the window.
-private struct FolderZoom: ViewModifier {
-    let delta: CGSize
-    let scale: CGFloat
-    let shown: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .scaleEffect(HelmMotion.reduceMotion ? 1 : scale)
-            .offset(HelmMotion.reduceMotion ? .zero : delta)
-            .opacity(shown ? 1 : 0)
-            .allowsHitTesting(shown)
+private struct FolderScrimFade: Transition {
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        content.opacity(phase.isIdentity ? 1 : 0)
+            .allowsHitTesting(phase != .didDisappear)
     }
 }
 

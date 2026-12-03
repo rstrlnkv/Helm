@@ -37,6 +37,55 @@ final class TheGridSettingsTakeAnyNumberTheStoreHoldsTests: XCTestCase {
         XCTAssertFalse(LaunchpadGridSettings.read(from: store).showNames, "the control: a stored false is read")
     }
 
+    @MainActor func testHoverLiftDefaultsOffForAnOldStoreWithoutRewritingIt() {
+        let rig = LaunchpadRig(self, label: "hover-grid-migration")
+        let store = rig.model.store
+        store.set(8, for: "grid.columns")
+        store.set(false, for: "grid.showNames")
+        rig.model.reloadGrid()
+        let oldGrid = rig.model.grid
+        XCTAssertEqual(oldGrid.columns, 8)
+        XCTAssertFalse(oldGrid.showNames)
+        XCTAssertNil(store.object("grid.hoverLift"), "reading an old store must not write the new key")
+
+        store.set("true", for: "grid.hoverLift")
+        rig.model.reloadGrid()
+        XCTAssertEqual(rig.model.grid, oldGrid, "a non-Boolean is treated like the missing key")
+        store.set(false, for: "grid.hoverLift")
+        rig.model.reloadGrid()
+        XCTAssertEqual(rig.model.grid, oldGrid, "missing is equivalent to explicitly off")
+        store.set(true, for: "grid.hoverLift")
+        rig.model.reloadGrid()
+        XCTAssertNotEqual(rig.model.grid, oldGrid, "an explicit opt-in must be read")
+    }
+
+    @MainActor func testGridResetTurnsOffStoredHoverLift() {
+        let rig = LaunchpadRig(self, label: "hover-grid-reset")
+        let store = rig.model.store
+        store.set(true, for: "grid.hoverLift")
+        rig.model.reloadGrid()
+        XCTAssertFalse(rig.model.grid.isStandard, "the opt-in must enable the reset button")
+        rig.model.resetGrid()
+        XCTAssertTrue(rig.model.grid.isStandard)
+        XCTAssertEqual(store.object("grid.hoverLift") as? Bool, false)
+    }
+
+    @MainActor func testHoverLiftWritesOnlyItsKeyAndDoesNotRegrid() {
+        let rig = LaunchpadRig(self, label: "hover-grid-write")
+        let store = rig.model.store
+        var grid = rig.model.grid
+        XCTAssertFalse(grid.hoverLift)
+        let size = CGSize(width: 1280, height: 800)
+        let oldGeometry = LaunchpadGeometry.make(for: size, topSafe: 24, settings: grid)
+        grid.hoverLift = true
+        rig.model.setGrid(grid)
+        XCTAssertEqual(store.object("grid.hoverLift") as? Bool, true)
+        XCTAssertNil(store.object("grid.columns"))
+        XCTAssertEqual(LaunchpadGeometry.make(for: size, topSafe: 24, settings: rig.model.grid), oldGeometry)
+        rig.model.reloadGrid()
+        XCTAssertTrue(rig.model.grid.hoverLift)
+    }
+
     func testAnySettingsMakeAGridThatFitsEveryScreen() {
         let asked = hostile.compactMap { $0 as? Double }.map { LaunchpadGridSettings(automatic: false, rows: Int.max, columns: Int.min, iconSize: $0) }
             + hostile.compactMap { $0 as? Int }.map { LaunchpadGridSettings(automatic: false, rows: $0, columns: $0, iconSize: Double($0)) }

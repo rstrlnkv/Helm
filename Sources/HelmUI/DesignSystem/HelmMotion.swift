@@ -103,13 +103,13 @@ public enum HelmMotion {
     /// and the contents and capsule follow that width. The caller observes Reduce Motion.
     public static var sidebarFoldDuration: TimeInterval { 0.26 }
 
-    /// The header strip lighting under the pointer, and going out again.
+    /// Hover feedback coming in under the pointer and going out again.
     ///
     /// Asymmetric, as in System Settings and Finder: in over 0.19 s, out over
     /// 0.33 s, with no overshoot. `.smooth` is a spring with zero bounce, which
     /// is what "no overshoot" means here; `interface` bounces, and `disclosure`
     /// enters slower than the system does.
-    static func hover(entering: Bool) -> Animation {
+    public static func hover(entering: Bool) -> Animation {
         reduceMotion ? instant : .smooth(duration: entering ? 0.19 : 0.33)
     }
 

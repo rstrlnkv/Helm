@@ -32,8 +32,13 @@ enum LaunchpadHotkey {
 
     /// Where the app-removal door is read from, at each use; nothing in this module names the module behind it.
     private let removal: @MainActor () -> (any AppRemovalService)?
+    private let barAppearance: @MainActor () -> HelmBarAppearance
 
-    public init(removal: @escaping @MainActor () -> (any AppRemovalService)? = { nil }) { self.removal = removal }
+    public init(removal: @escaping @MainActor () -> (any AppRemovalService)? = { nil },
+                barAppearance: @escaping @MainActor () -> HelmBarAppearance = { .liquidGlass }) {
+        self.removal = removal
+        self.barAppearance = barAppearance
+    }
 
     public func makeModule(store: NamespacedStore) -> ModuleParts<LaunchpadViewModel> {
         let engine = LaunchpadEngine(utilitiesFolderName: { HelmWord.utilities },
@@ -42,8 +47,8 @@ enum LaunchpadHotkey {
         model.removal = removal
         engine.onPinch = { [weak model] in model?.pinched($0) }
         model.openTrackpadSettings = { PermissionCheck.openTrackpadSettings() }
-        model.present = { model in
-            LaunchpadWindow(model: model)
+        model.present = { [barAppearance] model in
+            LaunchpadWindow(model: model, barAppearance: barAppearance)
         }
         model.helperURL = AppBuild.launchpadHelperURL
         model.revealHelper = { HelmReveal.inFinder($0.path) }

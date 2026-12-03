@@ -14,7 +14,7 @@ import Module_Launchpad_UI
 
 /// All compiled-in module descriptors. Add future modules here.
 @MainActor enum ModuleRegistry {
-    static let all: [any ModuleDescriptor] = [KeepAwakeDescriptor(), VPNDescriptor(), UninstallerDescriptor(), ScreenshotsDescriptor(), HomebrewDescriptor(), LeftoversDescriptor(), DiskDescriptor(), DuplicatesDescriptor(), AutopilotDescriptor(), LayoutDescriptor(), LaunchpadDescriptor(removal: { ModuleHost.shared.appRemoval }), TweaksDescriptor()]
+    static let all: [any ModuleDescriptor] = [KeepAwakeDescriptor(), VPNDescriptor(), UninstallerDescriptor(), ScreenshotsDescriptor(), HomebrewDescriptor(), LeftoversDescriptor(), DiskDescriptor(), DuplicatesDescriptor(), AutopilotDescriptor(), LayoutDescriptor(), LaunchpadDescriptor(removal: { ModuleHost.shared.appRemoval }, barAppearance: { AppSettings.barAppearance }), TweaksDescriptor()]
 
     /// The descriptor an id names, or nil for an id from a store written by
     /// another build. One search for everything that reads a stored
