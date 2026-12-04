@@ -81,8 +81,7 @@ login** registers Helm as a login item, and "Reset all settings" unregisters it.
 Helm removes goes to the Trash.
 
 Releases go to the **Dev** channel first and graduate to **Beta** once the count of
-known problems reaches zero; the switch is About Helm → Update channel. The channels,
-the version scheme and the shape of a tag are described in ARCHITECTURE.md § Release.
+known problems reaches zero. The switch is About Helm → Update channel.
 
 ## Build from source
 
@@ -95,9 +94,14 @@ bash Scripts/test.sh            # the whole suite, read for you
 bash Scripts/package-app.sh     # build + sign → $TMPDIR/helm-package/Helm.app
 ```
 
-`bash Scripts/test.sh` runs `swift test`, keeps the whole log and reads it for you — the
-closing lines of a run speak for its last bundle and not for the suite;
-[ARCHITECTURE.md](ARCHITECTURE.md) says everything else.
+`bash Scripts/test.sh` runs `swift test` and keeps the full log. Use the runner's
+final summary to check the result.
+
+After editing a `Localizable.xcstrings` catalog, run the four localization checks:
+
+```bash
+bash Scripts/test.sh --filter 'PunctuationIsTerminologyTests|StringsCoverageTests|NoOrphanTranslationsTests|OneEntryPerKeyTests'
+```
 
 ## Licence
 
