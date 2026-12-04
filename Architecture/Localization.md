@@ -66,11 +66,7 @@ Each guard faces a direction the others are blind to; its header says which:
 - `Tests/HelmUITests/PunctuationIsTerminologyTests.swift` — a mark or a space a language
   does not use, in every catalog, and an «ё» in every catalog but the changelog's.
 
-After touching any `Localizable.xcstrings`, run all four guards:
-
-```sh
-bash Scripts/test.sh --filter 'PunctuationIsTerminologyTests|StringsCoverageTests|NoOrphanTranslationsTests|OneEntryPerKeyTests'
-```
+Run all four guards with the localization command in [Build from source](../README.md#build-from-source).
 
 `Tests/Support/ModuleCatalogs.swift` reads the catalogs as data for these guards (its header says what it throws on), and
 `Tests/Modules/KeepAwake/UITests/TheModuleWordsReachEveryLanguageTests.swift` shows the words
