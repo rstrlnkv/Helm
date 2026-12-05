@@ -120,6 +120,17 @@ extension Notification.Name {
         store.set(value, for: "sidebarCollapsed")
     }
 
+    static func sidebarWidth(in store: NamespacedStore) -> CGFloat {
+        let value = CGFloat(store.double("sidebarWidth", default: Double(ShellGeometry.defaultSidebarWidth)))
+        return value.clampedIfFinite(to: ShellGeometry.sidebarWidthRange) ?? ShellGeometry.defaultSidebarWidth
+    }
+
+    static func setSidebarWidth(_ width: CGFloat, in store: NamespacedStore) {
+        guard let width = width.clampedIfFinite(to: ShellGeometry.sidebarWidthRange),
+              width != sidebarWidth(in: store) else { return }
+        store.set(Double(width), for: "sidebarWidth")
+    }
+
     /// The language the interface is drawn in, or nil for the Mac's own.
     ///
     /// **Dev builds only** — `AppBuild.isDev` gates the row that writes it, and

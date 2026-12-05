@@ -27,9 +27,8 @@ import SwiftUI
 /// **Two defaults, and they differ.** The stored one, `init(stored:)`, is
 /// `flat`: it is the value read back for a person who chose nothing. The
 /// environment's, below, is `liquidGlass`: it is what a view mounted with
-/// nobody having set a look gets. The settings window sets a look on its pane;
-/// Launchpad's `HelmHeaderTabs` (`LaunchpadScreen`) and
-/// `LivePageUnderTheHeaderFixture` mount without one and read the default.
+/// nobody having set a look gets. The Settings detail pane and Launchpad
+/// track the stored look at their own hosting roots.
 ///
 /// **Not sealed:** nothing unattended reads it (`AppSettings.barAppearance`).
 public enum HelmBarAppearance: String, CaseIterable, Sendable {
@@ -53,9 +52,8 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// Sets `helmBarAppearance` from `current` and again whenever `.helmBarAppearanceChanged` is posted. It is
-    /// set only at the settings pane's root. No new identity: the page below is not
-    /// rebuilt for a look it does not draw.
+    /// Sets `helmBarAppearance` from `current` and again whenever `.helmBarAppearanceChanged` is posted.
+    /// No new identity: the content is not rebuilt for a look it does not draw.
     public func helmTracksBarAppearance(_ current: @escaping () -> HelmBarAppearance) -> some View {
         modifier(HelmBarAppearanceTracker(current: current))
     }

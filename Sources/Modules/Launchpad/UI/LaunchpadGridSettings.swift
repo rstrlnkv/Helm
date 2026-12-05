@@ -18,6 +18,7 @@ struct LaunchpadGridSettings: Equatable, Sendable {
     var sizeMultiplier = 1.0
     /// Whether an app's name is drawn under its icon. Folder, category and Hidden block names stay either way.
     var showNames = true
+    var hoverLift = false
 
     static let rowRange = 2...8
     static let columnRange = 3...10
@@ -38,6 +39,7 @@ struct LaunchpadGridSettings: Equatable, Sendable {
         /// A new setting has its own key: `grid.iconSize` is the points Manual asks for and is never read as a multiple.
         static let sizeMultiplier = "grid.sizeMultiplier"
         static let showNames = "grid.showNames"
+        static let hoverLift = "grid.hoverLift"
     }
 
     var isStandard: Bool { self == .standard }
@@ -50,7 +52,7 @@ struct LaunchpadGridSettings: Equatable, Sendable {
             automatic: automatic, rows: rows.clamped(to: Self.rowRange), columns: columns.clamped(to: Self.columnRange),
             iconSize: iconSize.rounded().clamped(to: Self.iconRange, whenNotANumber: Double(LaunchpadMetrics.windowIcon)),
             sizeMultiplier: (sizeMultiplier * 100).rounded().clamped(to: Self.multiplierRange.lowerBound * 100...Self.multiplierRange.upperBound * 100, whenNotANumber: 100) / 100,
-            showNames: showNames)
+            showNames: showNames, hoverLift: hoverLift)
     }
 
     /// A key that is missing or of another type is the standard value; the result is always inside the ranges.
@@ -61,7 +63,8 @@ struct LaunchpadGridSettings: Equatable, Sendable {
             columns: store.int(Key.columns, default: standard.columns),
             iconSize: store.double(Key.iconSize, default: standard.iconSize),
             sizeMultiplier: store.double(Key.sizeMultiplier, default: standard.sizeMultiplier),
-            showNames: store.bool(Key.showNames, default: standard.showNames)).normalized()
+            showNames: store.bool(Key.showNames, default: standard.showNames),
+            hoverLift: store.bool(Key.hoverLift, default: standard.hoverLift)).normalized()
     }
 
     /// Only the keys that differ from `old`.
@@ -72,5 +75,6 @@ struct LaunchpadGridSettings: Equatable, Sendable {
         if iconSize != old.iconSize { store.set(iconSize, for: Key.iconSize) }
         if sizeMultiplier != old.sizeMultiplier { store.set(sizeMultiplier, for: Key.sizeMultiplier) }
         if showNames != old.showNames { store.set(showNames, for: Key.showNames) }
+        if hoverLift != old.hoverLift { store.set(hoverLift, for: Key.hoverLift) }
     }
 }

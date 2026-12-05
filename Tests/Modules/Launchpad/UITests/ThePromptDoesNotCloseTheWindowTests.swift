@@ -11,33 +11,131 @@ import XCTest
 @MainActor
 final class ThePromptDoesNotCloseTheWindowTests: XCTestCase {
     private var windows: [LaunchpadWindow] = []
+    private var manuallyKeyedPanel: LaunchpadPanel?
+    private let workspaceNotifications = NotificationCenter()
 
     override func setUp() async throws { _ = NSApplication.shared }
 
     override func tearDown() async throws {
         for w in windows { w.close() }
+        if let panel = manuallyKeyedPanel {
+            // Closing a never-ordered panel does not undo a direct becomeKey(). The close already removed its resign handler.
+            if panel.isKeyWindow { panel.resignKey() }
+            XCTAssertFalse(panel.isKeyWindow, "the never-ordered panel retained its manually assigned key status")
+            manuallyKeyedPanel = nil
+        }
         windows = []
         await grace(0.3)
     }
 
     private struct Made { let window: LaunchpadWindow; let panel: LaunchpadPanel; let fake: FakeAuthPort; let state: LaunchpadScreenState }
 
-    private func make(_ label: String) async -> Made {
+    private func make(_ label: String) async throws -> Made {
         let rig = LaunchpadRig(self, label: label)
         rig.model.setViewMode(.categories)
         let fake = FakeAuthPort(.slow)
         rig.model.makeAuth = { fake }
         let before = Set(NSApp.windows.compactMap { $0 as? LaunchpadPanel }.map(ObjectIdentifier.init))
-        let window = LaunchpadWindow(model: rig.model)
+        // Feed the real ender from the fixture, not from unrelated app switches during setup.
+        let window = LaunchpadWindow(model: rig.model, workspaceNotifications: workspaceNotifications)
         windows.append(window)
-        let panel = NSApp.windows.compactMap { $0 as? LaunchpadPanel }.first { !before.contains(ObjectIdentifier($0)) }!
+        let panel = try XCTUnwrap(NSApp.windows.compactMap { $0 as? LaunchpadPanel }.first { !before.contains(ObjectIdentifier($0)) })
         panel.setFrame(CGRect(x: -20000, y: -20000, width: 40, height: 40), display: false)
         window.present()
         await grace(0.9)
-        return Made(window: window, panel: panel, fake: fake, state: panel.state!)
+        return Made(window: window, panel: panel, fake: fake, state: try XCTUnwrap(panel.state, "the panel closed during prompt fixture setup"))
     }
 
     private func isOpen(_ m: Made) -> Bool { m.panel.state != nil }
+
+    func testTheFirstKeyReachesSearchWithoutAClick() async throws {
+        let rig = LaunchpadRig(self, label: "initial-key")
+        let before = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let window = LaunchpadWindow(model: rig.model)
+        windows.append(window)
+        let panel = try XCTUnwrap(NSApp.windows.compactMap { $0 as? LaunchpadPanel }.first { !before.contains(ObjectIdentifier($0)) })
+        let state = try XCTUnwrap(panel.state)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        await grace()
+        XCTAssertFalse(panel.isVisible, "the fixture does not order a window onto the desktop")
+        XCTAssertFalse(panel.isKeyWindow, "the fixture starts before the key-window callback")
+        XCTAssertEqual(state.searchFocusRequest, 0)
+        XCTAssertTrue(state.search.isEmpty)
+        // Invoke the key-window callback on the mounted panel without ordering or activating it.
+        manuallyKeyedPanel = panel
+        panel.becomeKey()
+        XCTAssertTrue(panel.isKeyWindow)
+        XCTAssertGreaterThan(state.searchFocusRequest, 0, "the mounted panel did not request search focus when it took the key")
+        panel.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue((panel.firstResponder as? NSTextView)?.isFieldEditor == true, "the field editor is ready within the key-window callback turn")
+        let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                               windowNumber: panel.windowNumber, context: nil, characters: "a",
+                                               charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+        panel.sendEvent(key)
+        await waitUntil("the first key reaches the search query through the native editor") { state.search == "a" }
+        XCTAssertFalse(panel.isVisible)
+    }
+
+    func testAKeyHandoffLeavesTheFolderNameDraftInItsEditor() async throws {
+        let rig = LaunchpadRig(self, label: "rename-key-handoff")
+        let folder = UUID()
+        let apps = rig.catalog.reading.apps
+        let layout = LaunchpadLayout(items: [.folder(.init(id: folder, name: "Original", apps: ["a", "b"])), .app("c")])
+        let before = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let window = LaunchpadWindow(model: rig.model)
+        windows.append(window)
+        let panel = try XCTUnwrap(NSApp.windows.compactMap { $0 as? LaunchpadPanel }.first { !before.contains(ObjectIdentifier($0)) })
+        let state = try XCTUnwrap(panel.state)
+        let host = try XCTUnwrap(panel.contentView)
+        host.layoutSubtreeIfNeeded()
+        await grace()
+        manuallyKeyedPanel = panel
+        panel.becomeKey()
+        host.layoutSubtreeIfNeeded()
+        state.update(snapshot: LaunchpadSnapshot(apps: Dictionary(uniqueKeysWithValues: apps.map { ($0.id, $0) }),
+                                                 order: apps.map(\.id), layout: layout, catalogComplete: true, layoutRead: .absent))
+        await waitUntil("the mounted panel has loaded its arrangement") { state.mode == .grid }
+        var writes: [String] = []
+        state.onRename = { _, name in writes.append(name) }
+        state.open(folder: folder)
+        XCTAssertEqual(state.openFolder, folder)
+        host.layoutSubtreeIfNeeded()
+        await waitUntil("the mounted folder presentation releases its input gate") { state.folderControlsReady }
+        guard state.folderControlsReady else { return }
+        state.beginRenaming(selectAll: false)
+        host.layoutSubtreeIfNeeded()
+        await waitUntil("the mounted folder name editor has the original name") {
+            (panel.firstResponder as? NSTextView)?.string == "Original"
+        }
+        XCTAssertTrue(state.renaming)
+        state.nameDraft = "Draft"
+        host.layoutSubtreeIfNeeded()
+        await waitUntil("the mounted folder name editor has the draft") {
+            (panel.firstResponder as? NSTextView)?.string == "Draft"
+        }
+        let editor = try XCTUnwrap(panel.firstResponder as? NSTextView)
+        XCTAssertTrue(editor.isFieldEditor)
+        editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+
+        // Replay the returning key callback without ordering the panel or tracking a desktop menu.
+        let previousRequest = state.searchFocusRequest
+        panel.becomeKey()
+        XCTAssertNotEqual(state.searchFocusRequest, previousRequest)
+        host.layoutSubtreeIfNeeded()
+        await grace()
+        XCTAssertTrue(panel.firstResponder === editor)
+        XCTAssertEqual(editor.string, "Draft", "the key handoff stole the folder name editor")
+        let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                               windowNumber: panel.windowNumber, context: nil, characters: "a",
+                                               charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+        panel.sendEvent(key)
+        await waitUntil("the next key still types in the folder name editor") { state.nameDraft == "Drafta" }
+        XCTAssertTrue(state.renaming)
+        XCTAssertTrue(state.search.isEmpty)
+        XCTAssertEqual(state.folderName, "Original")
+        XCTAssertTrue(writes.isEmpty, "the key handoff committed the draft")
+        XCTAssertFalse(panel.isVisible)
+    }
 
     private func anotherApp() -> NSRunningApplication? {
         NSWorkspace.shared.runningApplications.first {
@@ -47,12 +145,12 @@ final class ThePromptDoesNotCloseTheWindowTests: XCTestCase {
     }
 
     private func activate(_ app: NSRunningApplication) {
-        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didActivateApplicationNotification, object: NSWorkspace.shared,
-                                                   userInfo: [NSWorkspace.applicationUserInfoKey: app])
+        workspaceNotifications.post(name: NSWorkspace.didActivateApplicationNotification, object: NSWorkspace.shared,
+                                    userInfo: [NSWorkspace.applicationUserInfoKey: app])
     }
 
-    func testTheKeyLeavingThePanelInThePromptClosesNothingAndAfterItClosesTheWindow() async {
-        let m = await make("prompt-resign")
+    func testTheKeyLeavingThePanelInThePromptClosesNothingAndAfterItClosesTheWindow() async throws {
+        let m = try await make("prompt-resign")
         XCTAssertFalse(m.panel.isPrompting, "the control: no prompt yet")
         m.state.open(folder: LaunchpadHiddenBlock.id)
         await m.fake.waitForAsks()
@@ -73,7 +171,7 @@ final class ThePromptDoesNotCloseTheWindowTests: XCTestCase {
 
     func testAnotherAppComingForwardInThePromptEndsNothingAndAfterItEndsTheWindow() async throws {
         let app = try XCTUnwrap(anotherApp(), "no other app is running to stand for the dialog")
-        let m = await make("prompt-activate")
+        let m = try await make("prompt-activate")
         m.state.open(folder: LaunchpadHiddenBlock.id)
         await m.fake.waitForAsks()
         XCTAssertEqual(m.state.hidden.phase, .asking, "the control: the prompt is up")
@@ -86,8 +184,8 @@ final class ThePromptDoesNotCloseTheWindowTests: XCTestCase {
         await waitUntil("the window closes when another app comes forward after the prompt") { !isOpen(m) }
     }
 
-    func testACloseInThePromptLeavesTheGateLockedAndALateSuccessOpensNothing() async {
-        let m = await make("prompt-close")
+    func testACloseInThePromptLeavesTheGateLockedAndALateSuccessOpensNothing() async throws {
+        let m = try await make("prompt-close")
         m.state.open(folder: LaunchpadHiddenBlock.id)
         await m.fake.waitForAsks()
         XCTAssertEqual(m.state.hidden.phase, .asking, "the control: the prompt is up")

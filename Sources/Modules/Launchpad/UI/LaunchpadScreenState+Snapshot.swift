@@ -58,7 +58,7 @@ extension LaunchpadScreenState {
         self.snapshot = snapshot
         if animateNextUpdate {
             animateNextUpdate = false
-            withAnimation(HelmMotion.reorder) { reflow(selectFirst: false) }
+            withGridMotion(HelmMotion.reorder) { reflow(selectFirst: false) }
         } else {
             reflow(selectFirst: false)
         }
@@ -87,6 +87,7 @@ extension LaunchpadScreenState {
 
     func reflow(selectFirst: Bool) {
         guard let snapshot else {
+            if openFolder != nil { closeFolderQuietly(restoringSource: false) }
             segments = [[]]
             top = []
             assign(\.mode, .busy)
@@ -120,7 +121,7 @@ extension LaunchpadScreenState {
                     setFolderName(LpStr.hiddenBlock)
                     assign(\.folderApps, snapshot.hiddenApps)
                 } else {
-                    closeFolderQuietly()
+                    closeFolderQuietly(restoringSource: false)
                     assign(\.selection, nil)
                 }
             } else if let at = top.firstIndex(where: { $0.id == open.uuidString }), case .folder(_, let name, let apps, _) = top[at] {
@@ -128,7 +129,7 @@ extension LaunchpadScreenState {
                 setFolderName(name)
                 assign(\.folderApps, apps)
             } else {
-                closeFolderQuietly()
+                closeFolderQuietly(restoringSource: false)
                 assign(\.selection, nil)
             }
         }

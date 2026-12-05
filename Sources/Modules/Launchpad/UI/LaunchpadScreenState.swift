@@ -37,8 +37,8 @@ import Module_Launchpad_Engine
             drag.offset = 0
             if machine.isEngaged { cancelLift() }
             endEditing()
-            withAnimation(HelmMotion.interface) {
-                closeFolderQuietly()
+            withGridMotion(HelmMotion.interface) {
+                closeFolderQuietly(restoringSource: false)
                 reflow(selectFirst: true)
             }
         }
@@ -56,6 +56,21 @@ import Module_Launchpad_Engine
     var selectedID: String?
     func rememberSelected() { selectedID = selection.flatMap { shownIDs.indices.contains($0) ? shownIDs[$0] : nil } }
     @Published private(set) var openFolder: UUID?
+    @Published private(set) var pendingFolderReveal: UUID?
+    private(set) var folderFlight: LaunchpadFolderFlight?
+    // Keyed by page too: the live neighbours can mount the same folder during reflow.
+    private var folderHoverSamples: [Int: [UUID: CGFloat]] = [:]
+    private struct FolderHoverReturn {
+        let ticket: UUID
+        let progress: CGFloat
+        var hasCompletion = false
+    }
+    // The plate owns its flight; only the ticket and paint scale outlive the current folder here.
+    private var folderHoverReturns: [UUID: FolderHoverReturn] = [:]
+    private var gridMotions: Set<UUID> = []
+    private let waitsForFolderPresentation: Bool
+    var renameAfterFolderReveal: Bool?
+    var folderControlsReady: Bool { pendingFolderReveal == nil }
     @Published var folderName = ""
     @Published var folderApps: [CatalogApp] = []
     /// What the open card draws: the folder's apps, and while a tile is carried over it the gap where a release would put it.
@@ -69,12 +84,13 @@ import Module_Launchpad_Engine
     var selectNameOnFocus = false
     /// The lift gate's flag (a tile may be lifted only while it is true): set when the window is presented or a pinch's scrub commits, false again as it closes. A spread's scrub that reverts leaves it true, as it never cleared it.
     @Published private(set) var shown = false
-    /// Counts the asks for the search field to take the keyboard: the window asks when it becomes key after the screen appeared.
+    /// The latest request for the search field to take the keyboard. Zero means no request or the window has closed.
     @Published private(set) var searchFocusRequest = 0
     /// The window's reveal, apart from the state so a scrub republishes nothing else.
     let reveal = LaunchpadReveal()
     /// The app whose launch is under way, whose icon swells until the window goes or the launch fails.
     @Published private(set) var launching: AppID?
+    @Published private var settlingLaunchPop: UUID?
     /// The block whose icon that launch came from: an app in two blocks (Recently Added and its category) swells in this one only.
     @Published private(set) var launchingBlock: String?
     /// The tile carried by the pointer, and what a release would drop it onto; nil when nothing is carried.
@@ -192,7 +208,8 @@ import Module_Launchpad_Engine
     /// `icons`: the window's, drawing the system's icons off main, which also gates the first snapshot on page 0's icons (`update(snapshot:)`);
     /// none (a test) draws nothing, gates nothing and lands the snapshot at once.
     init(geometry: LaunchpadGeometry, view: LaunchpadViewMode = .apps, hidden: LaunchpadHiddenGate = LaunchpadHiddenGate(port: SystemLaunchpadAuth()),
-         icons: LaunchpadIcons? = nil) {
+         icons: LaunchpadIcons? = nil, waitsForFolderPresentation: Bool = false) {
+        self.waitsForFolderPresentation = waitsForFolderPresentation
         self.hidden = hidden
         self.geometry = geometry
         gridGeometry = geometry
@@ -211,22 +228,28 @@ import Module_Launchpad_Engine
 
     func setShown(_ value: Bool) { assign(\.shown, value) }
     func requestSearchFocus() { searchFocusRequest &+= 1 }
+    func cancelSearchFocusRequest() { assign(\.searchFocusRequest, 0) }
     func launched(_ id: AppID) { assign(\.launching, id) }
     /// Which of a category block's large icons swells: the launched app's, and only in the block the launch came from, since one app
     /// sits in several blocks.
     func popped(block: String, among large: ArraySlice<CatalogApp>) -> Int? {
         launchingBlock == block ? large.firstIndex { $0.id == launching } : nil
     }
-    func launchFailed() { assign(\.launching, nil); assign(\.launchingBlock, nil) }
-
-    /// Where the open folder's tile is in the window's coordinates, for its card to grow from and fold back to; the
-    /// window's middle when there is no folder.
-    var folderOrigin: CGPoint {
-        guard let folderTile else { return CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2) }
-        let at = LaunchpadPaging.page(of: folderTile, starts: pageStarts)
-        let item = folderTile - pageStarts[at]
-        guard slots.indices.contains(at), slots[at].indices.contains(item) else { return CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2) }
-        return geometry.center(of: slots[at][item])
+    func launchFailed() {
+        guard launching != nil, !HelmMotion.reduceMotion else {
+            assign(\.launching, nil)
+            assign(\.launchingBlock, nil)
+            return
+        }
+        // A failed launch leaves the icon on screen. Resume hover after the old pop has shrunk, not on top of it.
+        let ticket = UUID()
+        settlingLaunchPop = ticket
+        withAnimation(HelmMotion.interface, completionCriteria: .removed) {
+            assign(\.launching, nil)
+            assign(\.launchingBlock, nil)
+        } completion: { [weak self] in
+            if self?.settlingLaunchPop == ticket { self?.settlingLaunchPop = nil }
+        }
     }
 
     /// The columns the arrow keys move over: the page's, or the open folder's.
@@ -262,6 +285,7 @@ import Module_Launchpad_Engine
     // MARK: - Input
 
     func move(dx: Int, dy: Int) {
+        guard folderControlsReady else { return }
         if let card {
             // The first press chooses the shown page's first app; then the flat order, and the page follows the choice.
             let next = selection == nil && count > 0
@@ -308,14 +332,33 @@ import Module_Launchpad_Engine
         let next = LaunchpadPaging.clamped(t.page + step, count: t.count)
         let target = -CGFloat(next - t.page) * t.width
         let along = velocity * (target >= at ? 1 : -1)
-        withAnimation(HelmMotion.pageSettle(velocity: along, distance: abs(target - at))) {
-            go(to: next)
-            t.drag.offset = 0
+        let animation = HelmMotion.pageSettle(velocity: along, distance: abs(target - at))
+        if openFolder == nil {
+            withGridMotion(animation) { go(to: next); t.drag.offset = 0 }
+        } else {
+            withAnimation(animation) { go(to: next); t.drag.offset = 0 }
         }
     }
 
+    /// Track transactions that move the grid, so a presentation does not use a model slot mid-settle.
+    func withGridMotion(_ animation: Animation, _ changes: () -> Void) {
+        let ticket = UUID()
+        gridMotions.insert(ticket)
+        withAnimation(animation, completionCriteria: .removed) {
+            changes()
+        } completion: { [weak self] in
+            self?.gridMotions.remove(ticket)
+        }
+    }
+
+    func animatePage(to target: Int) {
+        guard folderControlsReady else { return }
+        if openFolder == nil { withGridMotion(HelmMotion.interface) { go(to: target) } }
+        else { withAnimation(HelmMotion.interface) { go(to: target) } }
+    }
+
     /// One page back or forward (the open card's, with one open); the choice stays only if it is still on the shown page.
-    func turn(_ step: Int) { go(to: (openFolder == nil ? page : cardPage) + step) }
+    func turn(_ step: Int) { animatePage(to: (openFolder == nil ? page : cardPage) + step) }
 
     func go(to target: Int) {
         guard openFolder == nil else { goCard(to: target); return }
@@ -344,14 +387,14 @@ import Module_Launchpad_Engine
     /// stays on the choice, or on the tile the shown page began with. An open folder's card stays open and follows the grid, its page
     /// on its choice or on the tile its shown page began with.
     func regrid(_ settings: LaunchpadGridSettings) {
-        let next = LaunchpadGeometry.make(for: gridGeometry.size, topSafe: gridGeometry.topSafe, settings: settings)
+        let next = LaunchpadGeometry.make(for: gridGeometry.size, topSafe: gridGeometry.topSafe, bottomSafe: gridGeometry.bottomSafe, settings: settings)
         guard next != gridGeometry else { return }
         let anchor = pageStarts.indices.contains(page) ? pageStarts[page] : 0
         let cardAnchor = (card?.page ?? 0) * (card?.capacity ?? 1)
         cancelLift()
         drag.offset = 0
         cardDrag.offset = 0
-        withAnimation(HelmMotion.interface) {
+        withGridMotion(HelmMotion.interface) {
             gridGeometry = next
             geometry = categoriesShown ? next.pairedColumns : next
             icons.reconfigure(capacity: next.capacity, side: next.icon, scale: icons.scale)
@@ -370,8 +413,8 @@ import Module_Launchpad_Engine
         endEditing()
         drag.offset = 0
         cardDrag.offset = 0
-        withAnimation(HelmMotion.interface) {
-            closeFolderQuietly()
+        withGridMotion(HelmMotion.interface) {
+            closeFolderQuietly(restoringSource: false)
             assign(\.selection, nil)
             assign(\.page, 0)
             assign(\.view, new)
@@ -396,7 +439,7 @@ import Module_Launchpad_Engine
 
     /// Return on the arrow keys' choice: an app opens, a folder opens its card.
     func activate() {
-        guard removalAsk == nil else { return }
+        guard removalAsk == nil, folderControlsReady else { return }
         guard let selection else { return }
         if openFolder != nil {
             guard selection < folderApps.count else { return }
@@ -423,7 +466,7 @@ import Module_Launchpad_Engine
     func miniIcon(at point: CGPoint, address: Int) -> CatalogApp? {
         let (on, item) = (address / geometry.capacity, address % geometry.capacity)
         guard case .folder(_, _, let apps, true)? = entry(at: address), on == page, slots.indices.contains(on), slots[on].indices.contains(item) else { return nil }
-        let block = geometry.frame(of: slots[on][item]).offsetBy(dx: 0, dy: geometry.gridTop)
+        let block = geometry.frame(of: slots[on][item]).offsetBy(dx: drag.offset, dy: geometry.gridTop)
         let index = categoriesShown ? LaunchpadHit.categoryIcon(at: point, block: block, mark: geometry.largeMark, edge: geometry.largeEdge, iconTop: geometry.iconTop, apps: apps.count)
             : LaunchpadHit.icon(at: point, block: block, mark: geometry.largeMark, edge: geometry.largeEdge, iconTop: geometry.iconTop, apps: apps.count)
         return index.map { apps[$0] }
@@ -439,12 +482,54 @@ import Module_Launchpad_Engine
 
     /// An app is opened by a click, Return or VoiceOver's default action: nothing in the edit mode, where the tile is a thing to arrange.
     func openApp(_ id: AppID, _ name: String) {
-        guard !editing else { return }
+        guard !editing, folderControlsReady else { return }
+        if openFolder != nil, !folderApps.contains(where: { $0.id == id }) { return }
         onLaunch?(id, name)
     }
 
     /// The index of the tile at `slot` of page `page` in the whole list, as the arrow keys count.
     func flatIndex(page: Int, slot: Int) -> Int { pageStarts.indices.contains(page) ? pageStarts[page] + slot : slot }
+
+    var hoverLiftCanHold: Bool {
+        shown && !editing && lift == nil && launching == nil && settlingLaunchPop == nil && removalAsk == nil
+    }
+
+    var hoverLiftAvailable: Bool { hoverLiftCanHold && !renaming && hidden.phase != .asking }
+
+    func recordFolderHover(_ progress: CGFloat, folder id: UUID, page: Int) {
+        guard shown, id != LaunchpadHiddenBlock.id else { return }
+        if progress > 0 {
+            folderHoverSamples[page, default: [:]][id] = progress
+        } else if folderHoverSamples[page]?.removeValue(forKey: id) != nil, folderHoverSamples[page]?.isEmpty == true {
+            folderHoverSamples[page] = nil
+        }
+    }
+
+    func folderHoverHeld(for id: UUID) -> CGFloat? {
+        guard shown else { return nil }
+        if openFolder == id, folderFlight?.folder == id { return folderFlight?.heldHover }
+        return folderHoverReturns[id]?.progress
+    }
+
+    var folderHoverReturnTickets: Set<UUID> { Set(folderHoverReturns.values.map(\.ticket)) }
+
+    /// Each visit attaches to its own closing transaction, not to a later folder's animation.
+    func claimFolderHoverReturns(_ tickets: Set<UUID>) -> [UUID] {
+        let unclaimed = folderHoverReturns.filter { tickets.contains($0.value.ticket) && !$0.value.hasCompletion }
+        for id in unclaimed.keys { folderHoverReturns[id]?.hasCompletion = true }
+        return unclaimed.values.map(\.ticket)
+    }
+
+    func finishFolderHoverReturn(_ ticket: UUID) {
+        guard let id = folderHoverReturns.first(where: { $0.value.ticket == ticket })?.key else { return }
+        objectWillChange.send()
+        folderHoverReturns[id] = nil
+    }
+
+    func clearFolderHover() {
+        folderHoverReturns.removeAll()
+        folderHoverSamples.removeAll()
+    }
 
     func open(folder id: UUID) {
         if id == LaunchpadHiddenBlock.id, hidden.phase != .unlocked {
@@ -457,7 +542,15 @@ import Module_Launchpad_Engine
             return
         }
         guard let at = top.firstIndex(where: { $0.id == id.uuidString }), case .folder(_, let name, let apps, _) = top[at] else { return }
-        if openFolder == LaunchpadHiddenBlock.id, id != LaunchpadHiddenBlock.id { hidden.lock() }
+        guard openFolder != id else { return }
+        if openFolder != nil { closeFolderQuietly() }
+        let hover = hoverLiftAvailable && drag.offset == 0 ? folderHoverHeld(for: id) ?? folderHoverSamples[page]?[id] ?? 0 : 0
+        let source = gridMotions.isEmpty ? folderSource(id, offset: drag.offset, hover: hover) : nil
+        // The same folder reuses its transition slot on reversal. Its old completion no longer owns that well.
+        folderHoverReturns[id] = nil
+        let flight = LaunchpadFolderFlight(folder: id, source: source)
+        folderFlight = flight
+        assign(\.pendingFolderReveal, waitsForFolderPresentation ? flight.ticket : nil)
         folderTile = at
         assign(\.renaming, false)
         assign(\.nameDraft, name)
@@ -467,9 +560,18 @@ import Module_Launchpad_Engine
         assign(\.selection, nil)
         assign(\.cardPage, 0)
         publishCard()
-        // A swipe is handed to the card's own pages when it opens, and no release comes for the grid's: its page is let go here.
-        drag.offset = 0
+        // The card takes over the swipe. Track the grid's release so a quick dismissal does not target a slot still moving.
+        if drag.offset != 0 { withGridMotion(HelmMotion.emphasis) { drag.offset = 0 } }
         cardDrag.offset = 0
+    }
+
+    func finishFolderReveal(_ ticket: UUID) {
+        guard pendingFolderReveal == ticket, folderFlight?.ticket == ticket, openFolder != nil else { return }
+        pendingFolderReveal = nil
+        if let selectAll = renameAfterFolderReveal {
+            renameAfterFolderReveal = nil
+            beginRenaming(selectAll: selectAll)
+        }
     }
 
     /// Esc: the removal's card, then a lift, then the name field, then the folder, then the edit mode, then the search, then the window.
@@ -488,17 +590,26 @@ import Module_Launchpad_Engine
         if openFolder != nil { closeFolder() } else if editing { endEditing() } else { onClose?() }
     }
 
-    func closeFolder() {
+    func closeFolder(restoringSource: Bool = true) {
         let back = folderTile
         if openFolder != nil { commitName() }
-        closeFolderQuietly()
+        closeFolderQuietly(restoringSource: restoringSource)
         assign(\.selection, back.flatMap { $0 < top.count ? $0 : nil })
     }
 
-    func closeFolderQuietly() {
+    func closeFolderQuietly(restoringSource: Bool = true) {
+        if let id = openFolder, let flight = folderFlight {
+            let target = restoringSource && gridMotions.isEmpty && drag.offset == 0
+                ? folderSource(id, hover: flight.heldHover ?? 0) : nil
+            flight.dismiss(to: target, settled: folderControlsReady)
+            if case .back = flight.exit, let hover = flight.heldHover {
+                folderHoverReturns[id] = FolderHoverReturn(ticket: flight.ticket, progress: hover)
+            }
+        }
         if openFolder == LaunchpadHiddenBlock.id { hidden.lock() }
         cancelRemoval()
         assign(\.openFolder, nil)
+        cancelFolderReveal()
         assign(\.folderApps, [])
         assign(\.folderName, "")
         assign(\.nameDraft, "")
@@ -507,6 +618,11 @@ import Module_Launchpad_Engine
         folderTile = nil
         cardDrag.offset = 0
         publishCard()
+    }
+
+    func cancelFolderReveal() {
+        assign(\.pendingFolderReveal, nil)
+        renameAfterFolderReveal = nil
     }
 
     func assign<T: Equatable>(_ path: ReferenceWritableKeyPath<LaunchpadScreenState, T>, _ value: T) {

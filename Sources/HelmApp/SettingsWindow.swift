@@ -34,7 +34,8 @@ import HelmAppStrings
     /// The expanded sidebar and card inset leave a 736 pt pane. This keeps the widest
     /// measured Duplicates row (721 pt, French) usable. The header's expanded controls
     /// no longer set the window's minimum: tabs can move into a menu.
-    private static let minSize = NSSize(width: 940, height: 540)
+    private static let minSize = NSSize(width: ShellGeometry.minimumPaneWidth + ShellGeometry.defaultSidebarWidth
+                                       + ShellGeometry.inset, height: 540)
 
     /// The header row's band is the running system's decision (`HelmBandChoice.running`), handed to the pane.
     init(host: ModuleHost, fullDiskAccessProbe: HelmFullDiskAccessProbe? = nil) {
@@ -101,7 +102,7 @@ import HelmAppStrings
         }
         if appliedWindowRadius == nil { dev.updateSystemRadius(WindowCorner.measured(on: window)) }
         let inset = preferences.insetPoints(scale: window.backingScaleFactor)
-        controller.shell.setCardInset(inset)
+        controller.shell.setCardInset(inset, hasCornerOverride: appliedWindowRadius != nil)
         toolbar.setCardInset(inset)
     }
 
@@ -356,21 +357,17 @@ enum SettingsSelection: Hashable {
     }
 
     /// A person's flip of the sidebar, from the sidebar's own control: the state is written to the
-    /// store first, then the width travels (`ShellContentView.fold(to:animated:)`) and the rows'
-    /// flag changes inside the animation that goes with it; where the width was cut, the flag is
-    /// written plainly.
+    /// store first, then the width travels (`ShellContentView.fold(to:animated:)`). The flag is
+    /// the interaction destination, not a second animation clock.
     func flipSidebar() {
         let collapsed = !fold.collapsed
         AppSettings.setSidebarCollapsed(collapsed, in: store)
-        if shell.fold(to: width(collapsed: collapsed), animated: true) {
-            withAnimation(HelmMotion.sidebarFold) { fold.collapsed = collapsed }
-        } else {
-            fold.collapsed = collapsed
-        }
+        fold.collapsed = collapsed
+        shell.fold(to: width(collapsed: collapsed), animated: true)
     }
 
     private func width(collapsed: Bool) -> CGFloat {
-        collapsed ? ShellGeometry.railWidth : ShellGeometry.defaultSidebarWidth
+        collapsed ? ShellGeometry.railWidth : AppSettings.sidebarWidth(in: store)
     }
 
     private func makeShell() -> ShellContentView {
@@ -427,8 +424,12 @@ enum SettingsSelection: Hashable {
         detail.safeAreaRegions = []
         addChild(sidebar)
         addChild(detail)
-        return ShellContentView(sidebar: sidebar.view, pane: detail.view,
-                                readsWindowCorner: model.devGeometry.isAvailable)
+        let shell = ShellContentView(sidebar: sidebar.view, pane: detail.view,
+                                     readsWindowCorner: AppBuild.isDevIdentifier(Bundle.main.bundleIdentifier))
+        shell.didResizeSidebar = { [store] width in AppSettings.setSidebarWidth(width, in: store) }
+        shell.windowCornerDidChange = { [weak fold] radius in fold?.windowRadius = radius }
+        shell.sidebarExpandedWidthDidChange = { [weak fold] width in fold?.expandedWidth = width }
+        return shell
     }
 }
 
@@ -437,6 +438,8 @@ enum SettingsSelection: Hashable {
 /// of the sidebar: it is never rebuilt for a fold, so a permission state it has probed stays.
 @MainActor private final class SidebarFold: ObservableObject {
     @Published var collapsed = false
+    @Published var windowRadius = HelmRadius.window
+    @Published var expandedWidth = ShellGeometry.defaultSidebarWidth
 }
 
 private struct SidebarInTheShell: View {
@@ -445,7 +448,8 @@ private struct SidebarInTheShell: View {
     let flip: () -> Void
 
     var body: some View {
-        ShellSidebar(model: model, collapsed: fold.collapsed, toggleCollapsed: flip)
+        ShellSidebar(model: model, collapsed: fold.collapsed, expandedWidth: fold.expandedWidth,
+                     windowRadius: fold.windowRadius, toggleCollapsed: flip)
             // The sidebar is a hosting controller of its own: an environment set on the pane's root
             // does not reach it, so it tells the rows the window's state itself.
             .modifier(TellsWindowActivity(model: model))

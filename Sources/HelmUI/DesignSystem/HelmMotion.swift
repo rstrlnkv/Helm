@@ -42,7 +42,7 @@ public enum HelmMotion {
     /// `interface` for a `CALayer`: Core Animation takes a timing function, not
     /// a spring, so this is the nearest curve without overshoot, leaving fast and
     /// settling slowly. Run for `interfaceDuration`, or for `sidebarFoldDuration`
-    /// by the sidebar's fold beside its SwiftUI half, `sidebarFold`. A caller
+    /// by the sidebar's fold. A caller
     /// using it owns its `reduceMotion` branch; one that drives a value by its
     /// own clock reads the curve through `interfaceProgress(at:)`.
     public static var interfaceCurve: CAMediaTimingFunction {
@@ -99,25 +99,17 @@ public enum HelmMotion {
         return max(0.08, (rounding ? 0.26 : 0.19) * travel.squareRoot())
     }
 
-    /// The sidebar folding to the rail and unfolding again: the rows' half of the move, written inside
-    /// `withAnimation` where the fold flag lands. The width itself is driven by the shell's own clock
-    /// along `interfaceCurve` for `sidebarFoldDuration`; the shell asks for this token only when it starts
-    /// that, which is only when `moves` allows it, so both are asked for in the same turn and given the same duration.
-    public static var sidebarFold: Animation {
-        reduceMotion ? instant : .snappy(duration: sidebarFoldDuration)
-    }
-
-    /// `sidebarFold`'s duration alone, in seconds, for the width the shell drives. A caller using
-    /// this is responsible for its own `reduceMotion` branch, as with `interfaceDuration`.
+    /// The duration, in seconds, of the shared sidebar fold. The shell's clock drives the width,
+    /// and the contents and capsule follow that width. The caller observes Reduce Motion.
     public static var sidebarFoldDuration: TimeInterval { 0.26 }
 
-    /// The header strip lighting under the pointer, and going out again.
+    /// Hover feedback coming in under the pointer and going out again.
     ///
     /// Asymmetric, as in System Settings and Finder: in over 0.19 s, out over
     /// 0.33 s, with no overshoot. `.smooth` is a spring with zero bounce, which
     /// is what "no overshoot" means here; `interface` bounces, and `disclosure`
     /// enters slower than the system does.
-    static func hover(entering: Bool) -> Animation {
+    public static func hover(entering: Bool) -> Animation {
         reduceMotion ? instant : .smooth(duration: entering ? 0.19 : 0.33)
     }
 

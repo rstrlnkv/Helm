@@ -12,8 +12,12 @@ extension LaunchpadScreenState {
     }
 
     /// The field takes the keyboard, its text selected when `selectAll`.
-    func beginRenaming(selectAll: Bool) {
-        guard openFolder != nil else { return }
+    func beginRenaming(selectAll: Bool, afterReveal: Bool = false) {
+        guard openFolder != nil, !categoriesShown else { return }
+        guard folderControlsReady else {
+            if afterReveal { renameAfterFolderReveal = selectAll }
+            return
+        }
         selectNameOnFocus = selectAll
         assign(\.renaming, true)
     }
@@ -112,7 +116,7 @@ extension LaunchpadScreenState {
         let other: String
         if case .onto(let target) = plan.destination { other = shownName(of: target) ?? "" } else { other = "" }
         animateNextUpdate = true
-        if kind == .takeOut { closeFolder() }
+        if kind == .takeOut { closeFolder(restoringSource: false) }
         place(edit) { [weak self] in self?.reordered(id, kind, name: name, other: other, folder: folder) }
     }
 
@@ -121,7 +125,7 @@ extension LaunchpadScreenState {
         if case .combine = kind {
             if openFolder != nil {
                 // The card is open over the folder's tile: the choice comes back to it on closing, so the page is the tile's now.
-                if let folderTile { withAnimation(HelmMotion.reorder) { assign(\.page, LaunchpadPaging.page(of: folderTile, starts: pageStarts)) } }
+                if let folderTile { withGridMotion(HelmMotion.reorder) { assign(\.page, LaunchpadPaging.page(of: folderTile, starts: pageStarts)) } }
                 HelmA11y.announce(LpStr.announceFolderMade(name, other))
                 return
             }
@@ -146,7 +150,7 @@ extension LaunchpadScreenState {
     private func follow(_ id: String) {
         let at = top.firstIndex { $0.id == id } ?? top.firstIndex { if case .folder(_, _, let apps, _) = $0 { apps.contains { $0.id == id } } else { false } }
         guard let at else { return }
-        withAnimation(HelmMotion.reorder) {
+        withGridMotion(HelmMotion.reorder) {
             assign(\.selection, at)
             assign(\.page, LaunchpadPaging.page(of: at, starts: pageStarts))
         }

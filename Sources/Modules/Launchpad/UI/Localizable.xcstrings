@@ -2498,49 +2498,49 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Setzt Automatisch, Gesamtgröße, Zeilen, Spalten, die Symbolgröße und die App-Namen zurück."
+            "value": "Stellt die Standardeinstellungen für Raster und Symboldarstellung wieder her."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Resets Automatic, Overall size, rows, columns, icon size and app names."
+            "value": "Restores the default grid and icon display settings."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Restablece Automático, tamaño general, filas, columnas, el tamaño de los iconos y los nombres de las apps."
+            "value": "Restaura los ajustes por omisión de la cuadrícula y la visualización de los iconos."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rétablit Automatique, la taille générale, les lignes, les colonnes, la taille des icônes et les noms des apps."
+            "value": "Rétablit les réglages par défaut de la grille et de l’affichage des icônes."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "自動、全体のサイズ、行数、列数、アイコンのサイズ、アプリ名の表示を元に戻します。"
+            "value": "グリッドとアイコン表示の設定をデフォルトに戻します。"
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "Restaura Automático, tamanho geral, linhas, colunas, o tamanho dos ícones e os nomes dos apps."
+            "value": "Restaura os ajustes padrão da grade e da exibição dos ícones."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Сбрасывает автоматический режим, общий размер, число строк и столбцов, размер значков и показ названий приложений."
+            "value": "Восстанавливает настройки сетки и отображения значков по умолчанию."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "恢复自动模式、整体大小、行数、列数、图标大小和应用名称的显示。"
+            "value": "恢复网格和图标显示的默认设置。"
           }
         }
       }
@@ -4343,6 +4343,112 @@
           "stringUnit": {
             "state": "translated",
             "value": "按使用频率排序"
+          }
+        }
+      }
+    },
+    "hoverLift": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Symbole beim Zeigen anheben"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lift icons on hover"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elevar los iconos al situar el puntero encima"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Soulever les icônes au survol"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ポインタを重ねるとアイコンを浮かせる"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elevar ícones ao passar o cursor"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Приподнимать значки при наведении"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "悬停时抬升图标"
+          }
+        }
+      }
+    },
+    "hoverLiftNote": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vergrößert App- und Ordnersymbole leicht und fügt einen weichen Schatten hinzu, wenn der Zeiger darauf steht."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Slightly enlarges app and folder icons and adds a soft shadow when you point at them."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Amplía ligeramente los iconos de apps y carpetas y añade una sombra suave al situar el puntero encima."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agrandit légèrement les icônes des apps et des dossiers et ajoute une ombre douce au survol."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アプリやフォルダのアイコンにポインタを重ねると、アイコンが少し拡大し、淡い影が付きます。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aumenta um pouco os ícones de apps e pastas e adiciona uma sombra suave ao passar o cursor."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Слегка увеличивает значки приложений и папок и добавляет мягкую тень при наведении."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指针悬停时，略微放大应用和文件夹图标，并添加柔和的阴影。"
           }
         }
       }

@@ -115,9 +115,11 @@ import XCTest
         let r = LiftRig(self, apps: apps, layout: LaunchpadLayout(items: [.folder(.init(id: f, name: "F", apps: ["a", "b"])), .app("c")]))
         let appsBefore = r.placedApps
         r.state.open(folder: f)
+        let flight = r.state.folderFlight
         r.state.move(dx: 1, dy: 0)
         XCTAssertEqual(r.state.selection, 0, "subject: the first app of the card is chosen")
         XCTAssertTrue(r.state.reorderKey(dx: 1, dy: 0, combine: true))
+        XCTAssertEqual(flight?.exit?.fadesInPlace, true, "Take Out does not animate back into a folder that can dissolve")
         await grace()
         XCTAssertEqual(r.placed, [.place("a", relativeTo: f.uuidString, after: true)])
         XCTAssertFalse(r.layout.items.contains { if case .folder = $0 { true } else { false } }, "the folder with one app left is no folder")

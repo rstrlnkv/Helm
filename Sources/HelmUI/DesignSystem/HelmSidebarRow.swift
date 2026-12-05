@@ -40,7 +40,7 @@ public struct HelmSidebarRow: View {
     /// The owner's measure for the row, which Helm's ladders have no rung within a point of.
     public static let height: CGFloat = 36
     private static let glyphSide: CGFloat = 16 * 1.3
-    private static let selectionRadius: CGFloat = 8
+
     /// The side `HelmStatusDot` draws its dot at.
     private static let dotSide: CGFloat = 8
 
@@ -50,6 +50,10 @@ public struct HelmSidebarRow: View {
     private let collapsed: Bool
     private let warning: Warning?
     private let position: Position?
+    private let cornerRadius: CGFloat
+    private let railRowWidth: CGFloat?
+    private let titleWidth: CGFloat?
+    private let foldAmount: CGFloat
     private let action: () -> Void
     @State private var hover = false
     @Environment(\.helmWindowAppearsActive) private var active
@@ -57,41 +61,57 @@ public struct HelmSidebarRow: View {
     @Environment(\.helmShownInteraction) private var shown
 
     public init(title: String, glyph: ShellGlyph, selected: Bool, collapsed: Bool,
-                warning: Warning? = nil, position: Position? = nil, action: @escaping () -> Void) {
+                warning: Warning? = nil, position: Position? = nil, cornerRadius: CGFloat = 8,
+                railRowWidth: CGFloat? = nil, titleWidth: CGFloat? = nil, foldAmount: CGFloat? = nil,
+                action: @escaping () -> Void) {
         self.title = title
         self.glyph = glyph
         self.selected = selected
         self.collapsed = collapsed
         self.warning = warning
         self.position = position
+        self.cornerRadius = cornerRadius
+        self.railRowWidth = railRowWidth
+        self.titleWidth = titleWidth
+        self.foldAmount = foldAmount ?? (collapsed ? 1 : 0)
         self.action = action
     }
 
     public var body: some View {
         Button(action: action) {
-            HStack(spacing: HelmSpace.s4) {
-                ShellGlyphView(glyph, filled: selected, size: Self.glyphSide)
-                    // In the rail the mark sits on the glyph's own frame, so the glyph does not shift
-                    // between a row that has one and one that has not. Centred on the frame's corner,
-                    // the dot clears the glyph's strokes.
-                    .overlay(alignment: .topTrailing) {
-                        if collapsed, let warning { mark(warning).offset(x: Self.dotSide / 2, y: -Self.dotSide / 2) }
-                    }
-                if !collapsed {
+            GeometryReader { geometry in
+                let inset = Self.glyphInset(width: geometry.size.width, railWidth: railRowWidth, collapsed: collapsed)
+                Color.clear.overlay(alignment: .leading) {
+                    ShellGlyphView(glyph, filled: selected, size: Self.glyphSide)
+                        .fixedSize()
+                        .overlay(alignment: .topTrailing) {
+                            if let warning {
+                                mark(warning).offset(x: Self.dotSide / 2, y: -Self.dotSide / 2)
+                                    .opacity(foldAmount)
+                                    .accessibilityHidden(!collapsed)
+                            }
+                        }
+                        .padding(.leading, inset)
+                }
+                .overlay(alignment: .leading) {
+                    let start = inset + Self.glyphSide + HelmSpace.s4
                     HStack(spacing: HelmSpace.s3) {
                         Text(title).font(HelmText.rowTitle).lineLimit(1)
                         if let warning { mark(warning) }
                     }
-                    Spacer(minLength: 0)
+                    .opacity(1 - foldAmount)
+                    .allowsHitTesting(!collapsed && foldAmount == 0)
+                    .accessibilityHidden(collapsed)
+                    .frame(width: max(0, (titleWidth ?? geometry.size.width) - start - HelmSpace.s4), alignment: .leading)
+                    .padding(.leading, start)
                 }
             }
             .foregroundStyle(selected ? .primary : .secondary)
             .opacity(active ? 1 : HelmText.inactiveOpacity)
-            .frame(maxWidth: .infinity, alignment: collapsed ? .center : .leading)
-            .padding(.horizontal, collapsed ? 0 : HelmSpace.s4)
             .frame(height: Self.height)
+            .clipped()
             .background(
-                RoundedRectangle(cornerRadius: Self.selectionRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(selected ? HelmSurface.rowSelection : (hover || shown == .hover) ? HelmSurface.rowHover : Color.clear)
             )
             .contentShape(Rectangle())
@@ -102,6 +122,15 @@ public struct HelmSidebarRow: View {
         .accessibilityLabel(title)
         .accessibilityValue(spoken)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// The expanded inset is already within half a point of centre at the rail's width.
+    /// Follow the actual width near that endpoint, not the instantaneous collapsed flag.
+    static func glyphInset(width: CGFloat, railWidth: CGFloat?, collapsed: Bool) -> CGFloat {
+        let centre = max(0, (width - glyphSide) / 2)
+        guard let railWidth else { return collapsed ? centre : min(HelmSpace.s4, centre) }
+        let correction = max(0, (railWidth - glyphSide) / 2 - HelmSpace.s4)
+        return min(centre, HelmSpace.s4 + max(0, correction - abs(width - railWidth)))
     }
 
     /// The position and the note, or whichever of them the row has.
