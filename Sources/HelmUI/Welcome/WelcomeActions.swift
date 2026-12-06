@@ -23,16 +23,19 @@ public struct WelcomeActions {
     /// Take somebody to that module's page, which is where whatever it offered
     /// to set up actually is.
     var openModule: (String) -> Void
+    var openPanel: () -> Void
 
     public init(isModuleEnabled: @escaping (String) -> Bool = { _ in true },
                 setModuleEnabled: @escaping (String, Bool) -> Void = { _, _ in },
                 isLaunchAtLogin: @escaping () -> Bool = { false },
                 setLaunchAtLogin: @escaping (Bool) -> Bool = { $0 },
-                openModule: @escaping (String) -> Void = { _ in }) {
+                openModule: @escaping (String) -> Void = { _ in },
+                openPanel: @escaping () -> Void = {}) {
         self.isModuleEnabled = isModuleEnabled
         self.setModuleEnabled = setModuleEnabled
         self.isLaunchAtLogin = isLaunchAtLogin
         self.setLaunchAtLogin = setLaunchAtLogin
         self.openModule = openModule
+        self.openPanel = openPanel
     }
 }

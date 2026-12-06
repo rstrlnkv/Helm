@@ -119,6 +119,11 @@ import Module_Uninstaller_UI
                 openModule: { [weak self] id in
                     self?.statusController.showSettings(module: id)
                     self?.welcomeWindow?.close()
+                },
+                openPanel: { [weak self] in
+                    guard let self, let welcomeWindow = self.welcomeWindow else { return }
+                    welcomeWindow.close()
+                    self.statusController.openPanel()
                 }))
     }
 

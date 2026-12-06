@@ -232,7 +232,7 @@ final class ShellContentView: NSView {
 
     // MARK: - the fold
 
-    /// **Brings the sidebar to `width`: one travel of the width along `HelmMotion.interfaceCurve` for
+    /// **Brings the sidebar to `width`: one travel of the width along `HelmMotion.sidebarFoldProgress(at:)` for
     /// `HelmMotion.sidebarFoldDuration` when `animated`, the width standing is finite and differs from `width`, and
     /// Reduce Motion is off; a cut otherwise.** Returns whether a travel was started. It writes no frame. A cut is
     /// a plain write and ends a travel in flight, so a call of the link already on its way finds nothing to move.
@@ -278,7 +278,7 @@ final class ShellContentView: NSView {
         let fraction = (timestamp - start) / fold.duration
         guard timestamp >= last, fraction < 1 else { sidebarWidth = fold.to; return }
         self.travel?.last = timestamp
-        sidebarWidth = fold.from + (fold.to - fold.from) * CGFloat(HelmMotion.interfaceProgress(at: fraction))
+        sidebarWidth = fold.from + (fold.to - fold.from) * CGFloat(HelmMotion.sidebarFoldProgress(at: fraction))
     }
 
     // MARK: - layout

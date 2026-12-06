@@ -34,6 +34,7 @@ final class LaunchpadPanel: NSPanel {
     private var swipe = LaunchpadSwipe()
     /// The open card's swipe: its own, so a gesture's travel is not shared between the grid's pages and the card's.
     private var cardSwipe = LaunchpadSwipe()
+    private var restoreSearchCaret = false
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -54,6 +55,16 @@ final class LaunchpadPanel: NSPanel {
             case .keyDown, .keyUp, .flagsChanged: return
             default: break
             }
+        }
+        if event.type == .leftMouseDown {
+            restoreSearchCaret = false
+        } else if event.type == .keyDown, restoreSearchCaret,
+                  let editor = firstResponder as? NSTextView, editor.isFieldEditor,
+                  let state, !state.renaming, editor.string == state.search,
+                  !editor.hasMarkedText() {
+            // SwiftUI can select the whole query when the editor first gets focus.
+            restoreSearchCaret = false
+            editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
         }
         if !handle(event) { super.sendEvent(event) }
     }
@@ -143,7 +154,18 @@ final class LaunchpadPanel: NSPanel {
             case 125: moveChoice(dx: 0, dy: 1, state)
             case 126: moveChoice(dx: 0, dy: -1, state)
             case 48: break
-            default: return false
+            default:
+                // A key window can receive text before SwiftUI installs the search field editor.
+                // Keep that text in the query and ask for the editor again.
+                guard !(firstResponder is NSTextView), state.openFolder == nil,
+                      let text = event.characters, !text.isEmpty,
+                      text.unicodeScalars.allSatisfy({
+                          !CharacterSet.controlCharacters.contains($0)
+                              && !(0xF700...0xF8FF).contains($0.value)
+                      }) else { return false }
+                state.search += text
+                restoreSearchCaret = true
+                state.requestSearchFocus()
             }
             return true
         case .leftMouseDown:

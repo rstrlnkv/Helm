@@ -41,8 +41,7 @@ public enum HelmMotion {
 
     /// `interface` for a `CALayer`: Core Animation takes a timing function, not
     /// a spring, so this is the nearest curve without overshoot, leaving fast and
-    /// settling slowly. Run for `interfaceDuration`, or for `sidebarFoldDuration`
-    /// by the sidebar's fold. A caller
+    /// settling slowly. Run for `interfaceDuration`. A caller
     /// using it owns its `reduceMotion` branch; one that drives a value by its
     /// own clock reads the curve through `interfaceProgress(at:)`.
     public static var interfaceCurve: CAMediaTimingFunction {
@@ -102,6 +101,13 @@ public enum HelmMotion {
     /// The duration, in seconds, of the shared sidebar fold. The shell's clock drives the width,
     /// and the contents and capsule follow that width. The caller observes Reduce Motion.
     public static var sidebarFoldDuration: TimeInterval { 0.26 }
+
+    /// The sidebar seam starts and lands at zero velocity. Its first visible step stays small
+    /// on a display that samples the fold at longer intervals.
+    public static func sidebarFoldProgress(at fraction: Double) -> Double {
+        let progress = fraction.clamped(to: 0...1, whenNotANumber: 1)
+        return progress * progress * (3 - 2 * progress)
+    }
 
     /// Hover feedback coming in under the pointer and going out again.
     ///

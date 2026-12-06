@@ -1,3 +1,4 @@
+import AppKit
 import HelmContract
 import HelmRuntime
 import HelmUI
@@ -109,7 +110,7 @@ struct ShellSidebar: View {
     /// What of a press's `characters` is text. **Control characters and the function-key range
     /// (U+F700–U+F8FF, where AppKit puts the arrows, Home, End, F1…) are not text**, so an arrow can
     /// never join the buffer and be `.handled` away from the move command. A space with an empty
-    /// buffer is not a start (whether space presses anything in this column is untried).
+    /// buffer is not a start.
     nonisolated static func typeSelectText(_ characters: String, buffer: String) -> String? {
         let refused = { (scalar: Unicode.Scalar) in
             CharacterSet.controlCharacters.contains(scalar) || (0xF700...0xF8FF).contains(scalar.value)
@@ -252,10 +253,10 @@ struct ShellSidebar: View {
                     }
                     .buttonStyle(.plain)
                     .help(AppStr.hideSidebar)
-                    .accessibilityLabel(AppStr.hideSidebar)
                     .opacity(1 - foldAmount)
                     .allowsHitTesting(!collapsed)
-                    .accessibilityHidden(collapsed)
+                    .accessibilityHidden(true)
+                    .focusable(false)
                 }
                 .padding(.top, foldAmount * (HelmSidebarRow.height + HelmSpace.s2))
                 .overlay(alignment: .top) {
@@ -265,7 +266,16 @@ struct ShellSidebar: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .opacity(foldAmount)
                         .allowsHitTesting(collapsed && foldAmount == 1)
-                        .accessibilityHidden(!collapsed || foldAmount != 1)
+                        .accessibilityHidden(true)
+                        .focusable(false)
+                }
+                .overlay(alignment: collapsed ? .topLeading : .bottomTrailing) {
+                    // The button moves with its two appearances without leaving the key-view loop.
+                    SidebarFoldControl(title: collapsed ? AppStr.showSidebar : AppStr.hideSidebar,
+                                       showsFocusRing: collapsed ? foldAmount == 1 : foldAmount < 1,
+                                       action: toggleCollapsed)
+                        .frame(width: collapsed ? Self.railRowWidth : Self.chevronColumn, height: HelmSidebarRow.height)
+                        .allowsHitTesting(false)
                 }
         }
         .frame(maxWidth: .infinity)
@@ -322,5 +332,70 @@ struct ShellSidebar: View {
     private func choose(_ row: ShellSidebarRows.Row) {
         focused = true
         if let next = Self.selection(choosing: row, from: model.selection) { model.selection = next }
+    }
+}
+
+/// One native keyboard and accessibility responder for both pointer positions of the fold button.
+private struct SidebarFoldControl: NSViewRepresentable {
+    @Environment(\.helmWindowAppearsActive) private var windowAppearsActive
+    let title: String
+    let showsFocusRing: Bool
+    let action: () -> Void
+
+    func makeNSView(context: Context) -> Button {
+        let button = Button()
+        button.title = ""
+        button.isBordered = false
+        button.focusRingType = .none
+        button.setAccessibilityElement(true)
+        button.setAccessibilityRole(.button)
+        button.target = button
+        button.action = #selector(Button.activate)
+        return button
+    }
+
+    func updateNSView(_ button: Button, context: Context) {
+        if button.accessibilityLabel() != title {
+            button.setAccessibilityLabel(title)
+        }
+        button.showsFocusRing = showsFocusRing && windowAppearsActive
+        button.onActivate = action
+    }
+
+    final class Button: NSButton {
+        var showsFocusRing = true {
+            didSet { if showsFocusRing != oldValue { needsDisplay = true } }
+        }
+        var onActivate: (() -> Void)?
+
+        @objc func activate() { onActivate?() }
+
+        override func keyDown(with event: NSEvent) {
+            guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                  event.characters == " " || event.characters == "\r" else {
+                super.keyDown(with: event)
+                return
+            }
+            if !event.isARepeat { performClick(nil) }
+        }
+
+        override func becomeFirstResponder() -> Bool {
+            needsDisplay = true
+            return super.becomeFirstResponder()
+        }
+
+        override func resignFirstResponder() -> Bool {
+            needsDisplay = true
+            return super.resignFirstResponder()
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            // The column suppresses SwiftUI focus effects to use row selection for navigation.
+            guard showsFocusRing, window?.firstResponder === self, window?.isKeyWindow == true else { return }
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 5, yRadius: 5)
+            NSColor.keyboardFocusIndicatorColor.setStroke()
+            ring.lineWidth = 2
+            ring.stroke()
+        }
     }
 }
