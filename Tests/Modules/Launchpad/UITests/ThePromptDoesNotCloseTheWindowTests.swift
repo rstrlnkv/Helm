@@ -61,13 +61,15 @@ final class ThePromptDoesNotCloseTheWindowTests: XCTestCase {
         XCTAssertFalse(panel.isKeyWindow, "the fixture starts before the key-window callback")
         XCTAssertEqual(state.searchFocusRequest, 0)
         XCTAssertTrue(state.search.isEmpty)
-        // Invoke the key-window callback on the mounted panel without ordering or activating it.
+        XCTAssertFalse((panel.firstResponder as? NSTextView)?.isFieldEditor == true,
+                       "the search field has no editor before the callback")
+        // Replay the callback without asking AppKit to show or make the panel key.
         manuallyKeyedPanel = panel
         panel.becomeKey()
-        XCTAssertTrue(panel.isKeyWindow)
-        XCTAssertGreaterThan(state.searchFocusRequest, 0, "the mounted panel did not request search focus when it took the key")
+        XCTAssertEqual(state.searchFocusRequest, 1, "the key-window callback must request search focus once")
         panel.contentView?.layoutSubtreeIfNeeded()
         XCTAssertTrue((panel.firstResponder as? NSTextView)?.isFieldEditor == true, "the field editor is ready within the key-window callback turn")
+        XCTAssertFalse(panel.isVisible, "the key goes straight to the hidden fixture")
         let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                                                windowNumber: panel.windowNumber, context: nil, characters: "a",
                                                charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
