@@ -61,13 +61,14 @@ import SwiftUI
     /// would stay above 0 after both windows are gone.
     public func present(_ view: some View, title: String,
                  styleMask: NSWindow.StyleMask = [.titled, .closable],
-                 transparentTitlebar: Bool = false) {
+                 transparentTitlebar: Bool = false,
+                 makeWindow: (NSViewController) -> NSWindow = { NSWindow(contentViewController: $0) }) {
         if let open = window {
             NSApp.activate()
             open.makeKeyAndOrderFront(nil)
             return
         }
-        let window = NSWindow(contentViewController: NSHostingController(rootView: view.helmRoot()))
+        let window = makeWindow(NSHostingController(rootView: view.helmRoot()))
         window.styleMask = styleMask
         window.title = title
         if transparentTitlebar {

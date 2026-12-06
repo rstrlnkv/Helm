@@ -155,6 +155,11 @@ import HelmAppStrings
         panel.toggle(relativeTo: button)
     }
 
+    /// The explicit action keeps a panel that is already open on screen.
+    func openPanel() {
+        if !panel.isShown { togglePanel() }
+    }
+
     private func showMenu() {
         guard let button = statusItem.button else { return }
 
@@ -190,13 +195,9 @@ import HelmAppStrings
         statusItem.menu = nil
     }
 
-    /// Opens the panel if it is closed, then asks it to arrange itself.
-    ///
-    /// Not `togglePanel()`: the panel is shut while its own menu is up, but a
-    /// toggle would close it in whatever case it was not — and «edit» would
-    /// then mean «put it away».
+    /// Opens the panel, then asks it to arrange itself.
     @objc private func editWidgets() {
-        if !panel.isShown { togglePanel() }
+        openPanel()
         NotificationCenter.default.post(name: .helmPanelEditRequested, object: nil)
     }
 

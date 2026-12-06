@@ -34,9 +34,15 @@ final class LaunchpadPanel: NSPanel {
     private var swipe = LaunchpadSwipe()
     /// The open card's swipe: its own, so a gesture's travel is not shared between the grid's pages and the card's.
     private var cardSwipe = LaunchpadSwipe()
+    private var restoreSearchCaret = false
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func becomeKey() {
+        super.becomeKey()
+        if !isClosing, !isPrompting { state?.requestSearchFocus() }
+    }
 
     override func resignKey() {
         super.resignKey()
@@ -49,6 +55,16 @@ final class LaunchpadPanel: NSPanel {
             case .keyDown, .keyUp, .flagsChanged: return
             default: break
             }
+        }
+        if event.type == .leftMouseDown {
+            restoreSearchCaret = false
+        } else if event.type == .keyDown, restoreSearchCaret,
+                  let editor = firstResponder as? NSTextView, editor.isFieldEditor,
+                  let state, !state.renaming, editor.string == state.search,
+                  !editor.hasMarkedText() {
+            // SwiftUI can select the whole query when the editor first gets focus.
+            restoreSearchCaret = false
+            editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
         }
         if !handle(event) { super.sendEvent(event) }
     }
@@ -84,7 +100,8 @@ final class LaunchpadPanel: NSPanel {
 
     /// An arrow key's step: the choice and, past the page's edge, the page, on the interface curve.
     private func moveChoice(dx: Int, dy: Int, _ state: LaunchpadScreenState) {
-        withAnimation(HelmMotion.interface) { state.move(dx: dx, dy: dy) }
+        if state.openFolder == nil { state.withGridMotion(HelmMotion.interface) { state.move(dx: dx, dy: dy) } }
+        else { withAnimation(HelmMotion.interface) { state.move(dx: dx, dy: dy) } }
     }
 
     /// Where the pointer is in the window's coordinates, from the top left (the panel's own are from the bottom left).
@@ -111,6 +128,10 @@ final class LaunchpadPanel: NSPanel {
         case .keyDown:
             // A carried tile: Esc is the state's (it ends the lift, not the window), every other key waits.
             if state.pointerBusy && event.keyCode != 53 { return true }
+            if !state.folderControlsReady {
+                if event.keyCode == 53 { state.escape() }
+                return true
+            }
             // The removal's card has the keyboard: Esc is the state's, every other key goes on to the card's buttons.
             if state.removalAsk != nil && event.keyCode != 53 { return false }
             if let editor = firstResponder as? NSTextView, editor.hasMarkedText() { return false }
@@ -133,7 +154,18 @@ final class LaunchpadPanel: NSPanel {
             case 125: moveChoice(dx: 0, dy: 1, state)
             case 126: moveChoice(dx: 0, dy: -1, state)
             case 48: break
-            default: return false
+            default:
+                // A key window can receive text before SwiftUI installs the search field editor.
+                // Keep that text in the query and ask for the editor again.
+                guard !(firstResponder is NSTextView), state.openFolder == nil,
+                      let text = event.characters, !text.isEmpty,
+                      text.unicodeScalars.allSatisfy({
+                          !CharacterSet.controlCharacters.contains($0)
+                              && !(0xF700...0xF8FF).contains($0.value)
+                      }) else { return false }
+                state.search += text
+                restoreSearchCaret = true
+                state.requestSearchFocus()
             }
             return true
         case .leftMouseDown:
@@ -148,15 +180,15 @@ final class LaunchpadPanel: NSPanel {
             state.pointerUp(point(of: event, state), time: event.timestamp)
             return true
         case .rightMouseDown:
-            if state.pointerBusy { return true }
+            if state.pointerBusy || !state.folderControlsReady { return true }
             return pop(for: event, state)
         case .scrollWheel:
-            if state.pointerBusy { return true }
+            if state.pointerBusy || !state.folderControlsReady { return true }
             if event.hasPreciseScrollingDeltas, !event.phase.isEmpty || !event.momentumPhase.isEmpty {
                 if state.openFolder == nil { feedSwipe(&swipe, event, state) } else { feedSwipe(&cardSwipe, event, state) }
             } else if let step = pager.feed(dx: event.scrollingDeltaX, dy: event.scrollingDeltaY, precise: event.hasPreciseScrollingDeltas,
                                             time: event.timestamp) {
-                withAnimation(HelmMotion.interface) { state.turn(step) }
+                state.turn(step)
             }
             return true
         default:
@@ -171,8 +203,7 @@ private final class LaunchpadWindowEnders {
     private var tokens: [(center: NotificationCenter, token: NSObjectProtocol)] = []
 
     /// `ignoringActivation`: another app coming forward is no end while the system's dialog is up (the dialog is that app).
-    @MainActor init(willSleep: @escaping @MainActor () -> Void, ignoringActivation: @escaping @MainActor () -> Bool, _ end: @escaping @MainActor () -> Void) {
-        let workspace = NSWorkspace.shared.notificationCenter
+    @MainActor init(workspace: NotificationCenter, willSleep: @escaping @MainActor () -> Void, ignoringActivation: @escaping @MainActor () -> Bool, _ end: @escaping @MainActor () -> Void) {
         let mine = ProcessInfo.processInfo.processIdentifier
         tokens.append((workspace, workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
@@ -220,6 +251,7 @@ private final class LaunchpadWindowEnders {
     var onClose: (@MainActor () -> Void)?
     private let panel: LaunchpadPanel
     private let state: LaunchpadScreenState
+    private let workspaceNotifications: NotificationCenter
     private weak var model: LaunchpadViewModel?
     private var watchTask: Task<Void, Never>?
     private var enders: LaunchpadWindowEnders?
@@ -246,17 +278,27 @@ private final class LaunchpadWindowEnders {
         max(safeTop, frame.maxY - visible.maxY)
     }
 
-    init(model: LaunchpadViewModel) {
+    /// The bottom strip excluded by the screen's visible frame (zero if there is no bottom reservation).
+    static func bottomSafe(frame: CGRect, visible: CGRect) -> CGFloat {
+        max(0, visible.minY - frame.minY)
+    }
+
+    init(model: LaunchpadViewModel, workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
+         barAppearance: @escaping @MainActor () -> HelmBarAppearance = { .liquidGlass }) {
         Self.lingering?.finish()
         self.model = model
+        self.workspaceNotifications = workspaceNotifications
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
         let frame = screen?.frame ?? CGRect(origin: .zero, size: LaunchpadGeometry.fallback)
         // The strip the screen keeps at the top, one way on every screen: the notch's room or the menu bar's, whichever is taller. `safeAreaInsets.top` is 0 on
         // a screen without a notch although the menu bar draws over the window there.
-        let topSafe = screen.map { Self.topSafe(safeTop: $0.safeAreaInsets.top, frame: $0.frame, visible: $0.visibleFrame) } ?? 0
-        let geometry = LaunchpadGeometry.make(for: frame.size, topSafe: topSafe, settings: model.grid)
+        let visible = screen?.visibleFrame ?? frame
+        let topSafe = Self.topSafe(safeTop: screen?.safeAreaInsets.top ?? 0, frame: frame, visible: visible)
+        let bottomSafe = Self.bottomSafe(frame: frame, visible: visible)
+        let geometry = LaunchpadGeometry.make(for: frame.size, topSafe: topSafe, bottomSafe: bottomSafe, settings: model.grid)
         state = LaunchpadScreenState(geometry: geometry, view: model.viewMode, hidden: LaunchpadHiddenGate(port: model.makeAuth()),
-                                     icons: LaunchpadIcons(capacity: geometry.capacity, side: geometry.icon, scale: screen?.backingScaleFactor ?? 2))
+                                     icons: LaunchpadIcons(capacity: geometry.capacity, side: geometry.icon, scale: screen?.backingScaleFactor ?? 2),
+                                     waitsForFolderPresentation: true)
 
         panel = LaunchpadPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = Self.level
@@ -273,7 +315,7 @@ private final class LaunchpadWindowEnders {
         blur.blendingMode = .behindWindow
         blur.material = .fullScreenUI
         blur.state = .active
-        let hosting = NSHostingView(rootView: LaunchpadScreen(vm: model, state: state))
+        let hosting = NSHostingView(rootView: LaunchpadScreen(vm: model, state: state).helmTracksBarAppearance(barAppearance))
         hosting.sizingOptions = []
         hosting.frame = blur.bounds
         hosting.autoresizingMask = [.width, .height]
@@ -341,8 +383,9 @@ private final class LaunchpadWindowEnders {
             panel.ignoresMouseEvents = true
         } else {
             if case .settled = phase { panel.ignoresMouseEvents = false }
+            let wasKey = panel.isKeyWindow
             panel.makeKeyAndOrderFront(nil)
-            state.requestSearchFocus()
+            if wasKey { state.requestSearchFocus() }
         }
     }
 
@@ -369,12 +412,11 @@ private final class LaunchpadWindowEnders {
             apply(1)
             panel.makeKeyAndOrderFront(nil)
         }
-        Task { await LaunchpadGlow.prepare() }
         watchOpening()
     }
 
     private func makeEnders() -> LaunchpadWindowEnders {
-        LaunchpadWindowEnders(willSleep: { [weak self] in
+        LaunchpadWindowEnders(workspace: workspaceNotifications, willSleep: { [weak self] in
             guard let self, case .scrubbing(let direction, _) = phase else { return }
             if direction == .pinch { close() } else { endScrub(.revert) }
         }, ignoringActivation: { [weak self] in self?.prompting == true || self?.panel.menuOpen == true }, { [weak self] in self?.close() })
@@ -394,7 +436,7 @@ private final class LaunchpadWindowEnders {
             panel.ignoresMouseEvents = true
             panel.orderFrontRegardless()
             phase = .scrubbing(.pinch, base: 0)
-            Task { await LaunchpadGlow.prepare() }
+
             watchOpening()
         case .spread:
             guard opened else { return }
@@ -419,7 +461,6 @@ private final class LaunchpadWindowEnders {
             // Key and search focus now; clicks wait for the settle's arrival, which gives the mouse back.
             panel.makeKeyAndOrderFront(nil)
             state.setShown(true)
-            state.requestSearchFocus()
             settle(to: 1, duration: HelmMotion.windowZoomDuration)
         case (.pinch, .revert), (.spread, .complete):
             close()
@@ -522,7 +563,6 @@ private final class LaunchpadWindowEnders {
         panel.ignoresMouseEvents = true
         panel.isClosing = true
         Self.lingering = self
-        state.setShown(false)
         settle(to: 0, duration: HelmMotion.interfaceDuration, finishes: true)
     }
 

@@ -8,7 +8,7 @@ extension LaunchpadScreenState {
     /// A press may become a lift only with the grid shown: no search text, no name being typed, no launch under way, and the
     /// window shown (not yet, or no longer, is not).
     var liftAllowed: Bool {
-        mode == .grid && search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !renaming && launching == nil && shown
+        mode == .grid && folderControlsReady && search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !renaming && launching == nil && shown
     }
 
     /// A press is down on a tile, lifted or not: the panel hands this window's mouse events to the state, and keys and the wheel go nowhere.
@@ -21,10 +21,13 @@ extension LaunchpadScreenState {
 
     var surface: LaunchpadSurface {
         var surface = LaunchpadSurface(geometry: geometry, page: page, slots: slots, gap: gapAddress)
+        surface.gridOffset = drag.offset
         surface.holdsToEdit = editAllowed && !editing
         if editing { surface.badged = badged }
         if let card {
             surface.card = card
+            // An existing lift keeps its destination; this does not admit a new press, menu or keyboard command.
+            surface.cardAcceptsPointer = folderControlsReady || machine.isLifted
             surface.gap = cardEntries.firstIndex(of: .gap)
         } else if case .app = lift?.entry {
             surface.folders = folderAddresses
@@ -80,6 +83,10 @@ extension LaunchpadScreenState {
 
     /// The window is going: no timer, no lift, nothing written (a drop already out still lands).
     func shutdown() {
+        setShown(false)
+        clearFolderHover()
+        cancelSearchFocusRequest()
+        cancelFolderReveal()
         firstLoad?.cancel()
         firstLoad = nil
         firstSnapshot = nil
@@ -111,9 +118,8 @@ extension LaunchpadScreenState {
             let id = address.flatMap { entry(at: $0) }.flatMap { $0 == .gap ? nil : $0.id }
             if let carried = lift { assign(\.lift, LaunchpadLiftView(entry: carried.entry, onto: id)) }
         case .turn(let step):
-            withAnimation(HelmMotion.interface) {
-                if openFolder == nil { go(to: page + step) } else { go(to: cardPage + step); seatGap() }
-            }
+            if openFolder == nil { withGridMotion(HelmMotion.interface) { go(to: page + step) } }
+            else { withAnimation(HelmMotion.interface) { go(to: cardPage + step); seatGap() } }
         case .newPage: addPage()
         case .openFolder(let address):
             if case .folder(let id, _, _, _)? = entry(at: address) { openForLift(id) }
@@ -185,7 +191,8 @@ extension LaunchpadScreenState {
             var list = shown
             list[at.segment][at.index] = .gap
             preview = list
-            from = geometry.center(of: slots[on][item])
+            let center = geometry.center(of: slots[on][item])
+            from = CGPoint(x: center.x + drag.offset, y: center.y)
         } else {
             return
         }
@@ -232,7 +239,7 @@ extension LaunchpadScreenState {
         guard let moved = locate(target.id, in: list) else { return }
         list[moved.segment].insert(.gap, at: moved.index + (after ? 1 : 0))
         preview = list.filter { !$0.isEmpty }
-        withAnimation(HelmMotion.reorder) { publishPages() }
+        withGridMotion(HelmMotion.reorder) { publishPages() }
     }
 
     private func moveCardGap(to slot: Int) {
@@ -262,14 +269,14 @@ extension LaunchpadScreenState {
     /// no gap there yet: it takes one right after the folder's tile.
     private func closeForLift() {
         guard let open = openFolder else { return }
-        closeFolderQuietly()
+        closeFolderQuietly(restoringSource: false)
         if case .folder = liftSource, var list = preview, locate(LaunchpadEntry.gap.id, in: list) == nil,
            let at = locate(open.uuidString, in: list) {
             list[at.segment].insert(.gap, at: at.index + 1)
             preview = list
         }
         machine.resetDwell()
-        withAnimation(HelmMotion.reorder) { publishPages() }
+        withGridMotion(HelmMotion.reorder) { publishPages() }
     }
 
     /// The card's entries: the folder's apps, or the lift's preview of them.
@@ -292,7 +299,7 @@ extension LaunchpadScreenState {
         guard openFolder == nil, var list = preview, list.last != [.gap], let gap = locate(LaunchpadEntry.gap.id, in: list) else { return }
         list[gap.segment].remove(at: gap.index)
         preview = list.filter { !$0.isEmpty } + [[.gap]]
-        withAnimation(HelmMotion.interface) {
+        withGridMotion(HelmMotion.interface) {
             publishPages()
             go(to: pages.count - 1)
         }
@@ -334,7 +341,7 @@ extension LaunchpadScreenState {
         cardPreview = nil
         liftSource = .top
         publishCard()
-        withAnimation(HelmMotion.reorder) { publishPages() }
+        withGridMotion(HelmMotion.reorder) { publishPages() }
     }
 
     /// The pointer let go: one edit by anchors, or nothing when the drop changes nothing. The page shows the drop at once
@@ -379,7 +386,7 @@ extension LaunchpadScreenState {
             return
         }
         preview = shown.filter { !$0.isEmpty }
-        withAnimation(HelmMotion.reorder) { publishPages() }
+        withGridMotion(HelmMotion.reorder) { publishPages() }
         place(edit)
     }
 
@@ -400,7 +407,7 @@ extension LaunchpadScreenState {
         if case .top = liftSource, var grid = preview, let at = locate(LaunchpadEntry.gap.id, in: grid) {
             grid[at.segment].remove(at: at.index)
             preview = grid.filter { !$0.isEmpty }
-            withAnimation(HelmMotion.reorder) { publishPages() }
+            withGridMotion(HelmMotion.reorder) { publishPages() }
         }
         place(edit)
     }
@@ -421,7 +428,7 @@ extension LaunchpadScreenState {
             if case .makeFolder(_, let target, _) = edit {
                 for case .folder(let id, _, let apps, _) in self.top where apps.contains(where: { $0.id == target }) {
                     self.open(folder: id)
-                    self.beginRenaming(selectAll: true)
+                    self.beginRenaming(selectAll: true, afterReveal: true)
                 }
             }
             then?()

@@ -6,7 +6,7 @@ import XCTest
 
 @MainActor
 final class TheDeveloperWindowGeometryTests: XCTestCase {
-    func testOnlyTheTenthBuildNumberPressUnlocksTheLocalDevWindow() {
+    func testOnlyTheTenthBuildNumberPressUnlocksGeometryInBothAppBundles() {
         let store = NamespacedStore(namespace: "app", backing: InMemoryKeyValueStore())
         let dev = DevWindowGeometry(store: store, bundleID: AppBuild.devIdentifier)
         for _ in 0..<9 {
@@ -20,11 +20,17 @@ final class TheDeveloperWindowGeometryTests: XCTestCase {
         XCTAssertFalse(DevWindowGeometry(store: store, bundleID: AppBuild.devIdentifier).isUnlocked)
 
         let shipped = DevWindowGeometry(store: store, bundleID: AppBuild.releaseIdentifier)
-        for _ in 0..<10 { shipped.pressBuildNumber() }
+        for _ in 0..<9 { shipped.pressBuildNumber() }
         XCTAssertFalse(shipped.isUnlocked)
+        shipped.pressBuildNumber()
+        XCTAssertTrue(shipped.isUnlocked)
+        XCTAssertFalse(DevWindowGeometry(store: store, bundleID: AppBuild.releaseIdentifier).isUnlocked)
+        let unrelated = DevWindowGeometry(store: store, bundleID: nil)
+        for _ in 0..<10 { unrelated.pressBuildNumber() }
+        XCTAssertFalse(unrelated.isUnlocked)
     }
 
-    func testTheInsetIsInPhysicalPixelsAndOverridesStayInHelmDev() {
+    func testGeometryOverridesSurviveReopeningEvenWhenTheControlsAreHidden() {
         let store = NamespacedStore(namespace: "app", backing: InMemoryKeyValueStore())
         let dev = DevWindowGeometry(store: store, bundleID: AppBuild.devIdentifier)
         XCTAssertEqual(dev.preferences.insetPoints(scale: 2), 4)
@@ -36,8 +42,8 @@ final class TheDeveloperWindowGeometryTests: XCTestCase {
         XCTAssertEqual(reopened.preferences.windowRadius, 36)
         XCTAssertFalse(reopened.isUnlocked)
         let shipped = DevWindowGeometry(store: store, bundleID: AppBuild.releaseIdentifier)
-        XCTAssertEqual(shipped.preferences.insetPoints(scale: 2), 4)
-        XCTAssertNil(shipped.preferences.windowRadius)
+        XCTAssertEqual(shipped.preferences.insetPoints(scale: 2), 5.5)
+        XCTAssertEqual(shipped.preferences.windowRadius, 36)
         dev.setInset(0)
         XCTAssertEqual(dev.preferences.insetPoints(scale: 2), 0)
         dev.setInset(nil)

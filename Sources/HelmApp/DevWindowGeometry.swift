@@ -3,8 +3,8 @@ import CoreGraphics
 import Foundation
 import HelmRuntime
 
-/// Two local Helm Dev overrides. The controls unlock for this window's lifetime;
-/// their values survive a relaunch, but are never read by a shipped bundle.
+/// Two hidden geometry overrides. The controls unlock for this window's lifetime;
+/// their values survive a relaunch in the current app's preferences domain.
 @MainActor final class DevWindowGeometry: ObservableObject {
     struct Preferences: Equatable {
         var insetPixels: Int?
@@ -32,7 +32,7 @@ import HelmRuntime
 
     init(store: NamespacedStore = AppSettings.store, bundleID: String? = Bundle.main.bundleIdentifier) {
         self.store = store
-        isAvailable = AppBuild.isDevIdentifier(bundleID)
+        isAvailable = bundleID == AppBuild.releaseIdentifier || AppBuild.isDevIdentifier(bundleID)
         preferences = isAvailable ? Preferences(
             insetPixels: (store.object(Self.insetKey) as? Int).map { $0.clamped(to: Self.insetRange) },
             windowRadius: (store.object(Self.radiusKey) as? Int).map { $0.clamped(to: Self.radiusRange) }

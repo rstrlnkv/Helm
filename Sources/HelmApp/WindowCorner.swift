@@ -4,7 +4,7 @@ import HelmLaunch
 import HelmRuntime
 
 /// **A window's corner radius on macOS 26, read in order, and which reading said
-/// so.** Shipped builds use the measured `HelmRadius.window` token on macOS 27.
+/// so.** Shipped builds use the measured `HelmRadius.window` token on macOS 27 unless a corner override is active.
 /// Helm Dev also reads the window on 27 so the card follows the actual radius. The radius is what
 /// `ShellGeometry.cardRadius(windowRadius:)` is handed; a number of Helm's own is
 /// never passed off as one the system gave, because `rung` says where it came

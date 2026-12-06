@@ -10,6 +10,8 @@ enum LpStr {
     /// An app's name for VoiceOver while it carries the "new" dot: a full key, so each language has its own separator.
     static func appIsNew(_ name: String) -> String { L(.appIsNew(name), remembered: false) }
     static var showAppNames: String { L(.showAppNames) }
+    static var hoverLift: String { L(.hoverLift) }
+    static var hoverLiftNote: String { L(.hoverLiftNote) }
     /// The folder tile's menu items: the size it can be given.
     static var enlargeFolder: String { L(.enlargeFolder) }
     static var shrinkFolder: String { L(.shrinkFolder) }
@@ -45,7 +47,7 @@ enum LpStr {
     static var gridReset: String { L(.gridReset) }
     /// The reset row's title: what it resets, so the row does not repeat the section's header.
     static var gridResetTitle: String { L(.gridResetTitle) }
-    /// The reset row's note: the five values it puts back.
+    /// The reset row's note: what the reset puts back.
     static var gridResetNote: String { L(.gridResetNote) }
     /// The reset button's name for VoiceOver: what it resets, since the visible word does not say.
     static var gridResetNamed: String { L(.gridResetNamed) }

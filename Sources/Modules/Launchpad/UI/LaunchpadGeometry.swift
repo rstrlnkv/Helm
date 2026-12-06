@@ -33,10 +33,13 @@ struct LaunchpadGeometry: Equatable {
     let searchTop: CGFloat
     /// The top room as clamped, so a new grid for the same window is made from the same number.
     let topSafe: CGFloat
+    /// The bottom room as clamped, reserved for the Dock without shortening the window.
+    let bottomSafe: CGFloat
+    var contentHeight: CGFloat { size.height - bottomSafe }
     /// What the layout's gaps, padding, label and icon follow: the screen's `LaunchpadMetrics.scale(for:topSafe:)` times the person's multiplier under Automatic, 1 under Manual.
     /// The search field, the tabs and the card's title and dots keep their size; their places follow it.
     let scale: CGFloat
-    /// From the window's side to the grid's left edge: where the tabs begin, so the header and the grid share an edge on every screen.
+    /// Where the tabs begin: the unpaired Apps grid's edge, shifted outward if the strip needs more room beside search.
     let sideInset: CGFloat
 
     /// What a tile holds besides its icon, from a cell's top to its icon's top: `LaunchpadMetrics`' figures at `scale`. The tile's side padding is `LaunchpadLabel.sidePadding`.
@@ -56,21 +59,26 @@ struct LaunchpadGeometry: Equatable {
     static let fallback = CGSize(width: 1280, height: 800)
 
     /// `topSafe` is the height of what the screen keeps at the top (a notch, the menu bar's room); the menu bar draws
-    /// over the window's top strip (the window sits under it), so the grid starts below it. `settings` is the person's grid
+    /// over the window's top strip (the window sits under it), so the grid starts below it. `bottomSafe` reserves room for the bottom Dock.
+    /// `settings` is the person's grid
     /// (`LaunchpadGridSettings`), clamped here again: whatever it holds, the result is a grid that fits the screen.
-    static func make(for size: CGSize, topSafe: CGFloat, settings: LaunchpadGridSettings = .standard) -> LaunchpadGeometry {
+    static func make(for size: CGSize, topSafe: CGFloat, bottomSafe: CGFloat = 0, settings: LaunchpadGridSettings = .standard) -> LaunchpadGeometry {
         let usable = size.width.isFinite && size.height.isFinite && size.width >= 1 && size.height >= 1
         let screen = usable ? size : fallback
         let top = topSafe.isFinite ? max(0, min(topSafe, screen.height / 4)) : 0
+        let bottom = bottomSafe.isFinite ? max(0, min(bottomSafe, screen.height / 4)) : 0
+        let content = CGSize(width: screen.width, height: screen.height - bottom)
 
         var asked = settings.normalized()
+        // Hover lift is paint only: do not invalidate layout, hit testing or an in-progress reorder.
+        asked.hoverLift = false
         let automatic = asked.automatic
-        let scale = automatic ? automaticScale(base: LaunchpadMetrics.scale(for: screen, topSafe: top), multiplier: CGFloat(asked.sizeMultiplier),
-                                               screen: screen, top: top) : 1
+        let scale = automatic ? automaticScale(base: LaunchpadMetrics.scale(for: content, topSafe: top), multiplier: CGFloat(asked.sizeMultiplier),
+                                               screen: content, top: top) : 1
         let usableWidth = screen.width * (1 - 2 * LaunchpadMetrics.sideMargin)
         let searchTop = top + LaunchpadMetrics.searchTop * scale
         let gridStart = searchTop + LaunchpadMetrics.searchHeight + LaunchpadMetrics.gridGap * scale
-        let usableHeight = max(0, screen.height - gridStart - dotsRoom(scale: scale))
+        let usableHeight = max(0, content.height - gridStart - dotsRoom(scale: scale))
         let (columns, rows) = counts(width: usableWidth, height: usableHeight, settings: asked, scale: scale)
 
         let names = asked.showNames
@@ -91,13 +99,16 @@ struct LaunchpadGeometry: Equatable {
         let cellWidth = cellHeight
         // The room the rows leave is shared above and below, so the grid hangs in the middle of what is under the search field.
         let gridTop = gridStart + max(0, usableHeight - CGFloat(rows) * cellHeight) / 2
+        let gridLeft = (screen.width - CGFloat(columns) * cellWidth) / 2
+        let searchLeft = (screen.width - LaunchpadMetrics.searchWidth) / 2
+        let tabInset = min(gridLeft, max(screen.width * LaunchpadMetrics.sideMargin, searchLeft - LaunchpadMetrics.switchRoom))
 
         return LaunchpadGeometry(
             size: screen, columns: columns, rows: rows, capacity: columns * rows,
             cellWidth: cellWidth, cellHeight: cellHeight, icon: icon, asked: asked,
             pageWidth: screen.width, pageHeight: CGFloat(rows) * cellHeight,
-            gridTop: gridTop, dotsBottom: LaunchpadMetrics.dotsBottom * scale, searchTop: searchTop, topSafe: top,
-            scale: scale, sideInset: (screen.width - CGFloat(columns) * cellWidth) / 2)
+            gridTop: gridTop, dotsBottom: bottom + LaunchpadMetrics.dotsBottom * scale, searchTop: searchTop, topSafe: top,
+            bottomSafe: bottom, scale: scale, sideInset: tabInset)
     }
 
     /// The scale Automatic draws at: the screen's `base` times the person's `multiplier`, and where that makes the seven columns and five rows too big for the screen, the largest
@@ -154,23 +165,22 @@ struct LaunchpadGeometry: Equatable {
     var pairedColumns: LaunchpadGeometry {
         var named = asked
         named.showNames = true
-        let base = names ? self : Self.make(for: size, topSafe: topSafe, settings: named)
+        let base = names ? self : Self.make(for: size, topSafe: topSafe, bottomSafe: bottomSafe, settings: named)
         let even = max(2, base.columns - base.columns % 2)
         return LaunchpadGeometry(
             size: size, columns: even, rows: base.rows, capacity: even * base.rows, cellWidth: base.cellWidth, cellHeight: base.cellHeight, icon: base.icon,
             asked: base.asked, pageWidth: pageWidth, pageHeight: base.pageHeight, gridTop: base.gridTop, dotsBottom: dotsBottom, searchTop: searchTop, topSafe: topSafe,
-            scale: scale, sideInset: (size.width - CGFloat(even) * base.cellWidth) / 2)
+            bottomSafe: bottomSafe, scale: scale, sideInset: sideInset)
     }
 
-    /// Whether the window leaves the switch its room at the left of the search field: what is left between the side margin and
-    /// the field is at least `LaunchpadMetrics.switchRoom`.
+    /// Whether the switch has its room beside search without moving out past the side margin.
     var switchFits: Bool {
-        (size.width - LaunchpadMetrics.searchWidth) / 2 - sideInset >= LaunchpadMetrics.switchRoom
+        sideInset <= (size.width - LaunchpadMetrics.searchWidth) / 2 - LaunchpadMetrics.switchRoom
     }
 
     /// Whether the window leaves "Done" its room at the right of the search field (`LaunchpadMetrics.doneRoom`), as `switchFits` does for the switch.
     var doneFits: Bool {
-        (size.width - LaunchpadMetrics.searchWidth) / 2 - sideInset >= LaunchpadMetrics.doneRoom
+        (size.width - LaunchpadMetrics.searchWidth) / 2 - gridLeft >= LaunchpadMetrics.doneRoom
     }
 
     /// The grid's left edge on a page.
@@ -193,13 +203,13 @@ struct LaunchpadGeometry: Equatable {
     /// (`LaunchpadFolderMark.inset`, the one function drawing and hit testing read).
     var largeEdge: CGFloat { LaunchpadFolderMark.inset(icon) }
 
-    /// A folder's card, centred in the window: the title, then `rows` rows of `columns` cells, in the card's padding; `paged`
+    /// A folder's card, centred above the Dock reservation: the title, then `rows` rows of `columns` cells, in the card's padding; `paged`
     /// adds a row of page dots under the cells. One place for the card's drawing and for the lift's "outside the card".
     func card(columns: Int, rows: Int, paged: Bool = false) -> CGRect {
         let width = CGFloat(columns) * cellWidth + 2 * cardPadding
         let dots = paged ? cardGap + Self.cardDots : 0
         let height = CGFloat(rows) * cellHeight + Self.cardTitle + cardGap + 2 * cardPadding + dots
-        return CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2, width: width, height: height)
+        return CGRect(x: (size.width - width) / 2, y: (contentHeight - height) / 2, width: width, height: height)
     }
 
     /// The card's padding and the gap between its parts follow the scale; its title and its row of dots keep their size.

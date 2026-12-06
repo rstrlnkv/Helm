@@ -1,8 +1,29 @@
+import AppKit
 import HelmContract
 import HelmRuntime
 import HelmUI
 import SwiftUI
 import HelmAppStrings
+
+/// A persistent heading and divider share a slot whose height interpolates between their natural sizes.
+private struct SidebarHeadingSlot: Layout {
+    let fold: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let intrinsic = ProposedViewSize(width: proposal.width, height: nil)
+        let sizes = subviews.map { $0.sizeThatFits(intrinsic) }
+        guard sizes.count == 2 else { return .zero }
+        let height = sizes[0].height + (sizes[1].height - sizes[0].height) * min(1, max(0, fold))
+        return CGSize(width: proposal.width ?? max(sizes[0].width, sizes[1].width), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for subview in subviews {
+            subview.place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
+                          proposal: ProposedViewSize(width: bounds.width, height: nil))
+        }
+    }
+}
 
 /// **The column that stands on the window's backdrop: section headings, a row
 /// for each module that is on, and the row for Helm's own three pages at the
@@ -35,6 +56,8 @@ struct ShellSidebar: View {
     @ObservedObject private var model: SettingsModel
     @ObservedObject private var host: ModuleHost
     private let collapsed: Bool
+    private let expandedWidth: CGFloat
+    private let windowRadius: CGFloat
     private let toggleCollapsed: () -> Void
 
     // Each starts at `.granted`, filled in by the trackers below as the column
@@ -48,18 +71,30 @@ struct ShellSidebar: View {
     @State private var typedText = ""
     @State private var lastTyped = Date.distantPast
 
-    init(model: SettingsModel, collapsed: Bool, toggleCollapsed: @escaping () -> Void) {
+    init(model: SettingsModel, collapsed: Bool, expandedWidth: CGFloat,
+         windowRadius: CGFloat, toggleCollapsed: @escaping () -> Void) {
         self.model = model
         self.host = model.host
         self.collapsed = collapsed
+        self.expandedWidth = expandedWidth
+        self.windowRadius = windowRadius
         self.toggleCollapsed = toggleCollapsed
     }
 
     /// The owner's measures for the column, which Helm's ladders have no rung
     /// within a point of. The row's own are in `HelmSidebarRow`.
     nonisolated static let columnPad: CGFloat = 10
+    private static let railRowWidth = ShellGeometry.railWidth - 2 * columnPad
     nonisolated static let chevronColumn: CGFloat = 20
     nonisolated static let headingTop: CGFloat = 10
+
+    private var expandedRowWidth: CGFloat { expandedWidth - 2 * Self.columnPad }
+    private var footerReserve: CGFloat { Self.chevronColumn + HelmSpace.s1 }
+
+    /// Navigation rows follow the inset curve of the window, without exceeding a pill.
+    static func rowRadius(windowRadius: CGFloat) -> CGFloat {
+        min(HelmSidebarRow.height / 2, ShellGeometry.cardRadius(windowRadius: windowRadius, inset: columnPad))
+    }
 
     /// How long the type-select buffer waits for the next letter. AppKit exposes no interval for its own
     /// type-select (`NSEvent` has `doubleClickInterval`, `keyRepeatDelay` and `keyRepeatInterval`, none of them
@@ -75,7 +110,7 @@ struct ShellSidebar: View {
     /// What of a press's `characters` is text. **Control characters and the function-key range
     /// (U+F700–U+F8FF, where AppKit puts the arrows, Home, End, F1…) are not text**, so an arrow can
     /// never join the buffer and be `.handled` away from the move command. A space with an empty
-    /// buffer is not a start (whether space presses anything in this column is untried).
+    /// buffer is not a start.
     nonisolated static func typeSelectText(_ characters: String, buffer: String) -> String? {
         let refused = { (scalar: Unicode.Scalar) in
             CharacterSet.controlCharacters.contains(scalar) || (0xF700...0xF8FF).contains(scalar.value)
@@ -152,23 +187,38 @@ struct ShellSidebar: View {
     var body: some View {
         let rows = self.rows
         let current = rows.row(for: model.selection)
+        // The host already gets the current frame. Reading its proposal here avoids publishing
+        // each display-link tick through the window's observable model and reloading the rows.
+        GeometryReader { geometry in
+            let amount = ShellGeometry.capsuleFoldAmount(sidebarWidth: geometry.size.width, expandedWidth: expandedWidth)
+            column(rows: rows, current: current, foldAmount: amount)
+        }
+    }
+
+    private func column(rows: ShellSidebarRows, current: ShellSidebarRows.Row?, foldAmount: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: HelmSpace.s2) {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: HelmSpace.s2) {
                     // By position: a section's id can repeat in a stored arrangement.
                     ForEach(Array(rows.groups.enumerated()), id: \.offset) { offset, group in
-                        if collapsed {
-                            Divider()
-                                .padding(.horizontal, Self.columnPad).padding(.vertical, HelmSpace.s3)
-                                .opacity(offset == 0 ? 0 : 1)
-                        } else if !AppStr.sectionTitle(group.section).isEmpty {
-                            Text(AppStr.sectionTitle(group.section))
+                        let title = AppStr.sectionTitle(group.section)
+                        SidebarHeadingSlot(fold: foldAmount) {
+                            Text(title)
                                 .font(HelmText.rowDetail.weight(.medium))
                                 .foregroundStyle(HelmText.quiet)
                                 .lineLimit(1)
                                 .padding(.horizontal, HelmSpace.s4)
                                 .padding(.top, Self.headingTop).padding(.bottom, HelmSpace.s2)
+                                .fixedSize()
+                                .opacity(1 - foldAmount)
+                                .accessibilityHidden(collapsed)
+                            Divider()
+                                .padding(.horizontal, Self.columnPad)
+                                .padding(.vertical, HelmSpace.s3)
+                                .opacity(offset == 0 ? 0 : foldAmount)
+                                .accessibilityHidden(true)
                         }
+                        .clipped()
                         ForEach(group.modules, id: \.self) { id in
                             if let descriptor = ModuleRegistry.descriptor(id) {
                                 HelmSidebarRow(
@@ -180,7 +230,10 @@ struct ShellSidebar: View {
                                         inertWithout: descriptor.moduleMetadata.inertWithout,
                                         disk: diskAccess, accessibility: accessibility,
                                         screenRecording: screenRecording) ? blockedWarning : nil,
-                                    position: position(of: .module(id), in: rows)) {
+                                    position: position(of: .module(id), in: rows),
+                                    cornerRadius: Self.rowRadius(windowRadius: windowRadius),
+                                    railRowWidth: Self.railRowWidth, titleWidth: expandedRowWidth,
+                                    foldAmount: foldAmount) {
                                     choose(.module(id))
                                 }
                             }
@@ -188,13 +241,9 @@ struct ShellSidebar: View {
                     }
                 }
             }
-            if collapsed {
-                HelmSidebarRow(title: AppStr.showSidebar, glyph: .expand, selected: false,
-                               collapsed: true, action: toggleCollapsed)
-                footRow(selected: current == .foot, in: rows)
-            } else {
-                HStack(spacing: HelmSpace.s1) {
-                    footRow(selected: current == .foot, in: rows).layoutPriority(1)
+            footRow(selected: current == .foot, in: rows, foldAmount: foldAmount)
+                .padding(.trailing, (1 - foldAmount) * footerReserve)
+                .overlay(alignment: .trailing) {
                     Button(action: toggleCollapsed) {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 11, weight: .semibold))
@@ -204,10 +253,32 @@ struct ShellSidebar: View {
                     }
                     .buttonStyle(.plain)
                     .help(AppStr.hideSidebar)
-                    .accessibilityLabel(AppStr.hideSidebar)
+                    .opacity(1 - foldAmount)
+                    .allowsHitTesting(!collapsed)
+                    .accessibilityHidden(true)
+                    .focusable(false)
                 }
-            }
+                .padding(.top, foldAmount * (HelmSidebarRow.height + HelmSpace.s2))
+                .overlay(alignment: .top) {
+                    HelmSidebarRow(title: AppStr.showSidebar, glyph: .expand, selected: false,
+                                   collapsed: true, action: toggleCollapsed)
+                        .frame(width: Self.railRowWidth)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .opacity(foldAmount)
+                        .allowsHitTesting(collapsed && foldAmount == 1)
+                        .accessibilityHidden(true)
+                        .focusable(false)
+                }
+                .overlay(alignment: collapsed ? .topLeading : .bottomTrailing) {
+                    // The button moves with its two appearances without leaving the key-view loop.
+                    SidebarFoldControl(title: collapsed ? AppStr.showSidebar : AppStr.hideSidebar,
+                                       showsFocusRing: collapsed ? foldAmount == 1 : foldAmount < 1,
+                                       action: toggleCollapsed)
+                        .frame(width: collapsed ? Self.railRowWidth : Self.chevronColumn, height: HelmSidebarRow.height)
+                        .allowsHitTesting(false)
+                }
         }
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, Self.columnPad)
         .padding(.bottom, Self.columnPad)
         // The column takes focus when a row is chosen, so the arrows move the
@@ -229,9 +300,11 @@ struct ShellSidebar: View {
         .helmTracksScreenRecording($screenRecording)
     }
 
-    private func footRow(selected: Bool, in rows: ShellSidebarRows) -> some View {
+    private func footRow(selected: Bool, in rows: ShellSidebarRows, foldAmount: CGFloat) -> some View {
         HelmSidebarRow(title: Self.title(of: .foot), glyph: .settings, selected: selected,
-                       collapsed: collapsed, position: position(of: .foot, in: rows)) {
+                       collapsed: collapsed, position: position(of: .foot, in: rows),
+                       cornerRadius: Self.rowRadius(windowRadius: windowRadius), railRowWidth: Self.railRowWidth,
+                       titleWidth: expandedRowWidth - footerReserve, foldAmount: foldAmount) {
             choose(.foot)
         }
     }
@@ -259,5 +332,70 @@ struct ShellSidebar: View {
     private func choose(_ row: ShellSidebarRows.Row) {
         focused = true
         if let next = Self.selection(choosing: row, from: model.selection) { model.selection = next }
+    }
+}
+
+/// One native keyboard and accessibility responder for both pointer positions of the fold button.
+private struct SidebarFoldControl: NSViewRepresentable {
+    @Environment(\.helmWindowAppearsActive) private var windowAppearsActive
+    let title: String
+    let showsFocusRing: Bool
+    let action: () -> Void
+
+    func makeNSView(context: Context) -> Button {
+        let button = Button()
+        button.title = ""
+        button.isBordered = false
+        button.focusRingType = .none
+        button.setAccessibilityElement(true)
+        button.setAccessibilityRole(.button)
+        button.target = button
+        button.action = #selector(Button.activate)
+        return button
+    }
+
+    func updateNSView(_ button: Button, context: Context) {
+        if button.accessibilityLabel() != title {
+            button.setAccessibilityLabel(title)
+        }
+        button.showsFocusRing = showsFocusRing && windowAppearsActive
+        button.onActivate = action
+    }
+
+    final class Button: NSButton {
+        var showsFocusRing = true {
+            didSet { if showsFocusRing != oldValue { needsDisplay = true } }
+        }
+        var onActivate: (() -> Void)?
+
+        @objc func activate() { onActivate?() }
+
+        override func keyDown(with event: NSEvent) {
+            guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                  event.characters == " " || event.characters == "\r" else {
+                super.keyDown(with: event)
+                return
+            }
+            if !event.isARepeat { performClick(nil) }
+        }
+
+        override func becomeFirstResponder() -> Bool {
+            needsDisplay = true
+            return super.becomeFirstResponder()
+        }
+
+        override func resignFirstResponder() -> Bool {
+            needsDisplay = true
+            return super.resignFirstResponder()
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            // The column suppresses SwiftUI focus effects to use row selection for navigation.
+            guard showsFocusRing, window?.firstResponder === self, window?.isKeyWindow == true else { return }
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 5, yRadius: 5)
+            NSColor.keyboardFocusIndicatorColor.setStroke()
+            ring.lineWidth = 2
+            ring.stroke()
+        }
     }
 }

@@ -21,14 +21,15 @@ import XCTest
     private(set) var changes = 0
     private var bag: [AnyCancellable] = []
 
-    init(_ test: XCTestCase, apps: [String], layout: LaunchpadLayout? = nil, screen: CGSize = CGSize(width: 1280, height: 800)) {
+    init(_ test: XCTestCase, apps: [String], layout: LaunchpadLayout? = nil, screen: CGSize = CGSize(width: 1280, height: 800),
+         waitsForFolderPresentation: Bool = false) {
         let store = LayoutStore(directory: test.scratchDirectory("lift"))
         if let layout { XCTAssertTrue(store.save(layout)) }
         layoutFile = store.fileURL
         catalog = RigCatalog(apps)
         engine = LaunchpadEngine(catalog: catalog, launcher: RigLauncher(), store: store)
         g = .make(for: screen, topSafe: 0)
-        state = LaunchpadScreenState(geometry: g)
+        state = LaunchpadScreenState(geometry: g, waitsForFolderPresentation: waitsForFolderPresentation)
         state.setShown(true)
         state.update(snapshot: engine.read(reason: .refresh))
         state.buttonDown = { true }

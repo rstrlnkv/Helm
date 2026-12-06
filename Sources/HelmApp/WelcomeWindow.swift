@@ -28,6 +28,23 @@ import HelmUI
                                actions: actions) { [weak self] in self?.close() }
         present(view, title: WelcomeStr.windowTitle,
                 styleMask: [.titled, .closable, .fullSizeContentView],
-                transparentTitlebar: true)
+                transparentTitlebar: true,
+                makeWindow: { WelcomeHostWindow(contentViewController: $0) })
+    }
+}
+
+/// A plain Escape closes Welcome even if the current responder ignores the cancel command.
+final class WelcomeHostWindow: NSWindow {
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.keyCode == 53,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+            cancelOperation(nil)
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        close()
     }
 }

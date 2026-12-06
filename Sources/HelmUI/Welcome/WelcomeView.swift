@@ -36,6 +36,11 @@ public struct WelcomeView: View {
         steps.indices.contains(flow.step) ? steps[flow.step] : nil
     }
 
+    private var isIntroduction: Bool {
+        guard let step else { return false }
+        return step.moduleID == nil
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             if let step {
@@ -63,8 +68,13 @@ public struct WelcomeView: View {
             Divider()
 
             HStack {
-                Button(WelcomeStr.skip) { onClose() }
-                    .keyboardShortcut(.cancelAction)
+                if isIntroduction {
+                    Button(HelmWord.openHelmPanel, action: actions.openPanel)
+                        .buttonStyle(.bordered)
+                } else {
+                    Button(WelcomeStr.skip) { onClose() }
+                        .keyboardShortcut(.cancelAction)
+                }
                 Spacer()
                 Text(WelcomeStr.stepPosition(flow.step + 1, steps.count))
                     .font(HelmText.rowDetail)

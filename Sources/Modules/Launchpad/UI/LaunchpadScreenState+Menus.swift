@@ -5,7 +5,7 @@ import Module_Launchpad_Engine
 
 extension LaunchpadScreenState {
     /// Whether a menu may open: the window shown, no removal question up, no tile held by the pointer.
-    private var menuAllowed: Bool { shown && removalAsk == nil && !machine.isEngaged }
+    private var menuAllowed: Bool { shown && folderControlsReady && removalAsk == nil && !machine.isEngaged }
 
     /// The menu under `point` (the window's coordinates, from the top left), or nil where there is none and the press goes on to the view under it
     /// (the search field's and the folder name field's own text menus). A tile's menu, a category block's large icon's (its app's), a folder's, and
@@ -33,7 +33,7 @@ extension LaunchpadScreenState {
         } else {
             guard pages.indices.contains(page), slots.indices.contains(page), let at = pages[page].firstIndex(where: { $0.id == id }),
                   slots[page].indices.contains(at) else { return nil }
-            let frame = geometry.frame(of: slots[page][at]).offsetBy(dx: 0, dy: geometry.gridTop)
+            let frame = geometry.frame(of: slots[page][at]).offsetBy(dx: drag.offset, dy: geometry.gridTop)
             found = (pages[page][at], page * geometry.capacity + at, CGPoint(x: frame.midX, y: frame.midY))
         }
         if case .folder = found.entry, categoriesShown { return nil }

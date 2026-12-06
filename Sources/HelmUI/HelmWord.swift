@@ -70,4 +70,5 @@ public enum HelmWord {
     public static var media: String { L(.media) }
     public static var network: String { L(.network) }
     public static var openHelmAtLogin: String { L(.openHelmAtLogin) }
+    public static var openHelmPanel: String { L(.openHelmPanel) }
 }

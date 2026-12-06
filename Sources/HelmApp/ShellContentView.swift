@@ -31,9 +31,8 @@ import HelmUI
 ///
 /// **The fold is the width travelling.** `fold(to:animated:)` writes no frame:
 /// it starts `foldLink`, whose calls write `sidebarWidth` (`tick`), and every
-/// write asks for a layout, so `layout()` is the one writer of frames. The
-/// rail's placement of the buttons holds from the flip until the target width
-/// is written, which ends the travel and the link.
+/// write asks for a layout, so `layout()` is the one writer of frames. The same
+/// width drives the window buttons' morph into the rail capsule.
 ///
 /// **Not-a-number.** A sidebar width that is not a number is `ShellGeometry`'s
 /// business (`cardFrame` reads it as 0), and the sidebar's frame is cut from the
@@ -73,16 +72,11 @@ final class ShellContentView: NSView {
 
     private var travel: Travel?
 
-    /// The width a fold in flight is travelling to, nil when none is. While it is set the buttons keep
-    /// the rail's placement (`layout()`). It is cleared by the write of the target itself (`sidebarWidth`),
-    /// by a cut (`fold(to:animated:)`), and by the view's move to another window (`viewDidMoveToWindow`);
-    /// if none came, the buttons would stay in the rail's placement at an expanded width.
+    /// The width a fold in flight is travelling to, nil when none is.
     private var foldTarget: CGFloat? { travel?.fold.to }
 
-    /// Whether `layout()` gives the window's buttons the rail's placement: a fold is travelling (`foldTarget`) or
-    /// the width standing is the rail's (`ShellGeometry.isRail(sidebarWidth:)`). The one expression `layout()`
-    /// places the buttons by.
-    var buttonsStandInRail: Bool { foldTarget != nil || ShellGeometry.isRail(sidebarWidth: sidebarWidth) }
+    private var expandedSidebarWidth = ShellGeometry.defaultSidebarWidth
+    private var hidesResizeHandle: Bool { foldTarget != nil || ShellGeometry.isRail(sidebarWidth: sidebarWidth) }
 
     /// Carries the edge, the radius and the shadow; never masks.
     private let card = NSView()
@@ -93,6 +87,12 @@ final class ShellContentView: NSView {
 
     private let sidebar: NSView
     private let pane: NSView
+    private let resizeHandle = SidebarResizeHandle()
+    private var draggedSidebarWidth: CGFloat?
+    var didResizeSidebar: ((CGFloat) -> Void)?
+    var windowCornerDidChange: ((CGFloat) -> Void)?
+    var sidebarExpandedWidthDidChange: ((CGFloat) -> Void)?
+    private var reportedExpandedWidth: CGFloat?
 
     /// The card's page area in window coordinates, for the window to place presses on the header row.
     var paneFrameInWindow: NSRect { pane.convert(pane.bounds, to: nil) }
@@ -102,6 +102,7 @@ final class ShellContentView: NSView {
     private let buttons = ShellWindowButtons()
     /// The card's radius as last applied.
     private var applied: CGFloat?
+    private var reportedWindowRadius: CGFloat?
     private var journal = WindowCorner.Journal()
 
     /// The window the journal was started for. Weak, so a freed window cannot be
@@ -111,10 +112,11 @@ final class ShellContentView: NSView {
     private weak var journalWindow: NSWindow?
     private let system = ProcessInfo.processInfo.operatingSystemVersion
     private let readsWindowCorner: Bool
+    private var hasCornerOverride = false
     private var cardInset = ShellGeometry.inset
 
     /// Whether the corner is the token's (macOS 27 and later) and not read.
-    private var cornerIsTheToken: Bool { system.majorVersion >= 27 && !readsWindowCorner }
+    private var cornerIsTheToken: Bool { system.majorVersion >= 27 && !readsWindowCorner && !hasCornerOverride }
 
     override var isFlipped: Bool { true }
 
@@ -141,7 +143,21 @@ final class ShellContentView: NSView {
         shadow.shadowOffset = NSSize(width: 0, height: -1)
         card.shadow = shadow
         addSubview(card)
+        addSubview(resizeHandle)
         addSubview(buttons.capsule)
+        resizeHandle.readWidth = { [weak sidebar] in sidebar?.frame.width ?? ShellGeometry.defaultSidebarWidth }
+        resizeHandle.drag = { [weak self] start, proposed, finished in
+            guard let self, !self.hidesResizeHandle else { return }
+            let width = proposed.clamped(to: ShellGeometry.sidebarWidthRange.lowerBound...self.maximumSidebarWidth,
+                                         whenNotANumber: start)
+            self.draggedSidebarWidth = finished ? nil : width
+            if finished, width != start {
+                self.expandedSidebarWidth = width
+                self.sidebarWidth = width
+                self.didResizeSidebar?(width)
+            }
+            self.needsLayout = true
+        }
 
         clip.wantsLayer = true
         clip.layer?.cornerCurve = .continuous
@@ -157,7 +173,7 @@ final class ShellContentView: NSView {
         clip.addSubview(cardGround)
         clip.addSubview(pane)
 
-        if system.majorVersion >= 27 { apply(ShellGeometry.cardRadius(windowRadius: HelmRadius.window)) }
+        if system.majorVersion >= 27 { apply(windowRadius: HelmRadius.window) }
         resolveEdge()
     }
 
@@ -188,6 +204,7 @@ final class ShellContentView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        draggedSidebarWidth = nil
         resolveEdge()
         buttons.attach(to: window)
         if let foldTarget { fold(to: foldTarget, animated: false) }
@@ -201,7 +218,12 @@ final class ShellContentView: NSView {
     /// Sets the card's and the clip's radius, only when it differs from the one applied. It writes no line:
     /// the journal is written in `layout()`, after this, and only for a view that has a window, so a layout
     /// in a window writes once per change, up to `WindowCorner.Journal.cap` lines.
-    private func apply(_ radius: CGFloat) {
+    private func apply(windowRadius: CGFloat) {
+        if reportedWindowRadius != windowRadius, let windowCornerDidChange {
+            reportedWindowRadius = windowRadius
+            windowCornerDidChange(windowRadius)
+        }
+        let radius = ShellGeometry.cardRadius(windowRadius: windowRadius, inset: cardInset)
         guard radius != applied else { return }
         applied = radius
         card.layer?.cornerRadius = radius
@@ -210,15 +232,16 @@ final class ShellContentView: NSView {
 
     // MARK: - the fold
 
-    /// **Brings the sidebar to `width`: one travel of the width along `HelmMotion.interfaceCurve` for
+    /// **Brings the sidebar to `width`: one travel of the width along `HelmMotion.sidebarFoldProgress(at:)` for
     /// `HelmMotion.sidebarFoldDuration` when `animated`, the width standing is finite and differs from `width`, and
     /// Reduce Motion is off; a cut otherwise.** Returns whether a travel was started. It writes no frame. A cut is
     /// a plain write and ends a travel in flight, so a call of the link already on its way finds nothing to move.
-    /// A `width` that is not finite is a caller's defect and is refused whole (nothing written, false). The fold
-    /// itself and the lights giving way to the capsule are not seen on a screen.
+    /// A `width` that is not finite is a caller's defect and is refused whole (nothing written, false).
     @discardableResult
     func fold(to width: CGFloat, animated: Bool) -> Bool {
         guard width.isFinite else { return false }
+        if !ShellGeometry.isRail(sidebarWidth: width) { expandedSidebarWidth = width }
+        draggedSidebarWidth = nil
         guard animated, sidebarWidth.isFinite, sidebarWidth != width,
               HelmMotion.moves(reduceMotion: HelmMotion.reduceMotion) else {
             endTravel()
@@ -255,13 +278,18 @@ final class ShellContentView: NSView {
         let fraction = (timestamp - start) / fold.duration
         guard timestamp >= last, fraction < 1 else { sidebarWidth = fold.to; return }
         self.travel?.last = timestamp
-        sidebarWidth = fold.from + (fold.to - fold.from) * CGFloat(HelmMotion.interfaceProgress(at: fraction))
+        sidebarWidth = fold.from + (fold.to - fold.from) * CGFloat(HelmMotion.sidebarFoldProgress(at: fraction))
     }
 
     // MARK: - layout
 
-    func setCardInset(_ inset: CGFloat) {
+    private var maximumSidebarWidth: CGFloat {
+        ShellGeometry.maximumSidebarWidth(in: bounds.width)
+    }
+
+    func setCardInset(_ inset: CGFloat, hasCornerOverride: Bool = false) {
         cardInset = inset
+        self.hasCornerOverride = hasCornerOverride
         // The window corner can change even when the inset has not.
         needsLayout = true
     }
@@ -271,22 +299,34 @@ final class ShellContentView: NSView {
 
         ground.frame = bounds
 
-        let frame = ShellGeometry.cardFrame(in: bounds.size, sidebarWidth: sidebarWidth, inset: cardInset)
+        let visibleWidth = min(draggedSidebarWidth ?? sidebarWidth, maximumSidebarWidth)
+        let expanded = draggedSidebarWidth ?? min(expandedSidebarWidth, maximumSidebarWidth)
+        let amount = ShellGeometry.capsuleFoldAmount(sidebarWidth: visibleWidth, expandedWidth: expanded)
+        if expanded != reportedExpandedWidth, let sidebarExpandedWidthDidChange {
+            reportedExpandedWidth = expanded
+            sidebarExpandedWidthDidChange(expanded)
+        }
+        let frame = ShellGeometry.cardFrame(in: bounds.size, sidebarWidth: visibleWidth, inset: cardInset)
         card.frame = frame
         clip.frame = card.bounds
         cardGround.frame = clip.bounds
         pane.frame = clip.bounds
         sidebar.frame = CGRect(x: 0, y: 0, width: max(frame.minX, 0), height: bounds.height)
-        let rail = buttonsStandInRail
-        buttons.place(rail: rail)
+        let handleSize = SidebarResizeHandle.hoverSize
+        resizeHandle.frame = CGRect(x: frame.minX - handleSize.width / 2,
+                                    y: bounds.midY - handleSize.height / 2,
+                                    width: handleSize.width, height: handleSize.height)
+        resizeHandle.isHidden = hidesResizeHandle
+        if hidesResizeHandle { resizeHandle.reset() }
+        buttons.place(foldAmount: amount)
 
         if cornerIsTheToken {
-            apply(ShellGeometry.cardRadius(windowRadius: HelmRadius.window, inset: cardInset))
+            apply(windowRadius: HelmRadius.window)
             return
         }
         let corner = WindowCorner.read(from: window, systemMajor: system.majorVersion)
         let radius = corner.rung == .none && system.majorVersion >= 27 ? HelmRadius.window : corner.radius
-        apply(ShellGeometry.cardRadius(windowRadius: radius, inset: cardInset))
+        apply(windowRadius: radius)
         if system.majorVersion < 27 { writeLine(corner) }
     }
 
