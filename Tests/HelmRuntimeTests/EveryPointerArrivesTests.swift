@@ -85,7 +85,6 @@ final class EveryPointerArrivesTests: XCTestCase {
 
     // MARK: - The documents
 
-    private static let standing = ["ARCHITECTURE.md", "README.md", "CHANGELOG.md"]
     private static let hubLink = regex(#"\[([^\]]+)\]\(Architecture/([A-Za-z0-9]+\.md)\)"#)
 
     private func hub() throws -> String { try RepoSource.text(of: "ARCHITECTURE.md") }
@@ -106,9 +105,8 @@ final class EveryPointerArrivesTests: XCTestCase {
         return ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix(".md") }.sorted()
     }
 
-    /// The standing documents: three of the tree and every page the hub links.
-    private func standingDocuments() throws -> [String] {
-        Self.standing + (try hubLinks().map { "Architecture/" + $0.file })
+    private func architectureDocuments() throws -> [String] {
+        ["ARCHITECTURE.md"] + (try hubLinks().map { "Architecture/" + $0.file })
     }
 
     /// The hub's headings and every linked page's.
@@ -197,7 +195,7 @@ final class EveryPointerArrivesTests: XCTestCase {
         let architecture = try architectureHeadings()
         let rulesHeadings = try RepoSource.rules().map(Self.headings(in:))
         var dead: [String] = []
-        for file in try standingDocuments() {
+        for file in try architectureDocuments() {
             let text = Self.softJoined(try RepoSource.text(of: file))
             for (before, tail) in Self.tails(of: text) {
                 let tailEnd = String(before.suffix(80))
@@ -262,7 +260,7 @@ final class EveryPointerArrivesTests: XCTestCase {
         return ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
     }
 
-    private func scanPaths() throws -> PathScan {
+    private func scanPaths(in documents: [String]) throws -> PathScan {
         var scan = PathScan()
         let roots: Set = ["Sources", "Tests", "Scripts", "Resources", "Architecture"]
         let sourceDirectories = Set(directories(under: "Sources"))
@@ -273,7 +271,7 @@ final class EveryPointerArrivesTests: XCTestCase {
         // Any other `<…>` names a family, not a file, so it is not read as a path.
         let span = Self.regex("`([^`\n]+)`"), lineSuffix = Self.regex(#"^(.+):\d+(?:[-,]\d+)*$"#)
         let family = Self.regex("<(?!Module>|Tweak>)[^>]*>")
-        for file in try standingDocuments() {
+        for file in documents {
             var fenced = false
             for line in try RepoSource.lines(of: file) {
                 if line.hasPrefix("```") || line.hasPrefix("~~~") { fenced.toggle(); continue }
@@ -308,11 +306,41 @@ final class EveryPointerArrivesTests: XCTestCase {
     }
 
     func testEveryPathTheStandingDocumentsNameExists() throws {
-        let scan = try scanPaths()
+        let scan = try scanPaths(in: architectureDocuments())
         XCTAssertGreaterThan(scan.read, 0, "no backticked path was read — the check is over nothing")
         XCTAssertGreaterThan(scan.modulesExpanded, 0, "no `<Module>` path was read — the per-module rows went unchecked")
         XCTAssertGreaterThan(scan.tweaksExpanded, 0, "no `<Tweak>` path was read — the per-tweak rows went unchecked")
         XCTAssertTrue(scan.dead.isEmpty, "\(scan.dead.count) path(s) arrive nowhere:\n" + scan.dead.joined(separator: "\n"))
+    }
+
+    // The public documents stay verifiable after the architecture moves. Check
+    // local Markdown link destinations as well as the existing backticked paths.
+    func testReadmePathsAndLinksResolve() throws {
+        try checkPublicDocument("README.md", startsWith: "# Helm")
+    }
+
+    func testChangelogPathsAndLinksResolve() throws {
+        try checkPublicDocument("CHANGELOG.md", startsWith: "# Changelog")
+    }
+
+    private func checkPublicDocument(_ file: String, startsWith heading: String) throws {
+        let source = try RepoSource.text(of: file)
+        XCTAssertEqual(source.split(separator: "\n").first, Substring(heading), file)
+        let markdown = try AttributedString(markdown: source)
+        let root = RepoSource.root.resolvingSymlinksInPath()
+        let brokenLinks = markdown.runs.compactMap { run -> String? in
+            guard let link = run.link, link.scheme == nil, link.host == nil,
+                  !link.path.isEmpty, !link.path.hasPrefix("/") else { return nil }
+            let target = root.appendingPathComponent(link.path)
+                .standardizedFileURL.resolvingSymlinksInPath()
+            guard target.path == root.path || target.path.hasPrefix(root.path + "/"),
+                  FileManager.default.fileExists(atPath: target.path) else {
+                return "\(file) — Markdown link \(link) does not resolve inside the checkout"
+            }
+            return nil
+        }
+        let dead = try scanPaths(in: [file]).dead + brokenLinks
+        XCTAssertTrue(dead.isEmpty, dead.joined(separator: "\n"))
     }
 
     // MARK: - 3. The structure the pointers need
@@ -381,7 +409,7 @@ final class EveryPointerArrivesTests: XCTestCase {
         XCTAssertGreaterThan(code.files, 200, "only \(code.files) Swift files read")
         XCTAssertGreaterThan(code.architecturePointers, 20, "only \(code.architecturePointers) ARCHITECTURE pointers found in Swift")
         XCTAssertGreaterThan(try architectureHeadings().count, 20, "the hub's and its pages' headings were not read")
-        XCTAssertGreaterThan(try scanPaths().read, 0, "no backticked path was read")
+        XCTAssertGreaterThan(try scanPaths(in: architectureDocuments()).read, 0, "no backticked path was read")
     }
 
     func testTheRulesChecksReadTheirSubjects() throws {

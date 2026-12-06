@@ -29,6 +29,61 @@ final class LocalAgentsEntryPointTests: XCTestCase {
         XCTAssertEqual(try RepoSource.rules(from: checkout, coreDirectory: configured), projectRules)
     }
 
+    func testThreePathEntryReadsProjectRulesFromSiblingCore() throws {
+        let root = scratchDirectory("three-path-sibling")
+        let checkout = root.appendingPathComponent("Helm")
+        let core = root.appendingPathComponent("Core")
+        try putCurrentRules(in: core)
+        try putCurrentEntry(in: checkout, core: core)
+
+        XCTAssertEqual(try RepoSource.rules(from: checkout), projectRules)
+    }
+
+    func testThreePathEntryAcceptsCanonicalSpellingOfConfiguredCore() throws {
+        let root = scratchDirectory("three-path-configured")
+        let checkout = root.appendingPathComponent("Helm")
+        let core = root.appendingPathComponent("Fixture Core")
+        let alias = root.appendingPathComponent("Core Alias")
+        try putCurrentRules(in: core)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: core)
+        try putCurrentEntry(in: checkout, core: core.resolvingSymlinksInPath())
+
+        XCTAssertEqual(try RepoSource.rules(from: checkout, coreDirectory: alias), projectRules)
+    }
+
+    func testThreePathEntryRefusesEachRowOutsideCore() throws {
+        let root = scratchDirectory("three-path-outside")
+        let checkout = root.appendingPathComponent("Helm")
+        let core = root.appendingPathComponent("Core")
+        let outside = root.appendingPathComponent("Other Core")
+        try putCurrentRules(in: core)
+        try putCurrentRules(in: outside)
+        let names = ["AGENTS.md", "session-rules.md", "helm/AGENTS.md"]
+        for (index, name) in names.enumerated() {
+            var paths = names.map { core.appendingPathComponent($0) }
+            paths[index] = outside.appendingPathComponent(name)
+            try putCurrentEntry(in: checkout, core: core, paths: paths)
+            XCTAssertThrowsError(try RepoSource.rules(from: checkout), name)
+        }
+    }
+
+    func testThreePathEntryRefusesProjectSymlinkOutsideCore() throws {
+        let root = scratchDirectory("three-path-symlink")
+        let checkout = root.appendingPathComponent("Helm")
+        let core = root.appendingPathComponent("Core")
+        let outside = root.appendingPathComponent("Outside/AGENTS.md")
+        try put(sharedRules, at: core.appendingPathComponent("AGENTS.md"))
+        try put(sharedRules, at: core.appendingPathComponent("session-rules.md"))
+        try put(projectRules, at: outside)
+        let project = core.appendingPathComponent("helm")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: project.appendingPathComponent("AGENTS.md"),
+                                                    withDestinationURL: outside)
+        try putCurrentEntry(in: checkout, core: core)
+
+        XCTAssertThrowsError(try RepoSource.rules(from: checkout))
+    }
+
     func testRelativeEntryWithMissingProjectTargetThrows() throws {
         let root = scratchDirectory("missing-relative-agents")
         let checkout = root.appendingPathComponent("Helm")
@@ -149,6 +204,21 @@ final class LocalAgentsEntryPointTests: XCTestCase {
         try putAbsoluteEntry(in: checkout, core: core)
 
         XCTAssertThrowsError(try RepoSource.rules(from: checkout))
+    }
+
+    private func putCurrentRules(in core: URL) throws {
+        try put(sharedRules, at: core.appendingPathComponent("AGENTS.md"))
+        try put(sharedRules, at: core.appendingPathComponent("session-rules.md"))
+        try put(projectRules, at: core.appendingPathComponent("helm/AGENTS.md"))
+    }
+
+    private func putCurrentEntry(in checkout: URL, core: URL, paths: [URL]? = nil) throws {
+        let paths = paths ?? ["AGENTS.md", "session-rules.md", "helm/AGENTS.md"].map {
+            core.appendingPathComponent($0)
+        }
+        let rows = paths.map { "- `\($0.path)`" }.joined(separator: "\n")
+        try put("# Local agent entry point\n\n" + rows + "\n",
+                at: checkout.appendingPathComponent("AGENTS.md"))
     }
 
     private func putRelativeEntry(in checkout: URL, project: String = "helm") throws {
