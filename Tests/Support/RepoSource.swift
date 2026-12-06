@@ -95,6 +95,19 @@ public enum RepoSource {
         let core: URL, name: String, supplied: Substring?
         if bullets == ["- `../Core/AGENTS.md`", "- `../Core/helm/AGENTS.md`"] {
             (core, name, supplied) = (siblingCore, "AGENTS.md", nil)
+        } else if bullets.count == 3 {
+            // Validate the whole pointer against a root chosen by the test runner,
+            // not by the links in the checkout. Only the project rules are read.
+            let trustedCore = coreDirectory ?? siblingCore
+            let canonicalCore = try resolvedRulesPath(trustedCore)
+            // Foundation can spell the same trusted macOS path without /private.
+            let spellings = [trustedCore, canonicalCore, canonicalCore.resolvingSymlinksInPath()]
+            guard spellings.contains(where: { root in
+                ["AGENTS.md", "session-rules.md", "helm/AGENTS.md"].map {
+                    "- `\(root.appendingPathComponent($0).path)`"
+                } == bullets
+            }) else { throw malformed }
+            (core, name, supplied) = (canonicalCore, "AGENTS.md", nil)
         } else {
             // The managed Core row is not a source of paths to read.
             let managedPrefix = "- Project: "
