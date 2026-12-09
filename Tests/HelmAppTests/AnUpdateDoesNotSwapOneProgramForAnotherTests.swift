@@ -16,12 +16,15 @@ import HelmTestSupport
 final class AnUpdateDoesNotSwapOneProgramForAnotherTests: XCTestCase {
 
     /// A scratch bundle with a version and, when supplied, an identifier.
-    private func bundle(id: String?) throws -> URL {
+    private func bundle(id: String?, version: String = "9.9.9",
+                        build: String? = nil, channel: String? = nil) throws -> URL {
         let root = scratchDirectory("identity").appendingPathComponent("Helm.app")
         let contents = root.appendingPathComponent("Contents")
         try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
-        var plist: [String: Any] = ["CFBundleShortVersionString": "9.9.9"]
+        var plist: [String: Any] = ["CFBundleShortVersionString": version]
         if let id { plist["CFBundleIdentifier"] = id }
+        if let build { plist["CFBundleVersion"] = build }
+        if let channel { plist["HelmChannel"] = channel }
         try (plist as NSDictionary).write(to: contents.appendingPathComponent("Info.plist"))
         return root
     }
@@ -98,6 +101,48 @@ final class AnUpdateDoesNotSwapOneProgramForAnotherTests: XCTestCase {
             }
             XCTFail("Installer returned without reaching handover")
         } catch Stop.reachedHandover {
+        }
+    }
+
+    func testTheCanonicalArchiveMustMatchItsVersionBuildChannelAndIdentity() async throws {
+        enum Stop: Error { case reachedHandover }
+        let install = try bundle(id: "com.helm.app")
+        let tag = "v0.12.0-alpha.2181"
+        let download = try bundle(id: "com.helm.app", version: "0.12.0", build: "2181", channel: "DEV")
+        do {
+            try await Installer.installZip(at: archive(download), expectedVersion: tag,
+                                           installedID: "com.helm.app", installPath: install.path) { _, path, _, version in
+                XCTAssertEqual(path, install.path)
+                XCTAssertEqual(version, tag)
+                throw Stop.reachedHandover
+            }
+            XCTFail("The matching canonical archive did not reach handover")
+        } catch Stop.reachedHandover {
+        }
+
+        for (version, build, channel) in [
+            ("v0.12.0", "2181", "DEV"), ("0.12.0", "2180", "DEV"), ("0.12.0", "2181", "BETA"),
+            ("0.12.0", nil, "DEV"), ("0.12.0", "2181", nil),
+        ] as [(String, String?, String?)] {
+            let wrong = try bundle(id: "com.helm.app", version: version, build: build, channel: channel)
+            do {
+                try await Installer.installZip(at: archive(wrong), expectedVersion: tag,
+                                               installedID: "com.helm.app", installPath: install.path) { _, _, _, _ in
+                    XCTFail("Mislabeled archive reached handover")
+                    throw Stop.reachedHandover
+                }
+                XCTFail("The archive was not refused")
+            } catch Installer.InstallError.versionMismatch {
+            }
+        }
+        do {
+            try await Installer.installZip(at: archive(download), expectedVersion: tag,
+                                           installedID: "com.helm.app.dev", installPath: install.path) { _, _, _, _ in
+                XCTFail("Different bundle identity reached handover")
+                throw Stop.reachedHandover
+            }
+            XCTFail("The archive was not refused")
+        } catch Installer.InstallError.identityMismatch {
         }
     }
 

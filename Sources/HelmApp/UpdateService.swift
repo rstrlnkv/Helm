@@ -317,7 +317,7 @@ import HelmAppStrings
                                        currentVersion: currentVersion, currentBuild: build)
                 : UpdateCheck.evaluateList(statusCode: http.statusCode, data: data,
                                            currentVersion: currentVersion, currentBuild: build,
-                                           channel: channel)
+                                           channel: channel, packagedChannel: AppBuild.packagedChannel)
             // An answer, of either kind, is what "last checked" means.
             if case .error = outcome {} else {
                 store.set(Int(Date().timeIntervalSince1970), for: Self.lastCheckKey)

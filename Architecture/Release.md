@@ -58,6 +58,14 @@ versioning.md rule 2, which can be larger, and a tag cut with it is newer than t
 from it, which then offers its own tag. With the build unknown, a running `-dev.N` is offered
 the tag and a bare `X.Y.Z` is not.
 
+The DEV updater also reads the canonical prerelease forms `vX.Y.Z-alpha.N`
+and `vX.Y.Z-beta.N`. Alpha names DEV and beta names BETA. Each part is
+canonical ASCII decimal where numeric. The archive must carry the exact
+bare `X.Y.Z`, build `N` and matching `HelmChannel`. A known installed
+build must be lower than `N`, including when the candidate changes
+the version core. An installed BETA or STABLE bundle cannot move backward
+in channel at the same core through a canonical tag.
+
 There are two channels, `beta` and `dev`, and `UpdateCheck.Channel` is where they and
 the reason for the name `beta` live. In the app the switch is About → Update channel,
 and switching re-checks at once.
@@ -77,6 +85,16 @@ not. A release published with `--prerelease` is invisible to the Beta channel, b
 reachability rather than presentation. And in the window between a beta shipping and the
 next dev build being cut, the newest entry in the whole releases list *is* the beta, so
 the Dev channel answers "up to date" and is right.
+
+Publish a dotted DEV bridge before adopting the canonical tags. The DEV
+check reads only the first 20 releases. Older clients need the bridge to
+remain visible and still compare ahead of any canonical release they see.
+On a mixed feed, the bridge ranks eligible updates by version core, then
+alpha, beta and bare release, with numeric order within each prerelease
+channel. Old dotted tags participate as their declared channel.
+A same-core bare tag supplies no new build to install. The Beta check
+continues to read the single `releases/latest` response and does not
+offer canonical prereleases. Its migration requires a separate plan.
 
 Each build gets a git tag and both a `.dmg` and a `.zip`
 attached with a `sha256` line for each in the notes, which `Scripts/make-zip.sh` and
