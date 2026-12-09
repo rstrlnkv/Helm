@@ -27,6 +27,10 @@ public enum AppBuild {
         Bundle.main.infoDictionary?["CFBundleVersion"] as? String
     }
 
+    public static var packagedChannel: String? {
+        Bundle.main.infoDictionary?["HelmChannel"] as? String
+    }
+
     /// A prerelease off the dev channel.
     ///
     /// The **build**, never the update channel: the channel is a picker anybody

@@ -7,7 +7,7 @@ import HelmRuntime
 /// script that waits for this process to quit, swaps the bundle in place, and
 /// relaunches. The running app cannot overwrite its own bundle, hence the script.
 enum Installer {
-    enum InstallError: Error { case unzipFailed, appNotFound, versionMismatch(String), notReplaceable }
+    enum InstallError: Error { case unzipFailed, appNotFound, versionMismatch(String), notReplaceable, identityMismatch }
 
     /// Unzips `zipURL`, validates the bundle, then swaps + relaunches (terminates the app).
     /// Runs on the main actor; the work is quick for a ~2 MB archive.
@@ -27,9 +27,8 @@ enum Installer {
 
         guard let newApp = firstAppBundle(in: work, fm: fm) else { throw InstallError.appNotFound }
 
-        // Sanity: the downloaded bundle must actually be the version we expect.
-        let got = version(ofBundleAt: newApp) ?? ""
-        guard sameVersion(got, expectedVersion) else { throw InstallError.versionMismatch(got) }
+        try validatePayload(newApp, expectedVersion: expectedVersion,
+                            installedID: Bundle.main.bundleIdentifier)
 
         let installPath = Bundle.main.bundlePath
         guard fm.isWritableFile(atPath: (installPath as NSString).deletingLastPathComponent)
@@ -48,10 +47,38 @@ enum Installer {
         return items.first { $0.pathExtension == "app" }
     }
 
-    private static func version(ofBundleAt app: URL) -> String? {
+    private static func info(ofBundleAt app: URL) -> [String: Any]? {
         let plist = app.appendingPathComponent("Contents/Info.plist")
-        guard let dict = NSDictionary(contentsOf: plist) else { return nil }
-        return dict["CFBundleShortVersionString"] as? String
+        return NSDictionary(contentsOf: plist) as? [String: Any]
+    }
+
+    /// Check the unpacked manifest before handing anything to the swap script.
+    static func validatePayload(_ app: URL, expectedVersion: String, installedID: String?) throws {
+        let plist = info(ofBundleAt: app)
+        let version = plist?["CFBundleShortVersionString"] as? String ?? ""
+        guard accepts(version: version, build: plist?["CFBundleVersion"] as? String,
+                      channel: plist?["HelmChannel"] as? String, expected: expectedVersion)
+        else { throw InstallError.versionMismatch(version) }
+        guard let installedID, let payloadID = plist?["CFBundleIdentifier"] as? String,
+              installedID == payloadID else { throw InstallError.identityMismatch }
+    }
+
+    /// Whether a downloaded bundle (its CFBundleShortVersionString and
+    /// CFBundleVersion) is the release `expected` names. A build tag
+    /// (`v0.11.1.BETA.1620`) names a version and a build, and a bundle carries
+    /// the two apart, so both must match. Canonical prereleases also name the
+    /// channel and require the exact bare bundle version. Other legacy tags
+    /// are compared with the short version alone.
+    static func accepts(version: String, build: String?, channel: String? = nil, expected: String) -> Bool {
+        if UpdateVersion.isCanonicalPrereleaseFamily(expected) {
+            guard let tag = UpdateVersion.canonicalPrerelease(expected) else { return false }
+            return version == tag.version && build == String(tag.build) && channel == tag.channel.rawValue
+        }
+        guard let tag = UpdateVersion.buildTag(expected) else {
+            return sameVersion(version, expected)
+        }
+        return sameVersion(version, tag.core.map(String.init).joined(separator: "."))
+            && build == String(tag.build)
     }
 
     /// Compares versions ignoring a leading "v" (tag "v0.4.0" vs bundle "0.4.0").

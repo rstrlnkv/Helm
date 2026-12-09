@@ -87,27 +87,62 @@ public enum UpdateCheck {
         let draft: Bool?
     }
 
-    public static func evaluate(statusCode: Int, data: Data, currentVersion: String) -> Outcome {
-        if statusCode == 404 { return .upToDate }   // no releases published yet
-        guard statusCode == 200 else { return .error }
+    public static func evaluate(statusCode: Int, data: Data, currentVersion: String,
+                                currentBuild: Int? = nil) -> Outcome {
+        if let early = earlyOutcome(statusCode) { return early }
         guard let gh = try? JSONDecoder().decode(GHRelease.self, from: data) else { return .error }
-        return outcome(for: gh, currentVersion: currentVersion)
+        // The Beta endpoint returns one non-prerelease. The DEV bridge must
+        // not let a misflagged canonical prerelease into that channel.
+        guard !UpdateVersion.isCanonicalPrereleaseFamily(gh.tag_name) else { return .upToDate }
+        return outcome(for: gh, currentVersion: currentVersion, currentBuild: currentBuild)
+    }
+
+    /// What the status alone settles: 404 is no releases published yet, and
+    /// anything but 200 is an error. Nil when the body has to be read.
+    private static func earlyOutcome(_ statusCode: Int) -> Outcome? {
+        if statusCode == 404 { return .upToDate }
+        return statusCode == 200 ? nil : .error
     }
 
     /// Evaluates a releases LIST response (dev channel): the newest published
     /// release the channel accepts wins. Drafts never count.
     public static func evaluateList(statusCode: Int, data: Data,
-                                    currentVersion: String, channel: Channel) -> Outcome {
-        if statusCode == 404 { return .upToDate }
-        guard statusCode == 200 else { return .error }
+                                    currentVersion: String, currentBuild: Int? = nil,
+                                    channel: Channel, packagedChannel: String? = nil) -> Outcome {
+        if let early = earlyOutcome(statusCode) { return early }
         guard let all = try? JSONDecoder().decode([GHRelease].self, from: data) else { return .error }
         let eligible = all.filter { r in
             guard r.draft != true else { return false }
+            if UpdateVersion.isCanonicalPrereleaseFamily(r.tag_name) {
+                return channel == .dev && r.prerelease == true
+                    && UpdateVersion.canonicalPrerelease(r.tag_name) != nil
+            }
             return channel == .dev || r.prerelease != true
         }
-        guard let newest = eligible.max(by: { UpdateVersion.isNewer($1.tag_name, than: $0.tag_name) })
+        if eligible.contains(where: { UpdateVersion.isCanonicalPrereleaseFamily($0.tag_name) }) {
+            // Rank installable offers. An unnumbered stable tag at the
+            // installed core cannot hide a valid numbered prerelease.
+            let offers = eligible.filter {
+                isOffer($0.tag_name, currentVersion: currentVersion, currentBuild: currentBuild,
+                        packagedChannel: packagedChannel)
+            }
+            if let newest = offers.max(by: { UpdateVersion.ranksAboveInMixedFeed($1.tag_name, $0.tag_name) }) {
+                return outcome(for: newest, currentVersion: currentVersion, currentBuild: currentBuild,
+                               packagedChannel: packagedChannel)
+            }
+            // Preserve the legacy "ahead" outcome when the list also contains
+            // an older release. An ineligible canonical tag cannot mask it.
+            return legacyOutcome(for: eligible.filter { !UpdateVersion.isCanonicalPrereleaseFamily($0.tag_name) },
+                                 currentVersion: currentVersion, currentBuild: currentBuild)
+        }
+        return legacyOutcome(for: eligible, currentVersion: currentVersion, currentBuild: currentBuild)
+    }
+
+    private static func legacyOutcome(for eligible: [GHRelease], currentVersion: String,
+                                      currentBuild: Int?) -> Outcome {
+        guard let newest = eligible.max(by: { UpdateVersion.ranksAbove($1.tag_name, $0.tag_name) })
         else { return .upToDate }
-        return outcome(for: newest, currentVersion: currentVersion)
+        return outcome(for: newest, currentVersion: currentVersion, currentBuild: currentBuild)
     }
 
     /// Every URL that leaves here is one the app is willing to open, and the
@@ -120,8 +155,19 @@ public enum UpdateCheck {
         return raw
     }
 
-    private static func outcome(for gh: GHRelease, currentVersion: String) -> Outcome {
-        guard UpdateVersion.isNewer(gh.tag_name, than: currentVersion) else {
+    private static func isOffer(_ tag: String, currentVersion: String, currentBuild: Int?,
+                                packagedChannel: String?) -> Bool {
+        if UpdateVersion.isCanonicalPrereleaseFamily(tag) {
+            return UpdateVersion.canOfferCanonical(tag, over: currentVersion,
+                                                  build: currentBuild, channel: packagedChannel)
+        }
+        return UpdateVersion.isNewer(tag, than: currentVersion, currentBuild: currentBuild)
+    }
+
+    private static func outcome(for gh: GHRelease, currentVersion: String, currentBuild: Int?,
+                                packagedChannel: String? = nil) -> Outcome {
+        guard isOffer(gh.tag_name, currentVersion: currentVersion, currentBuild: currentBuild,
+                      packagedChannel: packagedChannel) else {
             // Only a prerelease reports being ahead. A *final* release ahead of
             // its own channel is a state the release flow does not produce
             // (VERSIONING.md: everything ships to dev first), and treating it

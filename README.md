@@ -23,8 +23,7 @@ Deutsch, 日本語, Русский, Português.
 
 ## Channels
 
-Releases ship to the **Dev** channel first (`vX.Y.Z-dev.N` prereleases, always
-logging to `~/Library/Logs/Helm/helm.log`) and graduate to **Beta** when the
+Releases ship to the **Dev** channel first and graduate to **Beta** when the
 known-problem count reaches zero. Switch channels in About. The slower channel
 is Beta rather than Stable because Helm is before 1.0 and nothing here has
 earned that word yet.
@@ -63,11 +62,13 @@ luck.
 Release packaging: `Scripts/make-dmg.sh` (manual install) and `Scripts/make-zip.sh`
 (the asset the in-app updater consumes).
 
-Versioning is SemVer-shaped: MAJOR for a milestone, MINOR for new or polished
-capability, PATCH for fixes only, and every release bumps the number — the
-updater compares versions, so two releases sharing one are invisible to it.
-Prereleases are the `-dev.N` lane and sort below their own release
-(`0.7.0` > `0.7.0-dev.2` > `0.6.1`).
+The packager validates the bare SemVer core `X.Y.Z` and records the
+distribution channel and build number separately. The updater still reads
+historical `-dev.N`, dotted DEV/BETA and bare tags. The DEV feed can also
+offer a higher build from a canonical `vX.Y.Z-alpha.N` or `vX.Y.Z-beta.N`
+tag. The Beta feed still reads one release from GitHub's `/releases/latest`
+endpoint. GitHub excludes prereleases there, so canonical Beta updates
+are unavailable through that endpoint.
 
 ## Licence
 
