@@ -25,6 +25,10 @@ public enum AppBuild {
         Bundle.main.infoDictionary?["CFBundleVersion"] as? String
     }
 
+    public static var packagedChannel: String? {
+        Bundle.main.infoDictionary?["HelmChannel"] as? String
+    }
+
     /// The cdhash of this bundle — what TCC actually keeps a grant against.
     ///
     /// **Neither version above can tell one local build from another.** Many
@@ -145,7 +149,7 @@ public enum AppBuild {
     /// carries a bare version. A bundle that will not say is not a dev build,
     /// the safe direction, since this gates the log.
     public static var isDev: Bool {
-        isDev(channel: Bundle.main.infoDictionary?["HelmChannel"] as? String, shortVersion: shortVersion)
+        isDev(channel: packagedChannel, shortVersion: shortVersion)
     }
 
     /// The rule behind `isDev`, on values a test can hand it. The key wins when
