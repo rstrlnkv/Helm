@@ -74,11 +74,19 @@ final class TheBuildNumberGateRefusesTests: XCTestCase {
     /// `swift` that refuses instantly and a `TMPDIR` inside scratch — so a
     /// gate that wrongly passes fails fast rather than building or deleting
     /// anything real.
-    private func run(in repo: URL, extraEnv: [String: String] = [:]) throws -> ChildResult {
+    private func run(in repo: URL, extraEnv: [String: String] = [:],
+                     shortVersion: Any? = "0.12.0") throws -> ChildResult {
         let scriptsDir = repo.appendingPathComponent("Scripts")
         try FileManager.default.createDirectory(at: scriptsDir, withIntermediateDirectories: true)
         let copy = scriptsDir.appendingPathComponent("package-app.sh")
         try FileManager.default.copyItem(at: scriptPath, to: copy)
+
+        let resources = repo.appendingPathComponent("Resources/HelmApp")
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        var plist: [String: Any] = [:]
+        if let shortVersion { plist["CFBundleShortVersionString"] = shortVersion }
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try data.write(to: resources.appendingPathComponent("Info.plist"))
 
         let stubBin = scratchDirectory("gate-stub-swift")
         let stubSwift = stubBin.appendingPathComponent("swift")
@@ -432,6 +440,25 @@ final class TheBuildNumberGateRefusesTests: XCTestCase {
         XCTAssertFalse(result.output.contains("elapsed:"),
                        "no trace2 line (its own \"elapsed:\" marker) may appear anywhere in the output: "
                        + "\(result.output)")
+    }
+
+    func testAnInvalidShortVersionRefusesBeforeCompiling() throws {
+        let invalid: [Any?] = ["01.2.3", "1.02.3", "1.2.03", "1.2", "1.2.3.4",
+                               "v1.2.3", "1.2.3-rc.1", "1.2.3+build", "1.2.3 ",
+                               "1.2.3\n", "１.2.3", "", 123, nil]
+        for (index, shortVersion) in invalid.enumerated() {
+            let repo = try repoWithCommits(1, label: "gate-invalid-version-\(index)")
+            let result = try run(in: repo, shortVersion: shortVersion)
+            XCTAssertEqual(result.status, 1, result.output)
+            XCTAssertTrue(result.output.contains("!! Version: CFBundleShortVersionString"), result.output)
+            XCTAssertFalse(result.output.contains("STUB SWIFT"), result.output)
+        }
+    }
+
+    func testACanonicalVersionWithZeroComponentsReachesTheCompiler() throws {
+        let repo = try repoWithCommits(1, label: "gate-valid-version")
+        let result = try run(in: repo, shortVersion: "0.0.0")
+        assertBuilt(result, trueCount: "1", because: "single zero components are canonical")
     }
 
     func testAPlainRepositoryBuildsAndAnnouncesTheTrueCount() throws {

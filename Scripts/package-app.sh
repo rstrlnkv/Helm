@@ -255,6 +255,23 @@ else
   esac
 fi
 echo "==> Channel: $CHANNEL"
+
+# The short version is the SemVer core; channel and build have their own keys.
+# Read the exact scalar before Swift runs. A NUL delimiter makes read preserve
+# whitespace and line breaks instead of stripping a trailing newline.
+APP_INFO_PLIST="$REPO_ROOT/Resources/HelmApp/Info.plist"
+SHORT_VERSION="$(
+  /usr/bin/plutil -extract CFBundleShortVersionString raw -expect string -n -o - -- "$APP_INFO_PLIST" |
+    {
+      if IFS= read -r -d '' version; then exit 1; fi
+      number='(0|[123456789][0123456789]*)'
+      [[ "$version" =~ ^${number}\.${number}\.${number}$ ]] || exit 1
+      printf '%s' "$version"
+    }
+)" || {
+  echo "!! Version: CFBundleShortVersionString in $APP_INFO_PLIST must be a string in MAJOR.MINOR.PATCH form, without leading zeros or suffixes." >&2
+  exit 1
+}
 # The bundle is assembled and signed OUTSIDE the repo.
 #
 # This checkout is meant to stay out from under a file provider (Architecture/Release.md § Signing and grants); one that
@@ -292,7 +309,7 @@ rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$BUILD_DIR"
 
 cp "$REPO_ROOT/.build/release/HelmApp" "$MACOS_DIR/HelmApp"
-cp "$REPO_ROOT/Resources/HelmApp/Info.plist" "$CONTENTS_DIR/Info.plist"
+cp "$APP_INFO_PLIST" "$CONTENTS_DIR/Info.plist"
 
 # The ring artwork the icon is built from; only the SVG is copied, the scale,
 # colours and slab in HelmAppMark.swift are copied from the icon by hand.
@@ -324,6 +341,7 @@ printf 'APPL????' > "$CONTENTS_DIR/PkgInfo"
 # `Resources/HelmApp/Info.plist` already carries as a placeholder does not
 # fail, but a bad target path would, and that failure must stop the build
 # rather than ship the placeholder `1` with nothing said.
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" "$CONTENTS_DIR/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NO" "$CONTENTS_DIR/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :HelmChannel string $CHANNEL" "$CONTENTS_DIR/Info.plist"
 
@@ -340,8 +358,8 @@ xcrun actool "$REPO_ROOT/Resources/Icon/Helm.icon" \
 cp "$ICONOUT/Assets.car" "$RESOURCES_DIR/Assets.car"
 cp "$ICONOUT/Helm.icns" "$RESOURCES_DIR/Helm.icns"
 
-# The Launchpad's Dock helper, nested where the outer signature covers it. Its version is Helm's, read from the
-# staged plist so the two cannot drift; the build number is written the way Helm's was, above.
+# The Launchpad's Dock helper is nested under the outer signature. Give it
+# the same checked short version and build number as Helm.
 HELPER_DIR="$CONTENTS_DIR/Helpers/Helm Launchpad.app"
 HELPER_RESOURCES="$HELPER_DIR/Contents/Resources"
 mkdir -p "$HELPER_DIR/Contents/MacOS" "$HELPER_RESOURCES"
@@ -351,7 +369,7 @@ cp "$REPO_ROOT/Resources/HelmLaunchpadHelper/Info.plist" "$HELPER_DIR/Contents/I
 cp -R "$REPO_ROOT/Resources/HelmLaunchpadHelper/"*.lproj "$HELPER_RESOURCES/"
 printf 'APPL????' > "$HELPER_DIR/Contents/PkgInfo"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NO" "$HELPER_DIR/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$CONTENTS_DIR/Info.plist")" "$HELPER_DIR/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" "$HELPER_DIR/Contents/Info.plist"
 HELPER_ICONOUT="$BUILD_DIR/helper-iconout"
 rm -rf "$HELPER_ICONOUT" && mkdir -p "$HELPER_ICONOUT"
 xcrun actool "$REPO_ROOT/Resources/Icon/LaunchpadHelper.icon" \
