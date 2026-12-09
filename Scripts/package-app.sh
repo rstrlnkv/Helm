@@ -232,6 +232,40 @@ fi
 # what lets a caller (or a test) see an undercount without paying for a
 # release build to find out.
 echo "==> Build number: $BUILD_NO"
+# Write the distribution channel separately from the short version.
+if [ -n "${HELM_CHANNEL+x}" ]; then
+  CHANNEL="$HELM_CHANNEL"
+  case "$CHANNEL" in
+    DEV|BETA|STABLE) ;;
+    *) echo "!! Channel: HELM_CHANNEL is \"$CHANNEL\"; it must be exactly DEV, BETA or STABLE." >&2; exit 1 ;;
+  esac
+else
+  BRANCH="$(git -C "$REPO_ROOT" symbolic-ref --short -q HEAD 2>/dev/null || true)"
+  case "$BRANCH" in
+    beta) CHANNEL=BETA ;;
+    main) CHANNEL=STABLE ;;
+    "")   echo "!! Channel: HEAD is detached, so no branch names the channel. Set HELM_CHANNEL to DEV, BETA or STABLE." >&2; exit 1 ;;
+    *)    CHANNEL=DEV ;;
+  esac
+fi
+echo "==> Channel: $CHANNEL"
+
+# The short version is the SemVer core; channel and build have their own keys.
+# Read the exact scalar before Swift runs. A NUL delimiter makes read preserve
+# whitespace and line breaks instead of stripping a trailing newline.
+APP_INFO_PLIST="$REPO_ROOT/Resources/HelmApp/Info.plist"
+SHORT_VERSION="$(
+  /usr/bin/plutil -extract CFBundleShortVersionString raw -expect string -n -o - -- "$APP_INFO_PLIST" |
+    {
+      if IFS= read -r -d '' version; then exit 1; fi
+      number='(0|[123456789][0123456789]*)'
+      [[ "$version" =~ ^${number}\.${number}\.${number}$ ]] || exit 1
+      printf '%s' "$version"
+    }
+)" || {
+  echo "!! Version: CFBundleShortVersionString in $APP_INFO_PLIST must be a string in MAJOR.MINOR.PATCH form, without leading zeros or suffixes." >&2
+  exit 1
+}
 # The bundle is assembled and signed OUTSIDE the repo.
 #
 # This checkout lives under ~/Documents, which a file provider syncs, and the
@@ -262,7 +296,7 @@ rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$BUILD_DIR"
 
 cp "$REPO_ROOT/.build/release/HelmApp" "$MACOS_DIR/HelmApp"
-cp "$REPO_ROOT/Resources/HelmApp/Info.plist" "$CONTENTS_DIR/Info.plist"
+cp "$APP_INFO_PLIST" "$CONTENTS_DIR/Info.plist"
 
 # The ring artwork the icon is built from; only the SVG is copied, the scale,
 # colours and slab in HelmAppMark.swift are copied from the icon by hand.
@@ -295,7 +329,9 @@ printf 'APPL????' > "$CONTENTS_DIR/PkgInfo"
 # `Resources/HelmApp/Info.plist` already carries as a placeholder does not
 # fail, but a bad target path would, and that failure must stop the build
 # rather than ship the placeholder `1` with nothing said.
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" "$CONTENTS_DIR/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NO" "$CONTENTS_DIR/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :HelmChannel string $CHANNEL" "$CONTENTS_DIR/Info.plist"
 
 echo "==> Compiling Liquid Glass app icon (Icon Composer .icon → Assets.car)"
 ICONOUT="$BUILD_DIR/iconout"

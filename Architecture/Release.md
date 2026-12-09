@@ -26,6 +26,9 @@ count. In the old form (a tag after a `-`) `-dev` is the only suffix the scheme 
 else, so `-dev.2` and `-beta.2` are indistinguishable to it. The new form names its
 channel (`DEV`/`BETA`) and `UpdateVersion.buildTag` reads it.
 
+The packager validates the bare SemVer core before invoking Swift. It
+records the distribution channel separately in `HelmChannel`.
+
 MAJOR marks a milestone — a new architecture, a breaking redesign. MINOR is a new
 capability or a reworking of an existing one. PATCH is a fix, and it is also the step of
 a **numbered line**: one MINOR's worth of work cut into releases that ship one at a time.
@@ -79,6 +82,12 @@ not. A release published with `--prerelease` is invisible to the Beta channel, b
 reachability rather than presentation. And in the window between a beta shipping and the
 next dev build being cut, the newest entry in the whole releases list *is* the beta, so
 the Dev channel answers "up to date" and is right.
+
+The DEV list also understands `vX.Y.Z-alpha.N` and `vX.Y.Z-beta.N`. A
+canonical offer needs a higher build number. The archive must declare the
+exact bare short version, positive build number and matching channel and
+bundle identity. Beta still uses the single `releases/latest` response and
+does not offer canonical prereleases through that endpoint.
 
 One release is one `CHANGELOG.md` section, one git tag, and both a `.dmg` and a `.zip`
 attached with a `sha256` line for each in the notes, which `Scripts/make-zip.sh` and

@@ -45,22 +45,8 @@ enum Installer {
 
         guard let newApp = firstAppBundle(in: work, fm: fm) else { throw InstallError.appNotFound }
 
-        // Sanity: the downloaded bundle must actually be the version we expect.
-        let got = version(ofBundleAt: newApp) ?? ""
-        guard accepts(version: got, build: build(ofBundleAt: newApp), expected: expectedVersion)
-        else { throw InstallError.versionMismatch(got) }
-
-        // The swap goes to Bundle.main.bundlePath, whatever is standing there —
-        // so before it moves anything, the downloaded bundle must call itself
-        // the same program that is installed here. Without this, a dev build
-        // (a release build with its identifier rewritten after signing) reads
-        // Beta's release, which is newer than its own prerelease, and ends up
-        // holding a bundle that calls itself the release's identifier at the
-        // dev build's own address.
-        guard let installedID = Bundle.main.bundleIdentifier,
-              identifier(ofBundleAt: newApp) == installedID else {
-            throw InstallError.identityMismatch
-        }
+        try validatePayload(newApp, expectedVersion: expectedVersion,
+                            installedID: Bundle.main.bundleIdentifier)
 
         let installPath = Bundle.main.bundlePath
         guard fm.isWritableFile(atPath: (installPath as NSString).deletingLastPathComponent)
@@ -80,33 +66,37 @@ enum Installer {
         return items.first { $0.pathExtension == "app" }
     }
 
-    private static func version(ofBundleAt app: URL) -> String? {
+    private static func info(ofBundleAt app: URL) -> [String: Any]? {
         let plist = app.appendingPathComponent("Contents/Info.plist")
-        guard let dict = NSDictionary(contentsOf: plist) else { return nil }
-        return dict["CFBundleShortVersionString"] as? String
+        return NSDictionary(contentsOf: plist) as? [String: Any]
     }
 
-    /// The build number a bundle carries, read from the same plist as its version.
-    private static func build(ofBundleAt app: URL) -> String? {
-        let plist = app.appendingPathComponent("Contents/Info.plist")
-        guard let dict = NSDictionary(contentsOf: plist) else { return nil }
-        return dict["CFBundleVersion"] as? String
-    }
-
-    /// What a bundle on disk calls itself. Read exactly the way its version is
-    /// read one function up, so the two answers come from one plist.
     static func identifier(ofBundleAt app: URL) -> String? {
-        let plist = app.appendingPathComponent("Contents/Info.plist")
-        guard let dict = NSDictionary(contentsOf: plist) else { return nil }
-        return dict["CFBundleIdentifier"] as? String
+        info(ofBundleAt: app)?["CFBundleIdentifier"] as? String
+    }
+
+    /// Check the unpacked manifest before handing anything to the swap script.
+    static func validatePayload(_ app: URL, expectedVersion: String, installedID: String?) throws {
+        let plist = info(ofBundleAt: app)
+        let version = plist?["CFBundleShortVersionString"] as? String ?? ""
+        guard accepts(version: version, build: plist?["CFBundleVersion"] as? String,
+                      channel: plist?["HelmChannel"] as? String, expected: expectedVersion)
+        else { throw InstallError.versionMismatch(version) }
+        guard let installedID, let payloadID = plist?["CFBundleIdentifier"] as? String,
+              installedID == payloadID else { throw InstallError.identityMismatch }
     }
 
     /// Whether a downloaded bundle (its CFBundleShortVersionString and
     /// CFBundleVersion) is the release `expected` names. A build tag
     /// (`v0.11.1.BETA.1620`) names a version and a build, and a bundle carries
-    /// the two apart, so both must match; a missing build refuses. Any other
-    /// tag is compared with the short version alone.
-    static func accepts(version: String, build: String?, expected: String) -> Bool {
+    /// the two apart, so both must match. Canonical prereleases also name the
+    /// channel and require the exact bare bundle version. Other legacy tags
+    /// are compared with the short version alone.
+    static func accepts(version: String, build: String?, channel: String? = nil, expected: String) -> Bool {
+        if UpdateVersion.isCanonicalPrereleaseFamily(expected) {
+            guard let tag = UpdateVersion.canonicalPrerelease(expected) else { return false }
+            return version == tag.version && build == String(tag.build) && channel == tag.channel.rawValue
+        }
         guard let tag = UpdateVersion.buildTag(expected) else {
             return sameVersion(version, expected)
         }
