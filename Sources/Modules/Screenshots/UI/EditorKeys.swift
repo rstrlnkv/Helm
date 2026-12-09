@@ -2,16 +2,22 @@ import AppKit
 import Carbon.HIToolbox
 import Module_Screenshots_Engine
 
+/// The keys the overlay, the bar and the toast's panel name, by the system's own constants.
+enum ShotKey {
+    static let escape = UInt16(kVK_Escape)
+    static let returnKey = UInt16(kVK_Return)
+    static let enter = UInt16(kVK_ANSI_KeypadEnter)
+    static let space = UInt16(kVK_Space)
+}
+
 /// How the editor leaves, and what each way does with the picture.
 enum EditorExit: Equatable {
-    /// Return: what the settings say — copy and/or save by the save target.
+    /// Return: always copies, and writes a file by the save target (an edit of a shot that had a file writes one whatever the target says).
     case confirm
     /// ⌘C: the clipboard only.
     case copy
     /// ⌘S: a file only.
     case save
-    /// The ⋯ menu's Pin item, offered only while `PinEntry.isOffered`: the picture stays on the screen as a window. No key.
-    case pin
     /// The ⋯ menu's Share… item: what Return does, then the system's Share sheet at the thumbnail that follows. No key.
     case share
 }
@@ -21,14 +27,11 @@ enum EditorExit: Equatable {
 /// some of these; the rest are the palette's and the ⋯ menu's.
 enum EditorAction: Equatable {
     case tool(AnnotationTool)
-    /// The eraser, a mode of the editor and no `AnnotationTool`: a drag takes away the layers it meets, and the chosen tool
-    /// stays chosen under it. The key again puts it down; choosing any tool, or Select, does too.
+    /// The eraser, a mode of the editor and no `AnnotationTool` (Architecture/ScreenshotsEditor.md § The eraser and the ruler).
     case erase
-    /// The ruler: a switch and no tool and no mode. It is put on the picture, in the middle of the area, or lowered; the tool chosen,
-    /// or the eraser, is as it was.
+    /// The ruler: a switch and no tool and no mode, put on the picture in the middle of the area, or lowered.
     case toggleRuler
-    /// The ⋯ menu's Crop, a mode and no tool, with no key: while it is on the area's handles are offered, the pending area is what
-    /// the screen shows, Return takes it and Esc, a tool, the eraser or Select gives the area back. Choosing it again is Esc's.
+    /// The ⋯ menu's Crop, a mode and no tool, with no key (Architecture/ScreenshotsEditor.md § The area and Crop).
     case crop
     /// The ⋯ menu's Select: no tool, so a drag selects. Choosing it twice is still no tool.
     case select
@@ -49,7 +52,7 @@ enum EditorAction: Equatable {
     /// points (the cell that asked); opening one that is open closes it, and with no tool chosen nothing opens.
     case thicknessAndOpacity(anchorX: CGFloat)
     /// Opens the colours pop-over, all eight inks, the same way under the colour wheel's cell: the one at a time with
-    /// the thickness pop-over, and open with no tool chosen too, since the colour is every tool's.
+    /// the thickness pop-over, and open with no tool chosen too, where a pick is the selected object's tool's or the tool last in hand's.
     case colours(anchorX: CGFloat)
     case toggleFill
     case undo, redo
@@ -66,8 +69,8 @@ enum EditorAction: Equatable {
     case close
 }
 
-/// **Keys by physical key code, never by character.** The owner types Russian: the
-/// key that says A on an English layout says Ф on theirs and `characters` follows
+/// **Keys by physical key code, never by character.** A Russian layout types other letters: the
+/// key that says A on an English layout says Ф on it and `characters` follows
 /// the layout, so a binding written on it works for one of the two. The code names
 /// the place on the keyboard.
 enum EditorKeys {

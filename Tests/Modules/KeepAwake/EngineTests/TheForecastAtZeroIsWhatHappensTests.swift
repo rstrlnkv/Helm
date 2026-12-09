@@ -6,22 +6,18 @@ import HelmRuntime
 ///
 /// That second clause is the only answer any screen gives to what happens when
 /// the countdown reaches zero, and it is computed by
-/// `SessionHero.holderAfterTimer(conditions:timerEndsAutomation:)` from the
+/// `SessionHero.afterTimer(conditions:timerEndsAutomation:)` from the
 /// conditions the engine published. The engine decides the same question for
 /// itself, elsewhere and differently:
 ///
 ///     TimerPolicy.onExpiry(hasAutoCondition:suppressed:timerEndsAutomation:)
 ///
-/// The two read a different number of inputs. `holderAfterTimer` knows nothing
-/// about `suppressed`, and `Conditions.resolve` puts `.app` in the published set
-/// whenever the app is running and a session is on — suppressed or not. So the
-/// forecast and the outcome agree for exactly one reason: `startSession` clears
-/// `suppressed` as a side effect, three lines above the arithmetic, where
-/// nothing says it is load-bearing for a sentence in another target.
-///
-/// Delete that one line and nothing fails to compile, no test of the timer
-/// notices, and the page tells somebody their render will keep the Mac awake
-/// while the engine has already decided it will not.
+/// The two read a different number of inputs: `afterTimer` knows nothing about
+/// `suppressed`, and `Conditions.resolve` puts `.app` in the published set
+/// whenever the app is running and a session is on, suppressed or not. The
+/// forecast and the outcome agree because `startSession` clears `suppressed`,
+/// and nothing else would notice that line going: the page would promise the
+/// Mac stays awake while the engine has decided it will not.
 final class TheForecastAtZeroIsWhatHappensTests: XCTestCase {
 
     private var store: NamespacedStore!
@@ -42,11 +38,8 @@ final class TheForecastAtZeroIsWhatHappensTests: XCTestCase {
         apps.ids = [render]
         clock = FakeClock()
         assertions = FakeAssertions()
-        engine = KeepAwakeEngine(settings: settings, store: store, assertions: assertions,
-                                 displayInfo: FakeDisplayInfo(),
-                                 displayObserver: FakeDisplayObserver(),
-                                 power: FakePower(), apps: apps, pointer: FakePointer(),
-                                 clamshell: FakeClamshell(), clock: clock)
+        engine = fakeEngine(settings: settings, store: store, assertions: assertions, apps: apps,
+                            clock: clock)
     }
 
     /// Exactly what `KeepAwakeSettingsPage.timedNote` computes, from exactly
@@ -54,8 +47,12 @@ final class TheForecastAtZeroIsWhatHappensTests: XCTestCase {
     /// a second declaration of the page and would go on agreeing with itself
     /// after the real one stopped.
     private func whatThePageSaysWillHoldItAtZero() -> ActiveCondition? {
-        SessionHero.holderAfterTimer(conditions: engine.activeConditions,
-                                     timerEndsAutomation: settings.timerEndsAutomation)
+        if case .heldBy(let condition) = SessionHero.afterTimer(
+            conditions: engine.activeConditions,
+            timerEndsAutomation: settings.timerEndsAutomation) {
+            return condition
+        }
+        return nil
     }
 
     // MARK: - The two answers are one answer

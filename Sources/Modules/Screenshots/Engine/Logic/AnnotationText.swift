@@ -16,13 +16,13 @@ import Foundation
 /// into a bitmap of whole display pixels) as the contents of a layer.
 public enum AnnotationText {
     /// The most graphemes a text keeps; `AnnotationEditing.place` is the one entry that bounds it.
-    public static let maxLength = 256
+    static let maxLength = 256
 
     /// The most scalars one grapheme keeps (a family emoji is seven): a grapheme of thousands of combining marks is
     /// still one grapheme under `maxLength` and a layout the size of the paste. `place` cuts the excess scalars of a
     /// grapheme and keeps one only if the result stays one grapheme of its own; the field refuses a change that
     /// would leave one with more (`fits`).
-    public static let maxScalarsPerGrapheme = 16
+    static let maxScalarsPerGrapheme = 16
 
     /// Whether `text` is within both bounds, `maxLength` graphemes and `maxScalarsPerGrapheme` scalars to each.
     public static func fits(_ text: String) -> Bool {
@@ -32,7 +32,7 @@ public enum AnnotationText {
     /// Whether a character is of the kinds that draw nothing: white space, a control, a format character (zero-width
     /// space and joiners, direction marks, the soft hyphen, the byte order mark) or a separator, alone or all together.
     /// A cheap first test; a character outside these kinds can still be blank (a filler), and `hasInk` is the judge.
-    public static func isInvisible(_ character: Character) -> Bool {
+    static func isInvisible(_ character: Character) -> Bool {
         character.unicodeScalars.allSatisfy { scalar in
             switch scalar.properties.generalCategory {
             case .control, .format, .lineSeparator, .paragraphSeparator, .spaceSeparator, .unassigned: return true
@@ -44,7 +44,7 @@ public enum AnnotationText {
     /// Whether drawing `text` leaves a pixel of ink: the line is drawn as the layer draws it, in the Large step, into a
     /// bitmap of alpha only, and any pixel not zero is ink. What a person can see decides, not the character's category,
     /// so a filler or a lone variation selector is blank and a joined emoji is not.
-    public static func hasInk(_ text: String, tool: AnnotationTool = .text) -> Bool {
+    static func hasInk(_ text: String, tool: AnnotationTool = .text) -> Bool {
         guard !text.isEmpty else { return false }
         let probe = Annotation(tool: tool, start: .zero, end: .zero, style: .standard, text: text)
         let box = probe.frame.insetBy(dx: -overhang, dy: -overhang)
@@ -107,7 +107,7 @@ public enum AnnotationText {
 
     /// The text in `context`, whose user space is the display's top-left points; the ink is the annotation's own
     /// (`Annotation.fillColor`, the opacity in it). Nothing is drawn for no text.
-    public static func draw(_ annotation: Annotation, in context: CGContext) {
+    static func draw(_ annotation: Annotation, in context: CGContext) {
         // An emoji is set in its own colours, which a foreground colour does not change: its opacity is the context's alpha.
         let isEmoji = annotation.tool == .emoji
         guard annotation.tool == .text || isEmoji, let line = line(of: annotation, color: isEmoji ? nil : annotation.fillColor) else { return }
@@ -117,16 +117,21 @@ public enum AnnotationText {
         // The line is composited whole as a group, so the alpha is the emoji's and not each of its glyphs'.
         if isEmoji { context.setAlpha(CGFloat(annotation.style.opacity)); context.beginTransparencyLayer(auxiliaryInfo: nil) }
         context.setShouldAntialias(true)
+        setUpText(in: context)
+        context.textPosition = CGPoint(x: annotation.start.x, y: annotation.start.y + ascent)
+        CTLineDraw(line, context)
+        if isEmoji { context.endTransparencyLayer() }
+        context.restoreGState()
+    }
+
+    /// What text and a step's digit are set with in a context of top-left points: no font smoothing, positions kept to the subpixel, the glyphs upright.
+    static func setUpText(in context: CGContext) {
         context.setShouldSmoothFonts(false)
         context.setAllowsFontSubpixelPositioning(true)
         context.setShouldSubpixelPositionFonts(true)
         context.setAllowsFontSubpixelQuantization(false)
         context.setShouldSubpixelQuantizeFonts(false)
         context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        context.textPosition = CGPoint(x: annotation.start.x, y: annotation.start.y + ascent)
-        CTLineDraw(line, context)
-        if isEmoji { context.endTransparencyLayer() }
-        context.restoreGState()
     }
 
     /// The text as a picture of whole display pixels (top-left origin, `pixels`), transparent where there is no ink,
@@ -149,13 +154,8 @@ public enum AnnotationText {
         let x1 = (box.maxX * scale).rounded(.up), y1 = (box.maxY * scale).rounded(.up)
         guard x1 > x0, y1 > y0, (x1 - x0) * (y1 - y0) < 1e8 else { return nil }
         let (width, height) = (Int(x1 - x0), Int(y1 - y0))
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        else { return nil }
-        // The export's own transform, display-local points to a bitmap's pixels, bottom-left.
-        context.translateBy(x: 0, y: CGFloat(height))
-        context.scaleBy(x: scale, y: -scale)
-        context.translateBy(x: -x0 / scale, y: -y0 / scale)
+        guard let context = Pixelate.bitmap(width: width, height: height, space: space) else { return nil }
+        context.mapDisplayPoints(toBitmapOfHeight: height, scale: scale, origin: CGPoint(x: x0, y: y0))
         drawing(context)
         guard let image = context.makeImage() else { return nil }
         return Pixelate.Tile(image: image, pixels: CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0))

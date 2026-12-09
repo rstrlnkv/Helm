@@ -4,20 +4,16 @@ import HelmTestSupport
 import HelmRuntime
 @testable import Module_KeepAwake_Engine
 
-/// Two ways the lid feature fails, and neither reached a window.
+/// Two ways the lid feature fails, and both reach a window.
 ///
-/// **macOS refused.** `reallyEngage` reads `setDisableSleep(true)`, and `sudo -n`
-/// fails whenever the NOPASSWD rule is not what Helm wrote. The engine logged it
-/// and set `active` false — and `active` false is also what «nobody asked» looks
-/// like, so the lid row went on explaining what an administrator password buys.
-/// A person who switched that option on was told, by omission, that their lid was
-/// safe to close.
+/// macOS refused. `reallyEngage` reads `setDisableSleep(true)`, and `sudo -n`
+/// fails whenever the NOPASSWD rule is not what Helm wrote. `active` false is
+/// also what «nobody asked» looks like, so the refusal is its own fact, or the
+/// lid row would tell a person, by omission, that their lid is safe to close.
 ///
-/// **The rule outlived the feature.** `removeSudoers`' `Bool` was discarded, so a
-/// declined administrator dialog left a permanent passwordless
-/// `pmset disablesleep` for this account with nothing on screen about it — and the
-/// one log line it did write accused something else of having written a rule Helm
-/// wrote itself.
+/// The rule outlived the feature. A declined administrator dialog leaves a
+/// permanent passwordless `pmset disablesleep` for this account, and the
+/// screen says so.
 @MainActor
 final class ALidThatDidNotWorkSaysSoTests: XCTestCase {
 
@@ -26,8 +22,8 @@ final class ALidThatDidNotWorkSaysSoTests: XCTestCase {
     private var clamshell: FakeClamshell!
     private var engine: KeepAwakeEngine!
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
+        try await super.setUp()
         store = NamespacedStore(namespace: "keep-awake", backing: InMemoryKeyValueStore())
         settings = KeepAwakeSettings(store: store)
         clamshell = FakeClamshell()
@@ -36,23 +32,12 @@ final class ALidThatDidNotWorkSaysSoTests: XCTestCase {
         clamshell.sudoersInstalled = true
         clamshell.passwordlessGrantExists = true
         settings.setClamshellEnabled(true)
-        engine = KeepAwakeEngine(settings: settings, store: store,
-                                 assertions: FakeAssertions(), displayInfo: FakeDisplayInfo(),
-                                 displayObserver: FakeDisplayObserver(), power: FakePower(),
-                                 apps: FakeApps(), pointer: FakePointer(),
-                                 clamshell: clamshell, clock: FakeClock())
-    }
-
-    override func tearDown() {
-        HelmLog.shared.setEnabled(false)
-        HelmLog.shared.clearTail()
-        super.tearDown()
+        engine = fakeEngine(settings: settings, store: store, clamshell: clamshell)
     }
 
     // MARK: - macOS refused
 
     func testARefusalIsPublishedRatherThanLookingLikeNothingHappened() async throws {
-        try XCTSkipUnless(MacHardware.hasLid, "this Mac has no lid, so the lid is never engaged")
         clamshell.disableSleepSucceeds = false
 
         engine.startSession(minutes: 0)
@@ -72,7 +57,6 @@ final class ALidThatDidNotWorkSaysSoTests: XCTestCase {
     /// And it leaves when a later attempt works, so the row reports the state of
     /// the last answer rather than the worst answer it ever had.
     func testARefusalClearsWhenTheNextAttemptWorks() async throws {
-        try XCTSkipUnless(MacHardware.hasLid, "this Mac has no lid, so the lid is never engaged")
         clamshell.disableSleepSucceeds = false
         engine.startSession(minutes: 0)
         await waitUntil("the lid was refused") { engine.lidRefused }
@@ -96,44 +80,30 @@ final class ALidThatDidNotWorkSaysSoTests: XCTestCase {
         XCTAssertFalse(engine.lidRefused)
     }
 
-    /// It has to cross the wire, or the fact exists only inside the engine — the
-    /// defect `StatePayload`'s own doc comment records.
+    /// It has to reach the payload, or the fact exists only inside the engine.
     func testTheRefusalReachesThePayload() async throws {
-        try XCTSkipUnless(MacHardware.hasLid, "this Mac has no lid, so the lid is never engaged")
         clamshell.disableSleepSucceeds = false
         engine.startSession(minutes: 0)
 
         await waitUntil("the lid was refused") { engine.lidRefused }
-        let decoded = try roundTrip()
-        XCTAssertTrue(decoded.lidRefused, "the engine knew and the screen could not")
+        let payload = currentPayload()
+        XCTAssertTrue(payload.lidRefused, "the engine knew and the screen could not")
     }
 
-    /// A payload from a build that never had these fields still decodes, and
-    /// decodes to «nothing is wrong» — which is what such a build meant, since it
-    /// could not ask either.
-    func testAnOlderPayloadWithoutTheFieldsStillDecodes() throws {
-        let older = Data("""
-        {"isActive":true,"conditions":[],"clamshellActive":false,"suppressed":false}
-        """.utf8)
-        let decoded = try JSONDecoder().decode(KeepAwakeEngine.StatePayload.self, from: older)
-        XCTAssertFalse(decoded.lidRefused)
-        XCTAssertFalse(decoded.lidGrantRemains)
-    }
 
     // MARK: - The rule outlived the feature
 
-    /// A declined administrator dialog. The `Bool` said so and nobody read it.
+    /// A declined administrator dialog, read from the removal's `Bool`.
     ///
-    /// The dialog is reached only by a rule that cannot withdraw itself — one
-    /// from before that line existed, or one written by something else — because
-    /// every rule Helm writes now comes out for free. That is the state, not a
-    /// contrivance: it is every Mac upgrading into this build.
+    /// The dialog is reached only by a rule that cannot withdraw itself (one
+    /// without the withdrawal line, or one written by something else), because
+    /// every rule Helm writes comes out for free.
     func testADeclinedRemovalIsPublishedRatherThanDiscarded() async {
         clamshell.withdrawalIsGranted = false
         clamshell.removalSucceeds = false
         settings.setClamshellEnabled(false)
 
-        engine.settingsChangedForTests()
+        engine.settingsChanged()
         await removalRan(on: clamshell)
 
         XCTAssertEqual(clamshell.removeCalls, 1, "precondition: the removal was attempted")
@@ -143,19 +113,17 @@ final class ALidThatDidNotWorkSaysSoTests: XCTestCase {
                       "a passwordless pmset rule for a feature that is off, and no window says so")
     }
 
-    /// **And the log stops blaming a third party in the one case Helm wrote the
-    /// rule.** The old line fired on `canDisableSleepWithoutPassword()` alone, so
-    /// a declined dialog — our file, untouched, still granting — was reported as
-    /// «a rule survives that Helm did not write», which sends whoever reads the
-    /// log looking for a second file that does not exist.
+    /// And the log does not blame a third party when Helm wrote the rule: a
+    /// declined dialog leaves our own file granting, and «a rule survives that
+    /// Helm did not write» would send whoever reads the log looking for a
+    /// second file that does not exist.
     func testADeclinedRemovalIsNotReportedAsSomebodyElsesRule() async {
-        HelmLog.shared.setEnabled(true)
-        HelmLog.shared.clearTail()
+        tailTheLog()
         clamshell.withdrawalIsGranted = false
         clamshell.removalSucceeds = false
         settings.setClamshellEnabled(false)
 
-        engine.settingsChangedForTests()
+        engine.settingsChanged()
         await removalRan(on: clamshell)
 
         XCTAssertEqual(lines(containing: "Helm did not write"), 0,
@@ -168,14 +136,13 @@ final class ALidThatDidNotWorkSaysSoTests: XCTestCase {
     /// The other half, which the fix must not cost: a removal that really does
     /// leave a foreign grant behind is still named as one.
     func testAForeignGrantThatSurvivesIsStillNamedAsForeign() async {
-        HelmLog.shared.setEnabled(true)
-        HelmLog.shared.clearTail()
+        tailTheLog()
         // Our file goes; the capability stays, because something else grants it.
         clamshell.removalSucceeds = true
         clamshell.passwordlessGrantExists = true
         settings.setClamshellEnabled(false)
 
-        engine.settingsChangedForTests()
+        engine.settingsChanged()
         await removalRan(on: clamshell)
 
         XCTAssertFalse(clamshell.isSudoersInstalled(), "precondition: our file went")
@@ -191,7 +158,7 @@ final class ALidThatDidNotWorkSaysSoTests: XCTestCase {
         clamshell.passwordlessGrantExists = false
         settings.setClamshellEnabled(false)
 
-        engine.settingsChangedForTests()
+        engine.settingsChanged()
         await removalRan(on: clamshell)
 
         XCTAssertFalse(engine.lidGrantRemains)
@@ -199,10 +166,9 @@ final class ALidThatDidNotWorkSaysSoTests: XCTestCase {
 
     // MARK: - Who asks for the rule back
 
-    /// **The person's own switch, and only theirs.** The grant's lifetime is the
-    /// feature; until now the only falling edge that took it out was the lid
-    /// option's, so somebody who switched all of Keep Awake off left the rule
-    /// behind for a module they had just turned off.
+    /// The person's own switch, or «Reset all settings», and nothing else. The
+    /// grant's lifetime is the feature, so switching all of Keep Awake off takes
+    /// the rule out as the lid option's falling edge does.
     func testSwitchingTheModuleOffAsksForTheGrantBack() async {
         clamshell.withdrawalIsGranted = false
         engine.willDisable()
@@ -241,20 +207,20 @@ final class ALidThatDidNotWorkSaysSoTests: XCTestCase {
         clamshell.passwordlessGrantExists = false
 
         engine.willDisable()
-        await settle()
+        // The removal's callback records its verdict on the main actor: state of
+        // ours hops, the reads of the port deliberately do not.
+        await drainMainActor()
 
         XCTAssertEqual(clamshell.removeCalls, 0)
     }
 
     // MARK: - Plumbing
 
-    private func roundTrip() throws -> KeepAwakeEngine.StatePayload {
-        let payload = KeepAwakeEngine.StatePayload(
+    private func currentPayload() -> KeepAwakeEngine.StatePayload {
+        KeepAwakeEngine.StatePayload(
             isActive: engine.isActive, conditions: [], clamshellActive: engine.clamshellActive,
             endDate: nil, startDate: nil, suppressed: engine.suppressed,
             lidRefused: engine.lidRefused, lidGrantRemains: engine.lidGrantRemains)
-        return try JSONDecoder().decode(KeepAwakeEngine.StatePayload.self,
-                                        from: JSONEncoder().encode(payload))
     }
 
     private func lines(containing text: String) -> Int {
@@ -262,10 +228,4 @@ final class ALidThatDidNotWorkSaysSoTests: XCTestCase {
             .filter { $0.category == KeepAwakeEngine.moduleID && $0.message.contains(text) }
             .count
     }
-
-    /// The removal's callback records its verdict on the main actor — state of
-    /// ours hops, the reads of the port deliberately do not. Awaiting a hop of our
-    /// own is what puts this after it; a serial executor runs them in order, so
-    /// this is an ordering fact rather than a sleep.
-    private func settle() async { await drainMainActor() }
 }

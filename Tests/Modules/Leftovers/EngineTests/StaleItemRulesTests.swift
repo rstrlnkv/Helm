@@ -71,8 +71,8 @@ final class StaleItemRulesTests: XCTestCase {
     // MARK: - Vendor safety (learned from a dry run on a real machine)
 
     /// Adobe and Microsoft ship settings under ids that match no app bundle:
-    /// com.adobe.Photoshop, com.microsoft.office. Judging each id on its own
-    /// offered to delete the settings of installed software.
+    /// com.adobe.Photoshop, com.microsoft.office. Judging each id on its own would
+    /// offer to delete the settings of installed software.
     func testItemsAreKeptWhenTheVendorHasAnyInstalledApp() {
         let installed: Set<String> = ["com.adobe.Photoshop.2026", "com.microsoft.Word"]
         XCTAssertFalse(StaleItemRules.isRemovable(
@@ -88,6 +88,15 @@ final class StaleItemRulesTests: XCTestCase {
     }
 
     /// Shared plumbing that belongs to no single app.
+    /// A helper carries its owner's id as a prefix. The vendor rule below it only
+    /// sees owners with two or more components, so the prefix rule is the only
+    /// one that keeps a helper of a one-component owner.
+    func testAHelperOfAnInstalledAppIsKeptByItsOwnersPrefix() {
+        XCTAssertFalse(StaleItemRules.isRemovable(
+            identifier: "acme.tool.helper", path: "/Users/x/Library/Preferences/acme.tool.helper.plist",
+            ownerInstalled: false, installedIDs: ["acme"]))
+    }
+
     func testSharedAndSystemNamespacesAreNeverOffered() {
         for id in ["systemgroup.com.apple.icloud.searchpartyd.sharedsettings",
                    "group.com.firecore.infuse.firebase",

@@ -5,64 +5,33 @@ import XCTest
 
 /// One keychain item, one cache over it.
 ///
-/// `SealKeyCache` serialises the callers that share the instance and nobody
-/// else, so two instances over one item are two `SecItemCopyMatching` calls —
-/// and on an ad-hoc signed build, where the item's access list names a build
-/// that no longer exists, the second is a second modal dialog for anyone who
-/// answers the first with "Allow" rather than "Always Allow". That is what
-/// shipped: `AppSettings.scanGuard` and `DuplicatesSettings.guardOfScanSettings`
-/// each built one, each documenting at length that the item was shared.
+/// `SealKeyCache` serialises only the callers that share the instance, so two
+/// instances over one item are two `SecItemCopyMatching` calls, and on an
+/// ad-hoc signed build a second modal dialog for anyone who answered the first
+/// with "Allow" rather than "Always Allow".
 ///
-/// Read out of the source because there is nowhere else to read it — the guard
-/// keeps its port private, and a test that asked the real keychain would write
-/// to the person's own. `TheScanSettingsSealDoesNotMoveTests` records module
-/// store keys the same way and for the same reason.
+/// That the item's names are spelled in one file only is held by
+/// `TheRulesTheCompilerCannotHoldTests`; what is left here is the account mapping.
 final class TheSettingsSealKeyIsAskedOnceTests: XCTestCase {
 
-    private func sealKeySource() throws -> String {
-        try RepoSource.text(of: "Sources/HelmRuntime/SettingsSealKey.swift")
-    }
-
-    /// The three strings are stored data on every Mac that has run a background
-    /// scan: change one and the item is *absent*, `KeychainSealKey` makes a new
-    /// one, and every setting the person really did save then reads as tampered
-    /// with. Nothing is an error anywhere.
-    func testTheKeychainItemIsTheOneThatShipped() throws {
-        let source = try sealKeySource()
-
-        XCTAssertTrue(source.contains(#"service: "com.helm.app""#),
-                      "the app's own namespace, deliberately not Autopilot's")
-        XCTAssertTrue(source.contains(#"account: "settings-seal""#))
-        XCTAssertTrue(source.contains(#"category: "scan""#),
-                      "the log category names the feature that lost its key")
-    }
-
-    /// And nowhere else. Two spellings of one item is the defect this file is
-    /// named after, and it is invisible in either file on its own — each one
-    /// reads correctly, and says so in its own doc comment.
-    func testNothingElseAddressesTheItem() throws {
-        var naming: [String] = []
-        for path in try RepoSource.swiftFiles(under: "Sources") {
-            let hits = try RepoSource.lines(of: path)
-                .map(RepoSource.code)
-                .filter { $0.contains(#""settings-seal""#) }
-            if !hits.isEmpty { naming.append(path) }
+    /// The deployed account is what everything but Helm Dev reads; Dev has an
+    /// account of its own so its saves never touch the installed Helm's item.
+    func testOnlyHelmDevSealsUnderAnAccountOfItsOwn() {
+        for identifier in [Optional("com.helm.app"), nil, "com.apple.dt.xctest.tool"] {
+            XCTAssertEqual(SettingsSealItems.of(bundle: identifier).account, "settings-seal")
         }
-
-        XCTAssertEqual(naming, ["Sources/HelmRuntime/SettingsSealKey.swift"],
-                       "the item is addressed in more than one place: \(naming)")
+        XCTAssertEqual(SettingsSealItems.of(bundle: "com.helm.app.dev").account, "dev-settings-seal")
+        XCTAssertEqual(SettingsSealItems.service, "com.helm.app")
     }
 
-    /// One cache in the whole tree, for the same reason: the cost is per
-    /// instance, not per item.
-    func testThereIsOneCacheOverIt() throws {
-        var built: [String] = []
-        for path in try RepoSource.swiftFiles(under: "Sources") {
-            for line in try RepoSource.lines(of: path) where RepoSource.code(line).contains("SealKeyCache(") {
-                built.append("\(path): \(line.trimmingCharacters(in: .whitespaces))")
-            }
+    /// The wiring, not the mapping: the key the app builds addresses the account
+    /// of its own build. A constant there would let Helm Dev write the installed
+    /// Helm's seal item. Read from the built key; nothing is asked of the keychain.
+    func testTheKeyIsBuiltOverTheAccountOfItsOwnBuild() throws {
+        for (identifier, account) in [("com.helm.app.dev", "dev-settings-seal"), ("com.helm.app", "settings-seal")] {
+            let cache = try XCTUnwrap(SettingsSealKey.overKeychain(forBundle: identifier) as? SealKeyCache)
+            let keychain = try XCTUnwrap(cache.source as? KeychainSealKey)
+            XCTAssertEqual(keychain.account, account, "the key built for \(identifier)")
         }
-
-        XCTAssertEqual(built.count, 1, "found: \(built)")
     }
 }

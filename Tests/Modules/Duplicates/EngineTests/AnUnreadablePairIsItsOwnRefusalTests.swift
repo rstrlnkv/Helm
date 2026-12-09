@@ -1,16 +1,14 @@
 import Foundation
-import HelmContract
 import HelmRuntime
+import HelmTestSupport
 import XCTest
 @testable import Module_Duplicates_Engine
 
 /// The verification's three verdicts reach the reply as three facts, not two.
 ///
-/// `trash` folded `.unreadable` into the same refusal as `.changed`, so a pair
-/// the engine could not read — a permission withdrawn, a volume gone, the
-/// *survivor* unreadable — came back as `changedSinceScan`: «this is not where
-/// Helm found it», said about a file that is exactly there. The verdict's own
-/// doc keeps the two apart («not a licence to delete»); the reply has to.
+/// A pair the engine could not read — a permission withdrawn, a volume gone,
+/// the *survivor* unreadable — is not `changedSinceScan`: «this is not where
+/// Helm found it» would be said about a file that is exactly there.
 final class AnUnreadablePairIsItsOwnRefusalTests: XCTestCase {
 
     private func engine(verdict: DuplicateVerification.Verdict,
@@ -63,10 +61,10 @@ final class AnUnreadablePairIsItsOwnRefusalTests: XCTestCase {
 
         let removal = Task { await engine.trash(plans) }
         // The first pair is being read; stop, then let it finish its read.
-        for _ in 0..<100_000 where parked.calls < 1 { await Task.yield() }
+        // The read is on another thread: a sleep between checks, not a yield.
+        for _ in 0..<400 where parked.calls < 1 { await grace(0.025) }
         XCTAssertEqual(parked.calls, 1, "the verification was never reached")
-        _ = try await engine.transport.send(
-            EngineCommand(name: DuplicatesCommand.stopRemoval.rawValue, payload: Data()))
+        engine.stopRemoval()
         parked.release(1)
         let result = await removal.value
 

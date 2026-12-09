@@ -1,16 +1,15 @@
 import Foundation
 import HelmRuntime
 import ServiceManagement
+import HelmAppStrings
+import HelmUI
 
 /// What «Open Helm at login» is actually doing, as against what it says.
 ///
-/// **The switch had no channel back from the only thing that can refuse it.**
-/// `setEnabled` caught `register()`'s throw and discarded it under a comment
-/// about unsigned dev builds, and the page read the value once at construction
-/// — so a refused registration left the switch on with Helm not opening at
-/// login, and a person who removed Helm from System Settings while the window
-/// was open saw a switch that still said yes. The permission rows sitting two
-/// lines below it re-probe on every activation.
+/// **The switch needs a channel back from the only thing that can refuse it.**
+/// `register()` can throw, and a person can remove Helm in System Settings
+/// while the window is open, so the switch draws what macOS says and is
+/// re-probed on every activation, like the permission rows below it.
 ///
 /// One value rather than a `Bool` beside a `Bool`, for the reason `TrashWatch`
 /// gives: «asked for, and macOS refused» and «not asked for» are different
@@ -56,19 +55,35 @@ enum LoginItem {
         LoginItemState.state(status: SMAppService.mainApp.status, refused: refused)
     }
 
+    /// Whether switching off has a registration to give back. A registration
+    /// waiting for approval is still a registration: leaving it makes the switch
+    /// spring back on and Reset leave Helm in the login-item list.
+    static func unregisters(from status: SMAppService.Status) -> Bool {
+        status == .enabled || status == .requiresApproval
+    }
+
+    /// The write itself, with the system's status and its two calls handed in so
+    /// a test can watch which one `setEnabled` makes.
+    static func request(_ on: Bool, status: SMAppService.Status,
+                        register: () throws -> Void,
+                        unregister: () throws -> Void) throws {
+        if on {
+            if status != .enabled { try register() }
+        } else {
+            if unregisters(from: status) { try unregister() }
+        }
+    }
+
     /// Ask, then report what the system says afterwards — never what was asked.
     @discardableResult
     static func setEnabled(_ on: Bool) -> LoginItemState {
         do {
-            if on {
-                if SMAppService.mainApp.status != .enabled { try SMAppService.mainApp.register() }
-            } else {
-                if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
-            }
+            try request(on, status: SMAppService.mainApp.status,
+                        register: { try SMAppService.mainApp.register() },
+                        unregister: { try SMAppService.mainApp.unregister() })
         } catch {
             // Registration can fail for an unsigned or relocated build. That is
-            // a fact about this Mac and it now reaches the screen, rather than
-            // being swallowed here and contradicted by a switch.
+            // a fact about this Mac, and it reaches the screen.
             HelmLog.shared.failure("login", on ? "could not register" : "could not unregister",
                                    error)
             return current(refused: true)
@@ -79,4 +94,21 @@ enum LoginItem {
     /// The door for `needsApproval`, which is otherwise a sentence pointing at a
     /// switch in the far corner.
     static func openSettings() { SMAppService.openSystemSettingsLoginItems() }
+}
+
+extension AppStr {
+    /// What the login switch has to say, and the two states where it says
+    /// nothing: a caption under an ordinary switch is a caption nobody reads.
+    ///
+    /// Optional rather than an empty string, so the page cannot draw an empty
+    /// `Text` — and so the compiler is what decides whether a new
+    /// `LoginItemState` is spoken for.
+    static func loginItemNote(_ state: LoginItemState,
+                              language: AppLanguage = AppLanguage.current) -> String? {
+        switch state {
+        case .on, .off: return nil
+        case .needsApproval: return loginItemNeedsApproval(language: language)
+        case .refused: return loginItemRefused(language: language)
+        }
+    }
 }

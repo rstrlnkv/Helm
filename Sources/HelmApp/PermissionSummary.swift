@@ -1,11 +1,11 @@
 import Foundation
+import HelmContract
 import HelmRuntime
 
 /// What macOS is withholding, counted once.
 ///
-/// The settings page and the panel both need this and had it written out in
-/// one of them; the second copy would have been the first place the two could
-/// disagree about how many permissions are missing.
+/// The settings page and the panel both need this, and one copy cannot
+/// disagree with itself about how many permissions are missing.
 @MainActor
 enum PermissionSummary {
 
@@ -14,13 +14,8 @@ enum PermissionSummary {
         let declared = ModuleRegistry.all
             .filter { ModuleHost.shared.isEnabled($0) }
             .flatMap { $0.currentPermissions() }
-        return PermissionNeed.allCases.filter { need in
-            switch need {
-            case .fullDiskAccess: return declared.contains(.fullDisk)
-            case .accessibility: return declared.contains(.accessibility)
-            case .screenRecording: return declared.contains(.screenRecording)
-            }
-        }
+        let wanted = Set(declared.compactMap(PermissionNeed.init))
+        return PermissionNeed.allCases.filter(wanted.contains)
     }
 
     static func withheld(accessibility: PermissionState, fullDisk: PermissionState,
@@ -37,17 +32,16 @@ enum PermissionSummary {
     /// triangle is about a module that can do nothing, and this is about every
     /// module the gap reaches — the Full Disk ones do work, and they find less.
     static func affected(by withheld: [PermissionNeed]) -> Int {
-        ModuleRegistry.all.filter { descriptor in
-            ModuleHost.shared.isEnabled(descriptor)
-                && descriptor.moduleMetadata.permissions.contains { declared in
-                    withheld.contains { need in
-                        switch need {
-                        case .fullDiskAccess: return declared == .fullDisk
-                        case .accessibility: return declared == .accessibility
-                        case .screenRecording: return declared == .screenRecording
-                        }
-                    }
-                }
+        affected(by: withheld, among: ModuleRegistry.all
+            .filter { ModuleHost.shared.isEnabled($0) }
+            .map { $0.moduleMetadata.permissions })
+    }
+
+    /// How many of the given modules' declared lists reach a withheld gate.
+    static func affected(by withheld: [PermissionNeed],
+                         among declared: [[ModulePermission]]) -> Int {
+        declared.filter { list in
+            list.contains { PermissionNeed($0).map(withheld.contains) ?? false }
         }.count
     }
 }

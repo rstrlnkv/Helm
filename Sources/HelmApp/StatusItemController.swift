@@ -3,18 +3,20 @@ import Combine
 import HelmContract
 import HelmRuntime
 import HelmUI
+import HelmAppStrings
 
 /// Owns the single `NSStatusItem`. `StatusPlan` decides which enabled module it
 /// reflects and whether the ring moves; left click toggles the shared panel,
-/// right click shows Settings/Quit.
+/// right click shows the menu `StatusMenuBuilder` builds: Settings, edit panel,
+/// the live modules by sidebar section, Quit.
 @MainActor final class StatusItemController: NSObject {
     private let host: ModuleHost
     private let statusItem: NSStatusItem
     private var hostCancellable: AnyCancellable?
     private var moduleCancellables: Set<AnyCancellable> = []
-    private var styleObserver: NSObjectProtocol?
+    /// The icon's two reasons to be drawn again: the style and the order.
+    private var refreshObservers: [NSObjectProtocol] = []
     private var openSettingsObserver: NSObjectProtocol?
-    private var orderObserver: NSObjectProtocol?
 
     private lazy var panel = HelmPanel(host: host)
     private lazy var settingsWindow = SettingsWindow(host: host)
@@ -29,32 +31,28 @@ import HelmUI
             button.action = #selector(statusItemClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             // The menu-bar button is the only entrance to Helm, and an image
-            // with no description is an unnamed button among twenty others:
-            // VoiceOver could not find the app at all.
+            // with no description is an unnamed button VoiceOver cannot find.
             button.setAccessibilityLabel("Helm")
             button.toolTip = "Helm"
         }
 
+        // `@Published` publishes in `willSet`: `enabledModules` and the icon
+        // read `host.live`, which still holds the old set inside the sink. One
+        // main-queue hop lets the write land first, so both read the new set.
         hostCancellable = host.$live
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.resubscribeToModules() }
-        styleObserver = NotificationCenter.default.addObserver(
-            forName: .helmMenuBarStyleChanged, object: nil, queue: .main
-        ) { [weak self] _ in
-            guard let self else { return }
-            Task { @MainActor in self.refreshIcon() }
-        }
+        // The style changing redraws the icon, and so does the order:
         // `refreshIcon` hands `StatusPlan.choose` the modules in the user's
-        // order, read at call time — so a reorder changes the answer while
-        // nothing asks for it again. Latent today: `KeepAwakeDescriptor` is the
-        // only descriptor that overrides `statusAppearance`, so the fallback to
-        // the first tinted module finds it whatever the order. It stops being
-        // latent the day a second module tints the icon, and that is not the
-        // day to remember this.
-        orderObserver = NotificationCenter.default.addObserver(
-            forName: .helmModuleOrderChanged, object: nil, queue: .main
-        ) { [weak self] _ in
-            guard let self else { return }
-            Task { @MainActor in self.refreshIcon() }
+        // order, read at call time, so a reorder can change the answer (the
+        // first tinted module wins) while nothing else asks for it again.
+        refreshObservers = [.helmMenuBarStyleChanged, .helmModuleOrderChanged].map { name in
+            NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { [weak self] _ in
+                guard let self else { return }
+                Task { @MainActor in self.refreshIcon() }
+            }
         }
         openSettingsObserver = NotificationCenter.default.addObserver(
             forName: .helmOpenSettings, object: nil, queue: .main
@@ -69,12 +67,12 @@ import HelmUI
     private func resubscribeToModules() {
         moduleCancellables.removeAll()
         for live in host.enabledModules {
-            // Only a module that tints the icon has anything to say here.
-            guard let changes = live.descriptor.statusChanges(live.vm) else { continue }
+            // A module with no `statusChanges` has nothing to say here.
+            guard let changes = live.statusChanges() else { continue }
             changes
-                // objectWillChange fires BEFORE the property is written, so
-                // refreshing inline read the previous state — the countdown tick
-                // was never started and nothing refreshed it afterwards.
+                // objectWillChange fires before the property is written, so
+                // refreshing inline would read the previous state and never
+                // start the countdown tick.
                 .sink { [weak self] _ in
                     Task { @MainActor in self?.refreshIcon() }
                 }
@@ -84,8 +82,8 @@ import HelmUI
     }
 
     private var lastIconKey: String?
-    /// Drives the countdown ring: modules only emit on state changes, so the
-    /// arc needs its own tick while a timer is running.
+    /// Drives the countdown ring and its text: modules only emit on state
+    /// changes, so both need their own tick while a timer is running.
     private lazy var timerTick = RepeatingTick(interval: 1) { [weak self] in self?.refreshIcon() }
     /// Drives a spin, which is thirty frames a second for about a second — far
     /// faster than the countdown, and armed only while a spin is live. It stops
@@ -101,7 +99,7 @@ import HelmUI
         // with a countdown, else the newest running spin, else the first tint,
         // else the first title.
         let appearance = StatusPlan.choose(
-            host.enabledModules.map { $0.descriptor.statusAppearance($0.vm) }, now: now)
+            host.enabledModules.map { $0.statusAppearance() }, now: now)
         let token = appearance.tintToken
         let globalStyle = AppSettings.menuBarIconStyle
         let style = appearance.iconStyle.flatMap(MenuBarIconStyle.init(rawValue:)) ?? globalStyle
@@ -112,14 +110,13 @@ import HelmUI
         let spinning = StatusPlan.spins(appearance, now: now, reduceMotion: HelmMotion.reduceMotion)
         let frame = spinning ? StatusPlan.frame(spinUntil: appearance.spinUntil, now: now,
                                                 frameCount: MenuBarIcon.frameCount) : nil
-        timerTick.set(active: progress != nil)
+        timerTick.set(active: StatusPlan.wantsSecondTick(appearance))
         // Tied to the frame rather than to `spinning`: what keeps the tick alive
         // is exactly what it has left to draw.
         spinTick.set(active: frame != nil)
-        // Modules emit state on every tick; only redraw when the glyph changes.
+        // A module says nothing for an unchanged payload; redraw only when the glyph or title changes.
         let title = appearance.title
-        // The spin's own colour when it has one, and the module's tint
-        // otherwise — which is what Keep Awake has always drawn with.
+        // The spin's own colour when it has one, and the module's tint otherwise.
         let spinTint = appearance.spinTintToken ?? token
         let key = StatusPlan.redrawKey(style: style.rawValue, size: size.rawValue, tint: token,
                                        progress: progress, title: title, frame: frame,
@@ -158,21 +155,25 @@ import HelmUI
         panel.toggle(relativeTo: button)
     }
 
+    /// The explicit action keeps a panel that is already open on screen.
+    func openPanel() {
+        if !panel.isShown { togglePanel() }
+    }
+
     private func showMenu() {
         guard let button = statusItem.button else { return }
 
-        // Only what is actually running: opening a disabled module's page just
-        // to be told it is disabled is a dead end. The panel already did this.
-        let live = Set(host.enabledModules.map { type(of: $0.descriptor).id.rawValue })
+        // Only what is actually running, as in the panel: opening a disabled
+        // module's page just to be told it is disabled is a dead end.
+        let live = Set(host.enabledModules.map { $0.descriptor.idRaw })
         // The person's own arrangement, not the category enum's: they compose
-        // the sidebar, and a menu of the same nine modules that disagreed with
-        // it would make the arrangement a setting that only half applies.
-        let layout = SidebarLayoutStore.read(from: AppSettings.store,
-                                             registry: SidebarLayoutStore.registry())
+        // the sidebar, and a menu of the same modules that disagreed with it
+        // would make the arrangement a setting that only half applies.
+        let layout = SidebarLayoutStore.current()
         let groups = layout.sections.map { section in
             StatusMenuBuilder.Group(entries: section.modules
                 .filter { live.contains($0) }
-                .compactMap { id in ModuleRegistry.all.first { $0.idRaw == id } }
+                .compactMap { id in ModuleRegistry.descriptor(id) }
                 .map { StatusMenuBuilder.Entry(id: $0.idRaw,
                                                title: $0.moduleMetadata.name,
                                                symbol: $0.moduleMetadata.sfSymbol) })
@@ -188,20 +189,15 @@ import HelmUI
             editWidgets: #selector(editWidgets))
 
         // Hand placement to the status item: popUp(at:) with a hand-computed
-        // point stopped fitting once the module entries were added, and the menu
-        // opened scrolled (its first item pushed off-screen).
+        // point opens a long menu scrolled, its first item off-screen.
         statusItem.menu = menu
         button.performClick(nil)
         statusItem.menu = nil
     }
 
-    /// Opens the panel if it is closed, then asks it to arrange itself.
-    ///
-    /// Not `togglePanel()`: the panel is shut while its own menu is up, but a
-    /// toggle would close it in whatever case it was not — and «edit» would
-    /// then mean «put it away».
+    /// Opens the panel, then asks it to arrange itself.
     @objc private func editWidgets() {
-        if !panel.isShown { togglePanel() }
+        openPanel()
         NotificationCenter.default.post(name: .helmPanelEditRequested, object: nil)
     }
 
@@ -216,6 +212,11 @@ import HelmUI
     /// Open Settings focused on a module (panel utility rows pass an id).
     func showSettings(module moduleID: String?) {
         settingsWindow.show(selecting: moduleID)
+    }
+
+    /// Open Settings on exactly this page (`LaunchPage`).
+    func showSettings(page: SettingsSelection) {
+        settingsWindow.show(page: page)
     }
 
     @objc private func quit() {

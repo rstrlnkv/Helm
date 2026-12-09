@@ -1,22 +1,20 @@
 import XCTest
+import HelmTestSupport
 @testable import Module_Disk_Engine
 
 /// A scan nobody is watching stops at an application's database; a scan
 /// somebody asked for measures it.
 ///
-/// The asymmetry is the point. On 2026-08-03 a background scan walked into
-/// `~/Pictures/Photos Library.photoslibrary` and macOS raised a consent dialog
-/// that waited at an empty desk. But this module's whole answer is where the
-/// space went, and a photo library is often the largest thing on the volume —
-/// so the refusal belongs to the unattended walk alone, and both halves need a
-/// test or the next person will "simplify" one of them away.
+/// Walking into a photo library raises a macOS consent dialog, which nobody is
+/// there to answer during a background scan. But a photo library is often the
+/// largest thing on the volume, so the refusal belongs to the unattended walk
+/// alone, and both halves are held.
 final class UnattendedWalkStopsAtLibrariesTests: XCTestCase {
     private var fixture: URL!
 
     override func setUpWithError() throws {
         let fm = FileManager.default
-        fixture = fm.temporaryDirectory
-            .appendingPathComponent("helm-library-walk-\(UUID().uuidString)")
+        fixture = scratchDirectory("library-walk")
         try fm.createDirectory(at: fixture.appendingPathComponent("Photos.photoslibrary/originals"),
                                withIntermediateDirectories: true)
         try fm.createDirectory(at: fixture.appendingPathComponent("Work"),
@@ -24,10 +22,6 @@ final class UnattendedWalkStopsAtLibrariesTests: XCTestCase {
         try Data(count: 200_000).write(
             to: fixture.appendingPathComponent("Photos.photoslibrary/originals/IMG_0001.heic"))
         try Data(count: 50_000).write(to: fixture.appendingPathComponent("Work/notes.txt"))
-    }
-
-    override func tearDownWithError() throws {
-        try? FileManager.default.removeItem(at: fixture)
     }
 
     private func library(in tree: DiskNode) -> DiskNode? {

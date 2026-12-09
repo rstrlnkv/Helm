@@ -1,14 +1,11 @@
 # The gates
 
-Five types answer five different questions about where a path may be reached,
-and four of them are about reading or removing. The fifth is about writing, and
-it is the only one, which is why it reads differently from its neighbours: it
-answers *may Helm write this path*, over one file the user owns and Helm did not
-create. This is the list of who asks which:
+Four types answer four different questions about where a path may be reached.
+This is the list of who asks which:
 
 ```bash
 command grep -rn --include='*.swift' \
-  -oE '(RemovableScope|UserFileScope|WatchScope|ScanRoot|SSHFileScope)\.[a-zA-Z]+' Sources/
+  -oE '(RemovableScope|UserFileScope|WatchScope|ScanRoot)\.[a-zA-Z]+' Sources/
 ```
 
 `RemovableScope` (`Sources/HelmRuntime/RemovableScope.swift`) asks what belongs to an
@@ -24,19 +21,14 @@ sed -n '/private static func roots/,/^    }/p' Sources/HelmRuntime/RemovableScop
 (`Sources/Modules/Autopilot/Engine/Logic/WatchScope.swift`) is Autopilot's own and asks
 where an unattended folder rule may reach. `ScanRoot` (`Sources/HelmRuntime/ScanRoot.swift`)
 asks where a read nobody is watching may begin and how far it may descend. The doc comments
-of `WatchScope`, `ScanRoot` and `SSHFileScope` say what the others cannot answer.
-
-`SSHFileScope` (`Sources/Modules/Hosts/Engine/Logic/SSHFileScope.swift`) asks whether Helm
-may **write** a path, and it exists because Hosts & Keys is the one module that edits a
-file the user wrote by hand; `mayWrite(_:home:under:)` is the whole gate.
+of `WatchScope` and `ScanRoot` say what the others cannot answer.
 
 Paths reach `RemovableScope` and `UserFileScope` through
 `Sources/HelmRuntime/PathCanonical.swift`, which resolves symlinked ancestors and leaves
-the leaf alone, so a stale alias is trashed rather than chased. `ScanRoot` and the
-deciding check of `SSHFileScope` use its `resolvingWholePath`, which resolves the leaf
-too, because they read or write what the path points at rather than remove the name
-(`PathCanonical.swift` says why for reading, `SSHFileScope`'s doc comment for writing). `WatchScope` canonicalises on its own, resolving the
-whole path, leaf included, as far as it exists. `PathCanonical.ancestryIdentity(of:)` returns the device-and-inode chain that
+the leaf alone, so a stale alias is trashed rather than chased. `ScanRoot` uses its
+`resolvingWholePath`, which resolves the leaf too, because it reads what the path points
+at rather than removing the name (`PathCanonical.swift` says why). `WatchScope` canonicalises on its own, resolving the
+whole path, leaf included, as far as it exists. `PathCanonical.ancestryIdentity(of:)` returns the device and inode of the directory the resolved parent chain leads to, which
 `Sources/HelmRuntime/HelmTrash.swift` re-reads immediately before each move.
 
 `UserFileScope` compares a path against its protected prefixes in **both** spellings,
@@ -62,3 +54,24 @@ re-asked: a flag is the wrong question, and a reading that was true when taken i
 evidence at the moment of the act. A screenshot's file carries the reading its writer
 took of it, and the path is asked again when the editor opens on it and inside the move
 that sends it to the Trash (ARCHITECTURE.md § Screenshots).
+
+Reading a path by opening it and asking the descriptor (`open` and `F_GETPATH`, the way
+`Sources/Modules/Autopilot/Engine/FolderReader.swift` reads a level it already holds
+open) is not the *shared* reading of a path: it is refused where only a
+lookup is answered, and it costs 9.4 µs against 1.1 µs for the string form (DEC-1a).
+A `GatedPath` type, a path that carries the proof
+of the gate it passed, is deferred by the owner until the first removal defect.
+
+## Permissions
+
+`PermissionCheck.probeURLs` (`Sources/HelmRuntime/PermissionCheck.swift`) probes Full
+Disk Access by reading protected files, one byte each (`canRead`). The doc comments
+there hold the reasons: the probe is a read, since a write is refused even where access
+is granted; every entry is a file, never a directory, since opening a directory throws
+whatever the grant; and the entry that is on every Mac and gated by this grant alone, the
+system-wide `TCC.db`, is asked first. The probe runs off the thread that draws:
+`PermissionCheck.fullDiskAccess` hops through `offTheCooperativePool`, and the settings page, the panel and
+`PermissionAudit` read it through the trackers or that call, never inline. What a declared permission stands behind
+(`.fullDisk`, `.accessibility`, `.screenRecording` to a `PermissionNeed`, `.adminHelper` to none) is one mapping,
+`PermissionNeed.init?(_:)` in `Sources/HelmRuntime/PermissionNeed.swift`; the settings page and the panel both count
+what is withheld through it.

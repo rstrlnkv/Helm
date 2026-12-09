@@ -28,18 +28,15 @@ public struct WatchedFolder: Codable, Equatable, Identifiable, Sendable {
 
     /// The rules that would actually run: a folder switched off runs none of
     /// them, whatever each rule's own switch says.
-    public var activeRules: [Rule] { enabled ? rules : [] }
+    var activeRules: [Rule] { enabled ? rules : [] }
 
     /// This folder as a dry run of one rule has to see it: the whole list, in
     /// the order it is read, with the rule being written in its own place and
     /// switched on.
     ///
-    /// **A dry run of one rule alone answers a question nobody asked.** The
-    /// editor used to send a folder holding a single rule, with a comment saying
-    /// a rule above it would otherwise take the files — which is true, and is
-    /// the answer rather than the problem: first match wins, so a narrow rule
-    /// written below a broad one is offered files it will never get, lights up
-    /// with matches, and does nothing for ever after.
+    /// **A dry run of one rule alone answers a question nobody asked.** First
+    /// match wins, so a narrow rule below a broad one would light up with
+    /// matches it will never get.
     ///
     /// The rule is switched on because the dry run is what the switch is decided
     /// from; every other rule keeps the switch the person gave it, because a rule
@@ -60,8 +57,8 @@ public struct WatchedFolder: Codable, Equatable, Identifiable, Sendable {
 }
 
 /// What a sweep did, per folder.
-public struct SweepReport: Codable, Equatable, Sendable {
-    public let folderID: String
+public struct SweepReport: Equatable, Sendable {
+    let folderID: String
     public let examined: Int
     public let acted: Int
     public let refused: Int
@@ -71,7 +68,7 @@ public struct SweepReport: Codable, Equatable, Sendable {
     /// permission, and the person is owed which.
     public let folder: FolderState
 
-    public init(folderID: String, examined: Int, acted: Int, refused: Int, failed: Int,
+    init(folderID: String, examined: Int, acted: Int, refused: Int, failed: Int,
                 folder: FolderState = .read) {
         self.folderID = folderID
         self.examined = examined

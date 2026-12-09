@@ -1,22 +1,16 @@
 import XCTest
 @testable import Module_Disk_Engine
 
-/// Trashing a folder invalidates the tree — but re-walking a whole disk to
-/// learn something we already know (those bytes are gone) costs a minute.
-/// Pruning applies the deletion to the tree we have.
+/// Pruning applies a removal to the tree in hand, since re-walking a whole disk
+/// to learn that those bytes are gone costs a minute.
 final class DiskTreePruneTests: XCTestCase {
-    private func entry(_ path: String, _ bytes: Int, _ children: [DiskEntry] = []) -> DiskEntry {
-        DiskEntry(name: (path as NSString).lastPathComponent, path: path, bytes: bytes,
-                  isDirectory: !children.isEmpty, noAccess: false, children: children)
-    }
-
     private var tree: DiskEntry {
         entry("/root", 1000, [
             entry("/root/a", 700, [
-                entry("/root/a/big", 500),
-                entry("/root/a/small", 200),
+                entry("/root/a/big", 500, isDirectory: false),
+                entry("/root/a/small", 200, isDirectory: false),
             ]),
-            entry("/root/b", 300),
+            entry("/root/b", 300, isDirectory: false),
         ])
     }
 

@@ -1,12 +1,14 @@
 import AppKit
 import Foundation
 import HelmRuntime
+import HelmAppStrings
 
 /// Checks the public GitHub repo's latest release and, if newer than the running
 /// build, offers a one-click silent update: it downloads the release `.zip`
 /// itself (self-downloaded → no quarantine, no Gatekeeper prompt), swaps the app
 /// bundle in place, and relaunches. Falls back to opening the release page when
-/// no installable zip asset is present.
+/// this build does not take published builds, when the release has no installable
+/// zip asset, and when it published no digest for that zip.
 @MainActor final class UpdateService: ObservableObject {
     static let shared = UpdateService()
 
@@ -20,23 +22,16 @@ import HelmRuntime
 
     enum InstallState: Equatable {
         case idle, downloading, installing, failed
-        /// The download is not what the release published. A network error and
-        /// a file that does not match are the same red triangle to look at and
-        /// two different things to do about — and only one of them is a reason
-        /// not to press Retry.
+        /// The download is not what the release published. Unlike a network
+        /// error, it is a reason not to press Retry.
         case digestMismatch
     }
 
     /// What the card has to say beyond the three published facts above it.
     ///
-    /// **An enum because it was a state machine with no compiler between its
-    /// halves.** `lastMessage` was a bare `String?` with five values written and
-    /// three read: `"ahead"` and `"available"` were written here and named
-    /// nowhere else in `Sources/`, and `"manual-install"` was read by a branch
-    /// nothing could reach. The two dead ones are gone rather than kept — each
-    /// duplicated a fact the card already had, `aheadOfChannel` and `available`
-    /// itself — and the three that remain cannot now be misspelled on one side
-    /// of the pair.
+    /// An enum, so the writer and the reader cannot disagree on a spelling.
+    /// "Ahead" and "available" are not notes: `aheadOfChannel` and `available`
+    /// already carry them.
     enum Note: Equatable {
         case upToDate
         case checkFailed
@@ -51,39 +46,47 @@ import HelmRuntime
         case cannotReplaceItself
     }
 
-    @Published private(set) var available: Release?
+    /// Settable from the module so a test can stand an offer in place before `decline`.
+    @Published var available: Release?
     /// What the channel's newest release is, when the running build is a
     /// prerelease ahead of it. Nil in every other state, including while an
     /// update is on offer.
     @Published private(set) var aheadOfChannel: String?
     @Published private(set) var checking = false
     @Published private(set) var installState: InstallState = .idle
+    /// The version the last self-update was reaching for when it did not finish,
+    /// read from the handoff note at launch (`UpdateHandoff.reportAtLaunch`).
+    /// Kept apart from `note`: every check clears that, and this is true of the
+    /// whole launch. Nil when the last update, or none, finished.
+    @Published var unfinishedUpdate: String?
     /// A short status for the settings row after a manual check (nil = idle).
     @Published private(set) var note: Note?
 
-    /// The singleton is one state of this type, and every other state was
-    /// unreachable from any harness — which is why the card shipped with a
-    /// branch nothing could draw. Nothing in the app calls this; `shared` is
-    /// what the app uses, and a service in a named state is what a test needs.
-    init(available: Release? = nil, installState: InstallState = .idle,
-         aheadOfChannel: String? = nil, note: Note? = nil,
-         notices: AutomationNoticePort = SystemAutomationNotice(area: UpdateService.logArea),
-         store: NamespacedStore = AppSettings.store) {
-        self.available = available
-        self.installState = installState
-        self.aheadOfChannel = aheadOfChannel
-        self.note = note
+    /// What asks GitHub: one request, one answer. The app's is `URLSession`; a test
+    /// passes a feed it can hold and release.
+    typealias Feed = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+
+    /// The app's one instance is `shared`; a test passes its own notice port, store,
+    /// feed and the backing the channel is kept in.
+    init(notices: AutomationNoticePort = SystemAutomationNotice(area: UpdateService.logArea),
+         store: NamespacedStore = AppSettings.store,
+         feed: @escaping Feed = { try await URLSession.shared.data(for: $0) },
+         channelBacking: KeyValueStore = UserDefaults.standard) {
         self.notices = notices
         self.store = store
+        self.feed = feed
+        self.channelBacking = channelBacking
     }
+
+    private let feed: Feed
+    /// Where the channel is kept: the bare `updateChannel` key, app-wide.
+    private let channelBacking: KeyValueStore
 
     /// Where the two stamps this service keeps are written — when it last
     /// looked, and what it last said out loud.
     ///
     /// **Injected, because a test that drives the announcement writes one of
-    /// them.** `UserDefaults.standard` is the shared test domain that had
-    /// accumulated 3028 keys, and a default naming the app's own store makes
-    /// every forgetful construction a test that leaves something behind. Pass
+    /// them**, and `UserDefaults.standard` is shared by every test. Pass
     /// `AppSettings.store.over(InMemoryKeyValueStore())` from a test: the
     /// namespace stays the app's, the backing does not.
     private let store: NamespacedStore
@@ -95,38 +98,24 @@ import HelmRuntime
     private let notices: AutomationNoticePort
 
     /// One task, replaced rather than accumulated: the permission prompt can
-    /// stand for minutes, and the only thing that can arrive behind it is the
-    /// next day's check — which macOS would answer with the same standing
-    /// decision anyway.
+    /// stand for minutes, and what arrives behind it is the next day's check,
+    /// which macOS answers with the same standing decision.
     private var noticeTask: Task<Void, Never>?
 
     /// The tag last said out loud, so the daily check does not say it again.
     /// The tag as published, never a parsed version: see `UpdateNews.version`.
     static let lastAnnouncedKey = "lastAnnouncedUpdate"
 
-    /// The release cannot be installed from inside Helm, and the browser has
-    /// been sent to the page instead.
+    /// The release cannot be installed from inside Helm, or this build cannot
+    /// be replaced by a published bundle, and the browser has been sent to the
+    /// page instead.
     ///
     /// **The offer goes with it.** The card asks about `available` before it
-    /// asks about the note, so leaving the release in place kept «Update ready»
-    /// and «Update & Relaunch» on screen while a browser opened by itself — the
-    /// exact reading the note was written to prevent. The offer is not on offer
-    /// any more: Helm has just declined to take it.
-    func noteManualInstall() {
+    /// asks about the note, so a release left in place would keep «Update &
+    /// Relaunch» on screen while a browser opened by itself.
+    func decline(_ note: Note) {
         installState = .idle
-        note = .manualInstall
-        available = nil
-    }
-
-    /// This build cannot be replaced by a published bundle, and the browser has
-    /// been sent to the page instead.
-    ///
-    /// **The offer goes with it**, for the reason `noteManualInstall` gives: the
-    /// card asks about `available` before it asks about the note, so a release
-    /// left standing keeps «Update & Relaunch» on screen over a refusal.
-    func noteCannotReplaceItself() {
-        installState = .idle
-        note = .cannotReplaceItself
+        self.note = note
         available = nil
     }
 
@@ -150,13 +139,17 @@ import HelmRuntime
         let stored = store.int(Self.lastCheckKey, default: 0)
         if let last = UpdateCheck.lastChecked(stored: stored, now: now),
            now.timeIntervalSince(last) <= 24 * 3600 { return }
-        // The stamp is written by `performCheck` once it has an answer. Written
-        // here it recorded the attempt, so a launch with no network still said
-        // "checked just now" — and a manual check never moved the date at all.
+        // The stamp is written by `performCheck` once it has an answer, so a
+        // launch with no network does not say "checked just now", and a manual
+        // check moves the date too.
         Task { await performCheck(manual: false) }
     }
 
     func checkNow() { Task { await performCheck(manual: true) } }
+
+    /// The newest manual check, so only it clears `checking`: an older one that
+    /// finishes late must not stop the spinner of the one still waiting.
+    private var manualChecks = LatestRequest()
 
     /// How often the day's check is given a chance to happen. Not how often it
     /// happens — `checkOnLaunch` still refuses inside 24 hours.
@@ -164,15 +157,12 @@ import HelmRuntime
 
     /// Look now, and go on looking.
     ///
-    /// **Launch was the only moment there was**, and this is a menu-bar app: it
-    /// is launched at login and then runs for weeks. A check that happens once
-    /// per launch, in a process that is not restarted, is a check that happens
-    /// once — and the banner behind it would have been dead for exactly the
-    /// people who never quit Helm.
+    /// A menu-bar app is launched at login and then runs for weeks, so a check
+    /// at launch alone would happen once.
     ///
-    /// The tick is hourly and the daily guard is left where it was, in
-    /// `checkOnLaunch`: an hourly *tick* and a daily *check* is one rule in one
-    /// place, where two intervals agreeing with each other would be two.
+    /// The tick is hourly and the daily guard stays in `checkOnLaunch`: an
+    /// hourly tick and a daily check is one rule in one place, where two
+    /// intervals agreeing with each other would be two.
     func startChecking() {
         checkOnLaunch()
         let tick = RepeatingTick(interval: Self.recheckEvery) { [weak self] in
@@ -200,24 +190,21 @@ import HelmRuntime
     func downloadAndInstall() {
         // Retry after a failure must work: only an in-flight download/install blocks.
         guard let rel = available, installState != .downloading, installState != .installing else { return }
-        // `Installer.installZip` refuses this swap too, and must go on refusing
-        // — it is the guard that stands over the bundle actually downloaded.
-        // Asked here, it costs nothing and there is still somebody to tell: a
-        // dev build otherwise fetched the whole asset and hashed it before
-        // being told, at every press, and read the refusal as «install failed».
+        // `Installer.installZip` refuses this swap too, and must go on refusing:
+        // it is the guard over the bundle actually downloaded. Asked here, it
+        // costs nothing, spares a download and a hash, and gets its own words
+        // rather than «install failed».
         guard AppBuild.takesPublishedBuilds else {
             HelmLog.shared.warn("update", "this build is not \(AppBuild.releaseIdentifier) — manual install")
-            noteCannotReplaceItself()
+            decline(.cannotReplaceItself)
             NSWorkspace.shared.open(rel.pageURL)
             return
         }
         guard let zip = rel.zipURL else {
-            // The other silent path, and the same repair: a release with no
-            // installable asset opened a browser and changed no state at all,
-            // so the card went on offering to install what it had just sent
-            // somebody else to fetch.
+            // A release with no installable asset: decline, so the card stops
+            // offering to install what the browser was just sent to fetch.
             HelmLog.shared.warn("update", "no installable asset for \(rel.version) — manual install")
-            noteManualInstall()
+            decline(.manualInstall)
             NSWorkspace.shared.open(rel.pageURL)
             return
         }
@@ -227,7 +214,16 @@ import HelmRuntime
                 var req = URLRequest(url: zip)
                 req.setValue("Helm", forHTTPHeaderField: "User-Agent")
                 let (tmp, resp) = try await URLSession.shared.download(for: req)
-                guard (resp as? HTTPURLResponse)?.statusCode == 200 else { installState = .failed; return }
+                // `download` leaves the file in the temporary directory for the
+                // caller to remove, so every way out removes it (the installer
+                // has usually done so already; a second removal is harmless).
+                defer { try? FileManager.default.removeItem(at: tmp) }
+                let status = (resp as? HTTPURLResponse)?.statusCode
+                guard status == 200 else {
+                    HelmLog.shared.warn("update", "download answered HTTP \(status.map(String.init) ?? "none") for \(zip.lastPathComponent)")
+                    installState = .failed
+                    return
+                }
                 // Nothing is swapped in silently without the digest the release
                 // published for this exact asset. No digest, or the wrong one,
                 // and the user gets the release page instead — the updater
@@ -239,20 +235,19 @@ import HelmRuntime
                     // The browser opening on its own, with the row still saying
                     // "update available", reads as the button having done
                     // nothing. Say why before the window goes away.
-                    noteManualInstall()
+                    decline(.manualInstall)
                     NSWorkspace.shared.open(rel.pageURL)
                     return
                 }
-                // Measured whichever way the comparison goes: a mismatch did the
-                // same hashing a match did, and the hash loop is the one place in
-                // the updater that reads a whole file. This is the pool defect's
-                // own scene — 1204 MB of growth hashing a 1200 MB file before the
-                // `autoreleasepool` went inside the `while` (ARCHITECTURE.md
-                // § Module pattern) — and until now it ran unattended with no label, so a
-                // silent update check could only ever appear in the trail as
-                // growth between two `idle` readings.
-                let digestMatches = HelmActivity.phase("update.digest") {
-                    ReleaseDigest.matches(fileAt: tmp, expected: expected)
+                // Measured whichever way the comparison goes: a mismatch does the
+                // same hashing a match does, and the hash loop is the one place in
+                // the updater that reads a whole file, a bulk read with its
+                // `autoreleasepool` inside the loop
+                // (Architecture/ModulePattern.md § Bulk reads). Labelled, so the
+                // memory trail can name it.
+                // Off the main actor: hashing a whole file is a blocking read.
+                let digestMatches = await HelmActivity.phase("update.digest") { @Sendable in
+                    await offTheCooperativePool { ReleaseDigest.matches(fileAt: tmp, expected: expected) }
                 }
                 HelmLog.shared.memory("update.digest")
                 guard digestMatches else {
@@ -261,7 +256,7 @@ import HelmRuntime
                     return
                 }
                 installState = .installing
-                try Installer.installZip(at: tmp, expectedVersion: rel.version)  // terminates on success
+                try await Installer.installZip(at: tmp, expectedVersion: rel.version)  // terminates on success
             } catch {
                 HelmLog.shared.failure("update", "install failed", error)
                 installState = .failed
@@ -270,36 +265,50 @@ import HelmRuntime
     }
 
     /// Update channel, persisted app-wide (not a module setting).
-    static var channel: UpdateCheck.Channel {
+    var channel: UpdateCheck.Channel {
         get {
-            UpdateCheck.Channel.stored(UserDefaults.standard.string(forKey: "updateChannel"))
+            UpdateCheck.Channel.stored(channelBacking.object(forKey: "updateChannel") as? String)
         }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: "updateChannel") }
+        set { channelBacking.set(newValue.rawValue, forKey: "updateChannel") }
     }
 
     /// Switching channels re-checks immediately: a dev opt-in should surface a
     /// prerelease at once, and opting back out must drop a prerelease offer.
     func setChannel(_ channel: UpdateCheck.Channel) {
-        guard channel != Self.channel else { return }
-        Self.channel = channel
+        guard channel != self.channel else { return }
+        self.channel = channel
         available = nil
         aheadOfChannel = nil
         checkNow()
     }
 
     private func performCheck(manual: Bool) async {
-        if manual { checking = true; note = nil }
-        defer { checking = false }
+        var token = 0
+        if manual {
+            token = manualChecks.take()
+            checking = true
+            note = nil
+        }
+        defer { if manual, manualChecks.isLatest(token) { checking = false } }
 
-        let channel = Self.channel
+        let channel = self.channel
         var req = URLRequest(url: URL(string: channel.endpoint(repo: repo))!)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("Helm", forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 15
 
         do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse else { return }
+            let (data, resp) = try await feed(req)
+            guard let http = resp as? HTTPURLResponse else {
+                HelmLog.shared.warn("update", "check got no HTTP answer (\(channel.rawValue))")
+                return
+            }
+            // The channel was switched while this was in flight: the answer is
+            // for the channel left, and `setChannel` has already dropped its offer.
+            guard channel == self.channel else {
+                HelmLog.shared.info("update", "dropped an answer for \(channel.rawValue) — the channel changed")
+                return
+            }
             // What the response MEANS is decided by the unit-tested core.
             // Beta reads a single release; dev reads the list of releases.
             let build = AppBuild.buildNumber.flatMap { Int($0) }
@@ -323,8 +332,7 @@ import HelmRuntime
                 HelmLog.shared.info("update", "ahead of \(channel.rawValue) (newest \(newest))")
                 available = nil
                 aheadOfChannel = newest
-                // No note: `aheadOfChannel` is the fact, and a second spelling
-                // of it was written here and read nowhere.
+                // No note: `aheadOfChannel` is the fact.
                 note = nil
             case .error:
                 HelmLog.shared.warn("update", "check failed (HTTP \(http.statusCode), \(channel.rawValue))")
@@ -343,13 +351,13 @@ import HelmRuntime
                                     notes: r.notes)
                 // No note either: the offer itself is what the card draws.
                 note = nil
-                // …and the card is the whole of what the offer was, until now:
-                // one view, on the About page, inside a window a menu-bar app
-                // never opens by itself.
+                // The card sits on the About page, in a window a menu-bar app
+                // never opens by itself, so the offer is also announced.
                 tellSomebodyAboutIt(r.version, startedByHand: manual)
             }
         } catch {
-            if manual { note = .checkFailed }
+            HelmLog.shared.failure("update", "check failed (\(channel.rawValue))", error)
+            if manual, channel == self.channel { note = .checkFailed }
         }
     }
 
@@ -360,10 +368,9 @@ import HelmRuntime
     /// reaching it through `performCheck` would need GitHub.
     ///
     /// **The stamp is written when the banner was actually posted, and only
-    /// then.** A refusal from macOS is not an announcement, and recording one as
-    /// if it were means the person who grants Helm notifications tomorrow is
-    /// never told about the release that was waiting for them — the silence
-    /// would have spent itself against a permission dialog nobody answered.
+    /// then.** A refusal from macOS is not an announcement: the person who
+    /// grants Helm notifications tomorrow must still be told about the release
+    /// that was waiting for them.
     func tellSomebodyAboutIt(_ version: String, startedByHand: Bool) {
         let told = store.object(Self.lastAnnouncedKey) as? String
         guard let saying = UpdateNews.version(toAnnounce: version,
@@ -377,10 +384,8 @@ import HelmRuntime
             switch await NoticeChannel.tell(port, words) {
             case .posted:
                 self.store.set(saying, for: Self.lastAnnouncedKey)
-                // English outright, like every other line in this file: the log
-                // is read by whoever is diagnosing a Mac, which is not always
-                // the person whose Mac it is. A version is not a name, so it is
-                // free of `Redact`.
+                // English, like every log line. A version is not a name, so it
+                // is free of `Redact`.
                 HelmLog.shared.info(Self.logArea, "told about \(saying)")
             case .notAllowed:
                 HelmLog.shared.info(Self.logArea,

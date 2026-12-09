@@ -3,13 +3,10 @@ import XCTest
 
 /// A letter may become a letter. It may not become a mark.
 ///
-/// Opening the key table up so `,` could be read as `б` (`96afdc45`) gave every
-/// letter its key in the other direction too — and some of those keys type
-/// punctuation. Measured on this Mac: `дфых` translates to `las[`, `срфех` to
-/// `chat[`, and `NSSpellChecker` accepts both as English words, because a
-/// trailing mark does not trouble it. So the verdict, which asks only «is the
-/// translation a word», would rewrite somebody's word into one with a bracket
-/// on the end.
+/// The key table reads `,` as `б`, so every letter has its key in the other
+/// direction too, and some of those keys type punctuation: `дфых` translates to
+/// `las[`, `срфех` to `chat[`, and `NSSpellChecker` accepts both as English
+/// words.
 ///
 /// The rule is asymmetric on purpose. A mark becoming a letter is the whole
 /// repair — `cgfcb,j` → `спасибо`, where the comma key was pressed for `б`. A
@@ -22,7 +19,7 @@ final class ALetterNeverBecomesAMarkTests: XCTestCase {
                              validAsTyped: false, validTranslated: true, exceptions: [])
     }
 
-    /// The two measured cases.
+    /// The two cases.
     func testALetterTurningIntoAMarkIsRefused() {
         XCTAssertEqual(decide("дфых", "las["), .leave)
         XCTAssertEqual(decide("срфех", "chat["), .leave)
@@ -44,7 +41,7 @@ final class ALetterNeverBecomesAMarkTests: XCTestCase {
         XCTAssertEqual(decide("ghbdtn.", "привет."), .convert("привет."))
     }
 
-    /// **The gesture obeys it too.** `decideForced` skips the dictionary because
+    /// The gesture obeys it too. `decideForced` skips the dictionary because
     /// the person asked for this word by name — but they asked for a word, and
     /// a bracket where a letter was is not what they asked for.
     func testTheGestureRefusesItAsWell() {

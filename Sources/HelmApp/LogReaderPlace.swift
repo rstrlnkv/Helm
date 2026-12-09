@@ -11,47 +11,44 @@ import HelmUI
 /// A scroll view keeps its offset while the content under it changes, and the
 /// line the person was reading is somewhere else: the oldest line leaves the top
 /// of a full tail as a new one arrives, a fold opens, a narrower window wraps
-/// every row above. `TheLogKeepsAReaderWhereTheyWereTests` puts each of those
-/// under a reader in a window on screen.
+/// every row above.
 ///
 /// So the page remembers the line at the top of the view and how far from the
 /// top it was (`anchor`), is told every time a drawn row's place in the content
 /// changes (`rowMoved`), and when it is that line that moved while the view did
 /// not, moves the view by the difference (`holdLine`). Where the rows above are
 /// measured the line stays where it was on screen, with one exception: a line
-/// taller than the room below it is moved by the hold itself (300 pt to 200 pt in
-/// `TheReadersLineLandsWhereItWasTests`, the known gap `log-tall-line`).
+/// taller than the room below it is moved by the hold itself (a known defect,
+/// kept in the defect log).
 ///
 /// **What it can hold, and what it cannot.** A row's place is a reading only
-/// where the rows above it are measured. A card's rows are plain up to
-/// `LogView.lazyAbove` of them, and every height in the page is then a
-/// measurement; above that they are lazy, and the height of what the view has
-/// scrolled past is an estimate, re-made whenever rows are drawn or dropped — a
-/// reader inside such a card is held no better than the estimate allows. The
-/// choice is `LogView`'s, and its doc says what each side costs.
+/// where the rows above it are measured: a reader inside a card larger than
+/// `LogView.lazyAbove` is held no better than the lazy estimate allows. A
+/// launch the page has not drawn takes no height and is no estimate.
 ///
 /// **Only a layout at rest is believed for remembering.** While a change is laid
 /// out the rows report places one after another, so the line is remembered when
-/// every report has been quiet for `quiet` — and a person's scroll is what the
-/// remembering is for, so the line being held is the one remembered after the
-/// last of them.
+/// every report has been quiet for `quiet`, after a person's last scroll.
 ///
 /// **Who holds what.** Follow lit and the view at the end: the scroll view's own
-/// bottom anchor is asked to keep the end, and when the page comes to rest short
-/// of it with nobody having scrolled, the end is asked for again; this holds no
-/// line, because it would keep the top line and leave the end. A change of what is
-/// shown — a level, a module, a search — holds no line either (`forget`): it is a
-/// different page, not the same one moved. Follow lit
-/// and the view not at the end (the person scrolled up; Follow does not go out
-/// when they do), or Follow off: this holds the line. And while Follow *wants* the
-/// end and has not got it (`seeking`: a filter changed, Follow was pressed, the
-/// page has just opened) this holds nothing and asks for the end again after each
-/// quiet period, up to `attempts` times — the first landing is on an estimate when
-/// rows are lazy, and the rows it realised are measured after.
+/// bottom anchor keeps the end, and the end is asked for again when the page
+/// rests short of it with nobody having scrolled; no line is held, or the top
+/// line would be kept and the end left. A change of what is shown holds no line
+/// either (`forget`): it is a different page. Follow lit and the view not at the
+/// end (Follow stays lit when the person scrolls up), or Follow off: this holds
+/// the line. While Follow wants the end and has not got it (`seeking`) this
+/// holds nothing and asks for the end again after each quiet period, up to
+/// `attempts` times, since a landing on lazy rows is an estimate.
 ///
-/// A plain reference type, held in `@State` and never read by a body: what it
-/// remembers changes on every scroll, and a body that read it would be redrawn by
-/// the thing it is trying to keep still.
+/// **Earlier launches** are asked for from rest, never from `scrolled`, and only
+/// when something holds the view as they enter above it: a line remembered
+/// (`holdLine` moves the view by the shift), or Follow lit at the end, where
+/// the scroll view's bottom anchor keeps the end (`askForEarlierLaunches`;
+/// Architecture/DiagnosticsLog.md § The log pane).
+///
+/// A plain reference type, held in the page's `@State` and never read by a
+/// body: what it remembers changes on every scroll, and a body that read it
+/// would be redrawn by the thing it is trying to keep still.
 @MainActor
 final class LogReaderPlace {
     /// What the scroll view reports, in the content's own coordinates.
@@ -96,13 +93,19 @@ final class LogReaderPlace {
     /// with Follow lit; nil when it was not at the end then.
     private var endTop: CGFloat?
     private var asked = 0
-    private var lastReport = Date.distantPast
-    private var timerPending = false
+    /// The wait for quiet: replaced by every report, so it fires `quiet` after
+    /// the last one, once per quiet spell.
+    private var quietTimer: AnyObject?
 
-    /// What the page does for the place, set by the page.
+    /// What the page does for the place, set by the page. `drawEarlier` draws at
+    /// least one launch before the oldest one drawn whenever there is one not
+    /// drawn, and writes nothing once every launch is drawn; it is asked by
+    /// `askForEarlierLaunches`, and what it changes the rows report as they are
+    /// laid out.
     var following: () -> Bool = { true }
     var scrollToLine: (LogEntry.ID, CGFloat) -> Void = { _, _ in }
     var scrollToEnd: () -> Void = {}
+    var drawEarlier: () -> Void = {}
 
     private var isAtEnd: Bool { metrics.gap <= Self.endTolerance }
 
@@ -162,26 +165,20 @@ final class LogReaderPlace {
     // MARK: - At rest
 
     private func restart() {
-        lastReport = Date()
-        guard !timerPending else { return }
-        timerPending = true
-        schedule(after: Self.quiet)
-    }
-
-    private func schedule(after delay: TimeInterval) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self else { return }
-            let waited = Date().timeIntervalSince(self.lastReport)
-            if waited < Self.quiet {
-                self.schedule(after: Self.quiet - waited)
-            } else {
-                self.timerPending = false
-                self.atRest()
-            }
+        quietTimer = DelayedWork.schedule(on: .main, after: Self.quiet) { [weak self] in
+            MainActor.assumeIsolated { self?.atRest() }
         }
     }
 
     private func atRest() {
+        settle()
+        askForEarlierLaunches()
+    }
+
+    /// Whether the end is sought, held or the line remembered, once the layout is
+    /// at rest. Several of its roads end in a `return`, which is why the ask for
+    /// earlier launches is not a line at its end but a step after it.
+    private func settle() {
         if following() {
             if seeking {
                 if isAtEnd {
@@ -219,18 +216,31 @@ final class LogReaderPlace {
         capture()
     }
 
+    /// **The only road to `drawEarlier`.** The view is within its own height of the
+    /// top of what is drawn (a not-a-number top, height or content reads false:
+    /// nothing is asked), the end is not being sought (`seeking`: the line a launch
+    /// would be added above is not yet a line held), and the view is held as the
+    /// launches enter above it — a line is remembered, or Follow is lit with the
+    /// view at the end. After `settle`, so that a line has been remembered by the
+    /// rest being judged; the roads of `settle` that end in a `return` — the end
+    /// reached, the end given up, the end at rest — are all asked here, and the two
+    /// that ask for the end again are not.
+    private func askForEarlierLaunches() {
+        guard !seeking, metrics.contentHeight > 0, metrics.top <= metrics.visibleHeight,
+              anchor != nil || (following() && isAtEnd) else { return }
+        drawEarlier()
+    }
+
     /// The first drawn row whose top is in the view, and how far that top is from
     /// the view's top. Only the top is tested: a row taller than the view's remaining
-    /// room is chosen too, which is the known gap `log-tall-line`.
+    /// room is chosen too, which is a known defect, kept in the defect log.
     private func capture() {
         let top = metrics.top
-        var best: (id: LogEntry.ID, frame: CGRect)?
-        for (id, frame) in frames where frame.minY >= top - 0.5 {
-            if best == nil || frame.minY < best!.frame.minY { best = (id, frame) }
-        }
+        let best = frames.filter { $0.value.minY >= top - 0.5 }
+            .min { $0.value.minY < $1.value.minY }
         anchor = best.map { found in
-            let distance = found.frame.minY - top
-            let room = metrics.visibleHeight - found.frame.height
+            let distance = found.value.minY - top
+            let room = metrics.visibleHeight - found.value.height
             // With `room` of 1 or less there is no room to be a fraction of, so the
             // fraction is 0 and no division happens. Past that check a not-a-number
             // cannot arise (finite frames); if one did, it reads as the bottom of
@@ -238,7 +248,7 @@ final class LogReaderPlace {
             let fraction = room > 1
                 ? (distance / room).clamped(to: 0...1, whenNotANumber: 1)
                 : 0
-            return (found.id, distance, top, fraction)
+            return (found.key, distance, top, fraction)
         }
     }
 }

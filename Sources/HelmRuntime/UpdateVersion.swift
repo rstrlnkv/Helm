@@ -8,7 +8,7 @@ import Foundation
 public enum UpdateVersion {
     /// "v1.2.3" / "1.2" → [1, 2, 3]; anything from a "-" suffix on is dropped.
     static func parse(_ s: String) -> [Int] {
-        let trimmed = s.hasPrefix("v") || s.hasPrefix("V") ? String(s.dropFirst()) : s
+        let trimmed = withoutV(s)
         // "", "v" and "-" split into nothing: an empty core, which is not newer than any version that has one.
         let core = trimmed.split(separator: "-", maxSplits: 1).first ?? ""
         return core.split(separator: ".").map { Int($0.prefix(while: \.isNumber)) ?? 0 }
@@ -28,7 +28,7 @@ public enum UpdateVersion {
     /// The tag form of versioning.md rule 6: the number after DEV / BETA is a
     /// build number, not a fifth version part, which `parse` would make it.
     public static func buildTag(_ s: String) -> (core: [Int], build: Int)? {
-        let parts = (s.hasPrefix("v") || s.hasPrefix("V") ? String(s.dropFirst()) : s)
+        let parts = withoutV(s)
             .split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 5, ["DEV", "BETA"].contains(parts[3]), let build = unsigned(parts[4])
         else { return nil }
@@ -66,7 +66,7 @@ public enum UpdateVersion {
         guard s.hasPrefix("v"), parts.count == 2, let channel = prereleaseChannel(s) else { return nil }
         let identifiers = parts[1].split(separator: ".", omittingEmptySubsequences: false)
         guard identifiers.count == 2, identifiers[0] == (channel == .dev ? "alpha" : "beta"),
-              let build = canonicalNumber(identifiers[1]), build > 0 else { return nil }
+              let build = canonicalNumber(identifiers[1]) else { return nil }
         let version = parts[0].dropFirst()
         let components = version.split(separator: ".", omittingEmptySubsequences: false)
         let core = components.compactMap(canonicalNumber)
@@ -78,6 +78,10 @@ public enum UpdateVersion {
         guard let first = s.utf8.first, first != 48 || s.utf8.count == 1,
               s.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
         return Int(s)
+    }
+
+    private static func withoutV(_ s: String) -> String {
+        s.hasPrefix("v") || s.hasPrefix("V") ? String(s.dropFirst()) : s
     }
 
     private static func unsigned(_ s: Substring) -> Int? {

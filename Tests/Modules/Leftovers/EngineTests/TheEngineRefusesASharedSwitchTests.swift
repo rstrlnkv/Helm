@@ -1,20 +1,17 @@
 import Foundation
-import HelmContract
 import HelmRuntime
+import HelmTestSupport
 import XCTest
 @testable import Module_Leftovers_Engine
 
 /// **The page withholding the switch is half a guard.**
 ///
-/// `LeftoverActions.available` no longer offers «Turn off» where two files register
-/// one label (`OneLabelIsOneSwitchTests`), and that is a rule about what is *drawn*.
-/// The act is the engine's: a request carrying a label and a path is whatever built
-/// it, and `ARCHITECTURE.md § Removal` is the standing answer to «the view
-/// model already decided». `LaunchLabel.mayBeSwitched` passes both copies of
-/// `com.vendor.updater` — each sits in a LaunchAgents folder and each is named
-/// after its label — so without this the engine would send `launchctl disable
-/// gui/<uid>/com.vendor.updater` for either row, which is the same act on the same
-/// job the scan calls «In use».
+/// `LeftoverActions.available` does not offer «Turn off» where two files
+/// register one label (`OneLabelIsOneSwitchTests`), and that is a rule about
+/// what is *drawn*. The act is the engine's: a request is whatever built it
+/// (Architecture/Removal.md § Removal). `LaunchLabel.mayBeSwitched` passes both
+/// copies of `com.vendor.updater`, so without this the engine would send
+/// `launchctl disable gui/<uid>/com.vendor.updater` for either row.
 ///
 /// The engine asks `LaunchClaims` of the **disk at the press**, not of the list on
 /// screen: a scan is as old as the moment it ran, and this is the reading that
@@ -27,11 +24,8 @@ final class TheEngineRefusesASharedSwitchTests: XCTestCase {
     /// The person's own copy of an agent, and root's alongside it when `shared`.
     ///
     /// **Every port is named at every construction**, so what the engine reads is
-    /// this fixture and never this Mac's own `/Library/LaunchAgents` — the default
-    /// argument is the real filesystem, and a forgetful construction would make the
-    /// answer a fact about whoever runs the suite (CLAUDE.md). The promise was
-    /// written here before anything held it, and `apps:` and `loaded:` were
-    /// defaulting the whole time; `EveryEngineNamesItsPortsTests` holds it now.
+    /// this fixture and never this Mac's own `/Library/LaunchAgents`
+    /// (Architecture/TestsAndMeasurement.md § Fakes; `EveryEngineNamesItsPortsTests`).
     private func files(shared: Bool) -> LeftoversFakeFiles {
         var files = LeftoversFakeFiles()
         files.listing["/Users/x/Library/LaunchAgents"] = ["\(label).plist"]
@@ -43,20 +37,19 @@ final class TheEngineRefusesASharedSwitchTests: XCTestCase {
         return files
     }
 
-    private func send(_ toggle: LeftoversToggle, to engine: LeftoversEngine) async throws {
-        _ = try await engine.transport.send(
-            EngineCommand(name: LeftoversCommand.setDisabled.rawValue,
-                          payload: try JSONEncoder().encode(toggle)))
+    private func send(_ toggle: LeftoversToggle, to engine: LeftoversEngine) async {
+        await engine.setDisabled(toggle)
     }
 
-    /// **The finding, at the port that acts.** Two files, one label, no switch.
+    /// **The guard, at the port that acts.** Two files, one label, no switch.
     func testTheEngineWillNotDisableALabelTwoFilesRegister() async throws {
         let recorder = LeftoversFakeSwitcher()
         let engine = LeftoversEngine(home: home, files: files(shared: true),
                                      apps: LeftoversFakeApps(), loaded: LeftoversFakeLoaded(),
-                                     switcher: recorder)
+                                     switcher: recorder,
+                                     store: freshLeftoversStore())
 
-        try await send(LeftoversToggle(label: label, path: path, disabled: true), to: engine)
+        await send(LeftoversToggle(label: label, path: path, disabled: true), to: engine)
 
         XCTAssertEqual(recorder.labels, [], """
             the engine sent `launchctl disable gui/<uid>/\(label)` for a request naming \
@@ -73,9 +66,10 @@ final class TheEngineRefusesASharedSwitchTests: XCTestCase {
         let recorder = LeftoversFakeSwitcher()
         let engine = LeftoversEngine(home: home, files: files(shared: false),
                                      apps: LeftoversFakeApps(), loaded: LeftoversFakeLoaded(),
-                                     switcher: recorder)
+                                     switcher: recorder,
+                                     store: freshLeftoversStore())
 
-        try await send(LeftoversToggle(label: label, path: path, disabled: true), to: engine)
+        await send(LeftoversToggle(label: label, path: path, disabled: true), to: engine)
 
         XCTAssertEqual(recorder.labels, [label])
     }
@@ -86,11 +80,12 @@ final class TheEngineRefusesASharedSwitchTests: XCTestCase {
         let recorder = LeftoversFakeSwitcher()
         let engine = LeftoversEngine(home: home, files: files(shared: true),
                                      apps: LeftoversFakeApps(), loaded: LeftoversFakeLoaded(),
-                                     switcher: recorder)
+                                     switcher: recorder,
+                                     store: freshLeftoversStore())
 
-        try await send(LeftoversToggle(label: label,
-                                       path: "/Library/LaunchAgents/\(label).plist",
-                                       disabled: true), to: engine)
+        await send(LeftoversToggle(label: label,
+                                   path: "/Library/LaunchAgents/\(label).plist",
+                                   disabled: true), to: engine)
 
         XCTAssertEqual(recorder.labels, [])
     }
@@ -102,7 +97,7 @@ final class TheEngineRefusesASharedSwitchTests: XCTestCase {
     /// Read off `LaunchClaims` rather than off the scan, because this is the half
     /// the engine uses and the scan's half is `OneLabelIsOneSwitchTests`.
     func testALabelIsClaimedByWhateverRegistersIt() {
-        let claims = LaunchClaims.onDisk(home: home, files: files(shared: true))
+        let claims = LaunchClaims.onDisk(home: home, files: files(shared: true)).claims
 
         XCTAssertEqual(LaunchClaims.claimants(of: label, in: claims).count, 2)
         XCTAssertEqual(LaunchClaims.claimants(of: "com.other.agent", in: claims), [])

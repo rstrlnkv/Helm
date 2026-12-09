@@ -1,43 +1,6 @@
 import XCTest
 @testable import Module_Uninstaller_Engine
 
-/// The sibling tests are about the *names* a glob reaches. This one is about
-/// the id itself.
-///
-/// `SiblingPrefixTests` and `NestedSiblingTests` both compare an entry's name
-/// against the bundle id being removed, and both take for granted that the id
-/// belongs to the app being removed. It does not have to: the id is read from
-/// that app's own `Info.plist`, and an app may write anybody's there.
-///
-/// The exact candidates — `Containers/<id>`, `Preferences/<id>.plist`,
-/// `HTTPStorages/<id>`, `WebKit/<id>`, `Cookies/<id>.binarycookies`,
-/// `Saved Application State/<id>.savedState` — went through no ownership check
-/// at all, so removing a 2 MB download would take the whole of another app's
-/// container with it, ticked, on a screen whose next button is Trash.
-///
-/// The evidence available is that two installed bundles declare the one id.
-/// Assertions name paths, never counts.
-private struct ImpostorFS: FileSystemPort {
-    let entries: [String: Int]
-    func exists(_ url: URL) -> Bool { entries[url.path] != nil }
-    func size(_ url: URL) -> Int { entries[url.path] ?? 0 }
-    func glob(_ pattern: URL) -> [URL] {
-        let dir = pattern.deletingLastPathComponent().path
-        let name = pattern.lastPathComponent
-        return entries.keys
-            .filter { ($0 as NSString).deletingLastPathComponent == dir }
-            .filter { GlobMatch.matches(($0 as NSString).lastPathComponent, pattern: name) }
-            .sorted()
-            .map { URL(fileURLWithPath: $0) }
-    }
-    func children(of url: URL) -> [URL] {
-        entries.keys
-            .filter { ($0 as NSString).deletingLastPathComponent == url.path }
-            .sorted()
-            .map { URL(fileURLWithPath: $0) }
-    }
-}
-
 /// `listed` is what a directory listing finds; `nested` is an app installed one
 /// folder down, which only LaunchServices sees. Both declare the id.
 private struct Declarers: AppLister {
@@ -46,7 +9,7 @@ private struct Declarers: AppLister {
     var nested: [String] = []
 
     func installedApps() -> [InstalledApp] {
-        listed.map { InstalledApp(name: "App", bundleID: id, path: $0, sizeBytes: 0) }
+        listed.map { InstalledApp(name: "App", bundleID: id, path: $0) }
     }
     func appSizes(_ apps: [InstalledApp]) -> [String: Int] { [:] }
     func installedBundleIDs() -> Set<String> { [id] }
@@ -56,12 +19,16 @@ private struct Declarers: AppLister {
     }
 }
 
+/// The id itself, where the sibling tests are about the names a glob reaches.
+/// The id is read from the app's own `Info.plist`, where an app may write
+/// anybody's, and the exact candidates (`Containers/<id>` and the rest) would
+/// hand over another app's data, ticked. Two installed bundles declaring the
+/// id is the evidence. Assertions name paths, never counts.
 final class ImpostorBundleIDTests: XCTestCase {
     private let lib = "/Users/x/Library"
     private let id = "com.adobe.acrobat"
 
-    /// Every folder the exact candidates reach, so a fix that covers Containers
-    /// and misses Cookies is visibly not a fix.
+    /// Every folder the exact candidates reach, so missing one is visible.
     private var theirData: [String: Int] {
         ["\(lib)/Containers/\(id)": 4_000_000,
          "\(lib)/Caches/\(id)": 900_000,
@@ -76,10 +43,9 @@ final class ImpostorBundleIDTests: XCTestCase {
 
     private func scan(_ apps: AppLister, entries: [String: Int]) async throws -> ScanResult {
         let engine = UninstallerEngine(home: URL(fileURLWithPath: "/Users/x"),
-                                       apps: apps, fs: ImpostorFS(entries: entries),
+                                       apps: apps, fs: FakeFS(existing: entries, globbing: true),
                                        trash: NoTrash(), running: NoRunning())
-        return try await engine.scan(bundleID: id, appPath: "/Applications/Sketchy.app",
-                                     appName: "Sketchy")
+        return await engine.scan(bundleID: id, appName: "Sketchy")
     }
 
     /// The impostor: a second bundle in `/Applications` declaring the id of an
@@ -93,9 +59,8 @@ final class ImpostorBundleIDTests: XCTestCase {
         }
     }
 
-    /// The same, with the rightful owner one folder down where the listing
-    /// cannot see it — so the engine has to ask the port rather than group the
-    /// listing itself.
+    /// The same, with the rightful owner where the listing cannot see it, so the
+    /// engine has to ask the port.
     func test_a_rival_the_listing_cannot_see_still_stops_the_claim() async throws {
         let apps = Declarers(id: id, listed: ["/Applications/Sketchy.app"],
                              nested: ["/Applications/Adobe Acrobat DC/Adobe Acrobat.app"])
@@ -110,14 +75,13 @@ final class ImpostorBundleIDTests: XCTestCase {
                                               "/Applications/Adobe Acrobat.app"])
         let result = try await scan(apps, entries: theirData)
         let app = InstalledApp(name: "Sketchy", bundleID: id,
-                               path: "/Applications/Sketchy.app", sizeBytes: 0)
+                               path: "/Applications/Sketchy.app")
         let group = UninstallGroup(app: app, leftovers: result.leftovers, running: false)
         XCTAssertEqual(UninstallPlan.defaultSelection([group]), [])
     }
 
-    /// The control, and the reason none of this may be answered by refusing
-    /// everything: one bundle declares the id, so the app's own files are found
-    /// in every one of those folders.
+    /// The control: one bundle declares the id, and the app's own files are found
+    /// in every folder.
     func test_an_app_that_alone_declares_its_id_keeps_its_leftovers() async throws {
         let apps = Declarers(id: id, listed: ["/Applications/Sketchy.app"])
         let result = try await scan(apps, entries: theirData)

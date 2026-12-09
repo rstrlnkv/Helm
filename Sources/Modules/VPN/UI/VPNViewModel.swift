@@ -1,216 +1,182 @@
 import SwiftUI
-import HelmContract
 import HelmRuntime
 import HelmUI
 import Module_VPN_Engine
 
-@MainActor final class VPNViewModel: ObservableObject {
+/// What the model asks of the engine: the person's door and nothing the rules
+/// use. A fake stands for the engine in `AStoppedVPNModelReachesNoWorkTests`.
+protocol VPNWork: AnyObject, Sendable {
+    /// The latest state, then every later one, in order; registered before it returns.
+    func stream() -> AsyncStream<VPNEngine.StatePayload>
+    /// Re-read the system's answer; returns at once.
+    func refresh()
+    /// A press on a card. Never an automatic act: the engine's own `auto` flag
+    /// is not reachable through this.
+    func press(_ verb: VPNVerb, on name: String)
+    /// One speed run on the named tunnel; the engine refuses any but the one
+    /// carrying the default route, and says so in its next state.
+    func measureSpeed(_ name: String)
+    /// Re-read the saved rules, on the engine's own queue; returns at once.
+    func reloadRules()
+}
+
+extension VPNEngine: VPNWork {}
+
+@MainActor public final class VPNViewModel: ObservableObject {
     @Published private(set) var connections: [VPNConnection] = []
     @Published private(set) var autoConnected: Set<String> = []
-    @Published private(set) var defaultName: String?
     /// The last rule firing worth reacting to, or nil. Stale firings never get
-    /// here — see `handle`.
+    /// here — see `apply`.
     @Published private(set) var lastAutomation: VPNAutomation?
     /// The last command `scutil` did not accept, cleared by the next one it
-    /// did. The engine has published this since it learned to read the tool's
-    /// output; nothing here decoded it, so pressing Connect on a configuration
-    /// macOS refuses ran the spinner and returned the card exactly as it was.
+    /// did. Without it a refused Connect would run the spinner and return the
+    /// card unchanged.
     @Published private(set) var lastFailure: VPNFailure?
-    /// Configurations whose stored secret Helm may not read unattended — sorted by
-    /// the engine, so the page draws them in one order.
-    ///
-    /// A standing state rather than an event, and it is what the two sentences on
-    /// this page are drawn from: a rule whose tunnel is in here cannot fire until
-    /// somebody presses Connect once, and the engine stops attempting a
-    /// `--nc start` it knows cannot work (`VPNSecretBook`).
+    /// Configurations whose stored secret Helm may not read unattended, sorted
+    /// by the engine. A standing state: a rule whose tunnel is in here cannot
+    /// fire until somebody presses Connect once, and the engine stops
+    /// attempting a `--nc start` it knows cannot work (`VPNSecretBook`).
     @Published private(set) var secretsBehindAPrompt: [String] = []
+    @Published private(set) var ruleRefusals: [String: VPNRuleTrust.Verdict] = [:]
     /// Every connected tunnel that has an interface reading, the one carrying
     /// the default route first. Empty when nothing is up — the strip is absent
     /// then, rather than empty.
     @Published private(set) var tunnels: [VPNTunnelState] = []
-    /// **Which tunnel** a measurement is in flight for, or nil — the engine's
+    /// **Which tunnel** a measurement is in flight for, or nil: the engine's
     /// answer, not this object's memory of a press.
     ///
-    /// The press still sets it, because the command has a queue to cross and a
-    /// button that does nothing for a moment reads as a button that did not
-    /// work; but every state that arrives overwrites it with what the engine
-    /// says (`VPNTunnelState.measuring`). A flag that only a press could set was
-    /// wrong in three ways: a page opened while a run was going knew nothing
-    /// about it, a run outliving the page that started it left the next one
-    /// spinning, and a run the tool refused over a quiet tunnel changed no other
-    /// field — so the engine withheld the payload as a duplicate and the arrival
-    /// that was meant to clear the spinner never came.
+    /// The press sets it, because the engine answers on its own queue after
+    /// the press returns, and a button that does nothing for a moment reads as
+    /// broken. Every arriving state overwrites it (`VPNTunnelState.measuring`),
+    /// so a page opened mid-run knows of the run, and a run refused over a
+    /// quiet tunnel still clears it.
     ///
-    /// A name rather than a `Bool` because the flag is per tunnel on the wire:
-    /// one boolean turned a spinner over every tunnel in the list while a single
-    /// run was going.
+    /// A name rather than a `Bool` because a run belongs to one tunnel.
     @Published private(set) var measuring: String?
 
-    private let transport: EngineTransport
-    private let settings: VPNSettings?
-    /// What macOS is asked to post a banner through. Optional because nothing
-    /// in a test may reach the real one — `UNUserNotificationCenter.current()`
-    /// takes the whole run down from a process that is not a bundled app — so a
-    /// view model built without a port simply never posts.
+    private let work: any VPNWork
+    private let settings: VPNSettings
+    /// What macOS is asked to post a banner through. Optional because no test
+    /// may reach the real one: `UNUserNotificationCenter.current()` crashes a
+    /// process that is not a bundled app. Without a port nothing is posted.
     private var notices: AutomationNoticePort?
-    /// Set only by `setForTesting`; nil in the app, always.
-    private var noticeForTesting: VPNNotice?
-    private var dropNoticeForTesting: VPNNotice?
-    private var bannerAuthorizedForTesting: Bool?
-    private var spinForTesting: Bool?
-    private var spinTintsForTesting: [VPNAutomation.Kind: String]?
-    private var eventsTask: Task<Void, Never>?
+    private var events: StreamFollower?
+    private(set) var closed = false
     private var expiryTask: Task<Void, Never>?
     /// The announcement of the last firing, while it is still in flight.
     ///
-    /// Held so it can be waited on: what a firing said is decided across an
-    /// `await`, and a test that instead yielded a fixed number of times would
-    /// be asserting on whichever half had finished — green by luck, which is
-    /// how an inert fix shipped here once. `deinit` cancels it with the others;
-    /// nothing inside checks for cancellation, so that is bookkeeping rather
-    /// than a way to call a banner back.
+    /// Held so a test can wait on it: what a firing says is decided across an
+    /// `await`, and yielding a fixed number of times would assert on whichever
+    /// half had finished. Cancelling it is bookkeeping, not a way to call a
+    /// banner back: nothing inside checks for cancellation.
     private(set) var announcement: Task<Void, Never>?
-
-    /// How loudly a firing is announced. Read from the store at every ask
-    /// rather than cached, so a change in Settings applies to the next firing
-    /// instead of to the next launch.
-    var notice: VPNNotice { noticeForTesting ?? settings?.notice ?? .menuBar }
-
-    /// …and the one for a tunnel that fell over by itself, which is a separate
-    /// setting because it is separate news. `noticeForTesting` covers both: a
-    /// test that sets a mode is setting the module's voice, and one that wants
-    /// them to differ passes `dropNotice`.
-    /// Through `VPNNotice.mode`, which is the same rule the store reads: this end
-    /// used to answer «the drop setting for a drop, the rules' setting for
-    /// everything else» in its own words, and a teardown Helm performed then took
-    /// the rules' volume however loudly the person had asked to hear about losing
-    /// a tunnel. Two spellings of one decision, and only one of them was fixed.
-    func notice(for kind: VPNAutomation.Kind) -> VPNNotice {
-        let rules = noticeForTesting ?? settings?.notice ?? .menuBar
-        let drop = dropNoticeForTesting ?? noticeForTesting ?? settings?.dropNotice ?? .menuBar
-        return VPNNotice.mode(for: kind, rules: rules, drop: drop)
-    }
 
     /// **The configuration a firing happened on, when the name says so without
     /// ambiguity.**
     ///
-    /// A firing carries the configuration's *name*, because that is what
-    /// `scutil --nc start` takes; the per-connection settings are keyed by its
-    /// id, because a name is retyped. This is the join, and it refuses to guess:
-    /// macOS lets two configurations carry one display name (ARCHITECTURE.md §
-    /// VPN), and applying one of two namesakes' settings to a firing that might
-    /// be the other's is a setting applied to the wrong tunnel. Two matches, or
-    /// none, and the module-wide value is the honest answer.
+    /// A firing carries the configuration's *name*, because `scutil --nc start`
+    /// takes one; the per-connection settings are keyed by id. This join
+    /// refuses to guess: macOS lets two configurations carry one display name
+    /// (Architecture/VPN.md § VPN), so two matches, or none, answer nil and
+    /// the module-wide value applies.
     func connectionID(named name: String) -> String? {
         let matches = connections.filter { $0.name == name }
         return matches.count == 1 ? matches[0].id : nil
     }
 
     /// The three questions a firing asks, resolved on the configuration it
-    /// happened on. **Nothing in the firing path may read the module-wide value
-    /// directly**: it did until 2026-08-17, and the switch each card had just
-    /// been given was therefore written to the store and never read — the
-    /// popover was a control that changed nothing (`TheRingTurnsInThisTunnelsColourTests`).
+    /// happened on, and read from the store at every ask, so a change in
+    /// Settings applies to the next firing. **Nothing in the firing path may
+    /// read the module-wide value directly**, or each card's switch is written
+    /// and never read (`TheRingTurnsInThisTunnelsColourTests`). A name that
+    /// does not say one configuration falls back to the module-wide rule.
     func notice(for kind: VPNAutomation.Kind, on name: String) -> VPNNotice {
-        guard noticeForTesting == nil, dropNoticeForTesting == nil,
-              let settings, let id = connectionID(named: name)
-        else { return notice(for: kind) }
-        return settings.notice(for: kind, connectionID: id)
+        settings.notice(for: kind, connectionID: connectionID(named: name))
     }
 
     func automationSpin(on name: String) -> Bool {
-        guard spinForTesting == nil, let settings, let id = connectionID(named: name)
-        else { return automationSpin }
-        return settings.automationSpin(connectionID: id)
+        settings.automationSpin(connectionID: connectionID(named: name))
     }
 
     func spinTint(for kind: VPNAutomation.Kind, on name: String) -> String {
-        guard spinTintsForTesting == nil, let settings, let id = connectionID(named: name)
-        else { return spinTint(for: kind) }
-        return settings.spinTint(for: kind, connectionID: id)
-    }
-
-    /// Whether the menu-bar ring turns when a rule fires. Read at every ask
-    /// rather than cached, like `notice`, so a change in Settings applies to
-    /// the next firing instead of to the next launch.
-    var automationSpin: Bool {
-        spinForTesting ?? settings?.automationSpin ?? false
-    }
-
-    /// The colour that firing turns in.
-    func spinTint(for kind: VPNAutomation.Kind) -> String {
-        spinTintsForTesting?[kind]
-            ?? settings?.spinTint(for: kind)
-            ?? (kind == .connected ? "green" : "orange")
+        settings.spinTint(for: kind, connectionID: connectionID(named: name))
     }
 
     /// Whether a banner would actually be shown.
     ///
     /// The freshest answer wins: `bannerAuthorization` is what macOS said this
-    /// launch, and the store is only what it said some launch ago. The order
-    /// matters because a firing asks macOS on its way past and the label
-    /// decision is read a moment later — the stored mirror is the thing that
-    /// was believed while the permission was already gone.
+    /// launch, the store only what it said some launch ago, and the permission
+    /// may have gone since.
     var bannerAuthorized: Bool {
         if let heard = bannerAuthorization { return heard == .authorized }
-        return bannerAuthorizedForTesting ?? settings?.bannerAuthorized ?? false
+        return settings.bannerAuthorized
     }
 
     /// The mode as it will actually behave, which is not always the mode that
     /// was chosen: `.system` without the permission is the menu-bar label, and
     /// anything that acts on the choice has to ask this rather than the raw one.
-    var effectiveNotice: VPNNotice {
-        notice.effective(bannerAuthorized: bannerAuthorized)
-    }
-
-    /// The same, for the firing in hand. A tunnel that fell over answers to its
-    /// own setting, and the menu-bar name is decided from the firing's kind
-    /// rather than from the rules' mode.
-    func effectiveNotice(for kind: VPNAutomation.Kind) -> VPNNotice {
-        notice(for: kind).effective(bannerAuthorized: bannerAuthorized)
-    }
-
-    /// The same for a firing, on the configuration it happened on.
+    ///
+    /// For the firing in hand, on the configuration it happened on.
     func effectiveNotice(for kind: VPNAutomation.Kind, on name: String) -> VPNNotice {
         notice(for: kind, on: name).effective(bannerAuthorized: bannerAuthorized)
     }
 
-    /// What macOS answered the last time it was asked, this launch — by the
-    /// settings page, or by a firing on its way to a banner. Nil until
-    /// something asks, which is why the settings row says nothing about a
-    /// permission that has never come up.
+    /// What macOS answered the last time it was asked this launch, by the
+    /// settings page or by a firing. Nil until something asks, so the settings
+    /// row says nothing about a permission that has never come up.
     @Published private(set) var bannerAuthorization: NoticeAuthorization?
 
     /// Whether there is any way to reach macOS's banners from here.
     ///
-    /// The descriptor is the only thing that supplies the port, and a wire
-    /// forgotten there would leave the banner mode mute for good while every
-    /// test carrying its own fake port went on passing. `VPNNoticeChoiceTests`
-    /// asks this so that cannot happen quietly.
+    /// The descriptor alone supplies the port, and a wire forgotten there would
+    /// leave banners mute while every test with its own fake passed.
+    /// `VPNNoticeChoiceTests` asks this.
     var reachesBanners: Bool { notices != nil }
 
-    /// The person picked a mode.
+    /// The person picked a mode on a card.
     ///
-    /// The only place in Helm that asks macOS for the notification permission,
-    /// and it asks only for the mode that needs one — `AutomationNotice.prepare`
-    /// reads the state for the other two. macOS grants that prompt once ever, so
-    /// asking at launch, or on every visit to this page, spends it on somebody
-    /// who was not asking for notifications.
+    /// Writes nothing: the card's choice is its book entry, and the module-wide
+    /// `automationNotice` / `dropNotice` is not this control's to change (it
+    /// says «this connection only»).
+    ///
+    /// The only place in this module that asks macOS for the notification
+    /// permission (`NoticeChannel.tell` asks for other news), and only for the
+    /// mode that needs one. macOS grants that prompt once ever, so it is not
+    /// spent at launch or on a page visit.
     @discardableResult
-    func choose(_ notice: VPNNotice, for kind: VPNAutomation.Kind = .connected) async
-        -> NoticeAuthorization? {
-        // The kind names the *setting*, not one event: `.dropped` is the tunnel
-        // that fell over, anything else is the rules.
-        if kind == .dropped { settings?.setDropNotice(notice) } else { settings?.setNotice(notice) }
+    func choose(_ notice: VPNNotice) async -> NoticeAuthorization? {
         guard let port = notices else { return nil }
         return record(await AutomationNotice.prepare(for: notice, port: port))
     }
 
+    /// A card's choice, for the configuration `id` alone: its book entry is
+    /// written, then macOS is asked (`choose`) for the mode's permission. The
+    /// kind names the setting: `.dropped` is the tunnel that fell over, anything
+    /// else is the rules. Returns the book as stored, for the page to draw.
+    @discardableResult
+    func chooseNotice(_ notice: VPNNotice, for kind: VPNAutomation.Kind,
+                      on id: String) -> VPNNoticeBook {
+        let written = updateNoticeBook {
+            kind == .dropped ? $0.setting(id, drop: notice) : $0.setting(id, notice: notice)
+        }
+        Task { await choose(notice) }
+        return written
+    }
+
+    /// The one writer of the notice book: reads it fresh, applies `change`,
+    /// stores and returns the result, so no caller writes a book it read at
+    /// render time.
+    @discardableResult
+    func updateNoticeBook(_ change: (VPNNoticeBook) -> VPNNoticeBook) -> VPNNoticeBook {
+        let written = change(settings.noticeBook)
+        settings.setNoticeBook(written)
+        return written
+    }
+
     /// Re-reads what macOS says now, prompting nobody.
     ///
-    /// The mirror is a memory of an answer, and the person can revoke banners
-    /// in System Settings without Helm hearing a thing; then `.system` would
-    /// post nothing and suppress the label on the strength of a stale yes.
+    /// The person can revoke banners in System Settings without Helm hearing,
+    /// and `.system` would then post nothing on the strength of a stale yes.
     @discardableResult
     func refreshBannerAuthorization() async -> NoticeAuthorization? {
         guard let port = notices else { return nil }
@@ -219,35 +185,23 @@ import Module_VPN_Engine
 
     private func record(_ answer: NoticeAuthorization) -> NoticeAuthorization {
         bannerAuthorization = answer
-        settings?.setBannerAuthorized(answer == .authorized)
+        settings.setBannerAuthorized(answer == .authorized)
         return answer
     }
 
-    /// Test seam. `@testable` reaches it; nothing in the app does. It stands in
-    /// for the engine that fires the rule and for the store that holds the mode,
-    /// neither of which a test of the status item wants to own.
-    func setForTesting(automation: VPNAutomation?, notice: VPNNotice,
-                       dropNotice: VPNNotice? = nil,
-                       bannerAuthorized: Bool = false,
-                       notices: AutomationNoticePort? = nil,
-                       spin: Bool = false,
-                       spinTints: [VPNAutomation.Kind: String]? = nil) {
-        noticeForTesting = notice
-        dropNoticeForTesting = dropNotice
-        bannerAuthorizedForTesting = bannerAuthorized
-        spinForTesting = spin
-        spinTintsForTesting = spinTints
+    /// Test seam, reached only through `@testable`. It stands in for the engine
+    /// that fires the rule and for the banner port.
+    func setForTesting(automation: VPNAutomation?,
+                       notices: AutomationNoticePort? = nil) {
         if let notices { self.notices = notices }
         if let automation { adopt(automation) } else { lastAutomation = nil }
     }
 
     /// Takes a firing, and gives it up again when its name window closes.
     ///
-    /// The expiry is not decoration. The host redraws the icon when this model
-    /// publishes or while it has a frame of a spin left to draw, and the name
-    /// outlives the spin by 1.8 s — so once the ring stops, nothing on either
-    /// side has any reason to look again, and the name sat on the icon until an
-    /// unrelated event happened to redraw it away.
+    /// The host redraws the icon only when this model publishes or a spin is
+    /// running, and the name outlives the spin, so without the expiry the
+    /// name would stay on the icon until an unrelated redraw.
     private func adopt(_ firing: VPNAutomation) {
         lastAutomation = firing
         expiryTask?.cancel()
@@ -261,63 +215,57 @@ import Module_VPN_Engine
         }
     }
 
-    init(transport: EngineTransport, settings: VPNSettings? = nil,
+    /// Nothing is asked of the engine; what it says from now on arrives on the stream.
+    init(work: any VPNWork, settings: VPNSettings,
          notices: AutomationNoticePort? = nil) {
-        self.transport = transport
+        self.work = work
         self.settings = settings
         self.notices = notices
-        let events = transport.events
-        eventsTask = Task { [weak self] in
-            for await e in events {
-                guard let self else { break }
-                self.handle(e)
-            }
-        }
-        // Ask the engine to publish current state.
-        send(VPNCommand.refresh)
+        events = StreamFollower(work.stream(), owner: self) { $0.apply($1) }
     }
 
-    /// Ends the event loop, which unregisters the transport subscriber.
-    deinit { eventsTask?.cancel(); expiryTask?.cancel(); announcement?.cancel() }
+    /// Ends the event loop, which unregisters the engine's subscriber, ends the
+    /// firing's expiry and announcement, and closes the doors to the engine. The
+    /// host calls it through the descriptor's `stop(_:)` before the engine's
+    /// `deactivate()`.
+    func stop() {
+        closed = true
+        events?.cancel()
+        expiryTask?.cancel()
+        expiryTask = nil
+        announcement?.cancel()
+        announcement = nil
+    }
 
-    /// Re-reads the system's answer.
-    ///
-    /// The engine is asked once in `init` and then only after Helm itself
-    /// connects or disconnects, so a tunnel raised from the macOS menu bar,
-    /// from System Settings, or one that simply dropped, left this showing
-    /// yesterday's state for as long as the app ran.
-    func refresh() { send(VPNCommand.refresh) }
-    /// The engine's own declaration — see the note on KeepAwake's.
-    private typealias StatePayload = VPNEngine.StatePayload
-    private func handle(_ e: EngineEvent) {
-        guard VPNEvent(rawValue: e.name) == .state,
-              let p = try? JSONDecoder().decode(StatePayload.self, from: e.payload) else { return }
+    deinit { expiryTask?.cancel(); announcement?.cancel() }
+
+    /// Re-reads the system's answer when the page or the panel tile appears. The
+    /// engine also re-reads on its own after every network change
+    /// (`VPNEngine.networkChanged`); this is the ask for a surface that has just
+    /// come on screen.
+    func refresh() {
+        guard !closed else { return }
+        work.refresh()
+    }
+
+    private func apply(_ p: VPNEngine.StatePayload) {
         connections = p.connections
         autoConnected = Set(p.autoConnected)
-        defaultName = p.defaultName
         lastFailure = p.lastFailure
         secretsBehindAPrompt = p.secretsBehindAPrompt
+        ruleRefusals = p.ruleRefusals
         tunnels = p.tunnels
         // **The engine says whether a run is going; this only repeats it.**
-        // Comparing the reading against the last one is true of neither awkward
-        // ending: a run that answers the same numbers as before would leave the
-        // spinner turning for ever, and a run the port refused — a `-1009`, a
-        // tool killed at its deadline — never touches `speed` at all. Clearing
-        // on any arrival covered both, until the arrival itself stopped coming:
-        // over a quiet tunnel a refused run leaves every field of the payload
-        // as it was, and `emitState` withholds a duplicate. So the run's own
-        // state travels with the rest, and both ends of it are a change.
+        // **The engine says whether a run is going; this only repeats it.**
+        // Inferring the end from the reading fails twice: a run answering the
+        // same numbers, and a refused run that never touches `speed`.
         measuring = p.tunnels.first(where: \.measuring)?.name
-        // Stale firings are dropped here rather than downstream. The engine
-        // keeps its last one for good and repeats it in every state payload, so
-        // the first refresh after launch would otherwise spin the ring for
-        // something that happened yesterday. Dropped once, on arrival, so that
-        // nothing downstream has to ask a second time how old it is.
+        // Stale firings are dropped here: the engine repeats its last firing in
+        // every payload, and the first refresh after launch would otherwise
+        // spin the ring for something that happened yesterday.
         if let firing = p.lastAutomation, VPNAutomation.showsName(firing, now: Date()) {
-            // Asked before `adopt`, which is what makes the answer mean "this
-            // one is new": the engine repeats its last firing in every state
-            // payload, and a refresh inside the name window would otherwise
-            // post the same banner again.
+            // Asked before `adopt`, so it means "this one is new": a refresh
+            // inside the name window must not post the same banner again.
             let unheard = firing != lastAutomation
             adopt(firing)
             if unheard { announce(firing) }
@@ -326,22 +274,15 @@ import Module_VPN_Engine
 
     /// The banner, in the mode that posts one.
     ///
-    /// It rides the same arrival as the ring and the label, so a firing reaches
-    /// all three channels or none — `.system` hides the menu-bar name because
-    /// the banner is meant to carry it, and a banner wired anywhere else would
-    /// leave that mode saying nothing at all.
+    /// It rides the same arrival as the ring and the label: `.system` hides the
+    /// menu-bar name because the banner carries it. The words are written here
+    /// because `L()` is here; the engine decides whether to post.
     ///
-    /// The words are written here because `L()` is here: the engine decides
-    /// whether to post, this decides what it says.
-    ///
-    /// What macOS answers on the way through is kept, because the label
-    /// decision downstream reads it: a permission revoked in System Settings
-    /// turns `.system` back into the menu-bar name at the next firing rather
-    /// than at the next visit to the settings page. Publishing it is what
-    /// redraws the icon — `statusChanges` is this model's `objectWillChange` —
-    /// so the name appears a hop after the ring starts, well inside its three
-    /// seconds. The stored mirror is left alone here: it is what the settings
-    /// page displays, and it is written where the person can see it change.
+    /// What macOS answers on the way is published, so a revoked permission
+    /// turns `.system` back into the menu-bar name at the next firing, and the
+    /// redraw (`statusChanges` is this model's `objectWillChange`) lands well
+    /// inside the ring's three seconds. The stored mirror is left alone: it is
+    /// written where the person sees it change.
     private func announce(_ firing: VPNAutomation) {
         guard let port = notices else { return }
         let mode = notice(for: firing.kind, on: firing.name)
@@ -355,33 +296,32 @@ import Module_VPN_Engine
             self?.bannerAuthorization = heard
         }
     }
-    /// Named by the engine's own enum, which is what every call site uses.
-    ///
-    /// The `send(_ name: String, …)` this forwarded to was public, and nothing
-    /// outside called it — a door back to the string spelling the enum exists
-    /// to close, held open for a caller that never arrived.
-    func send(_ command: VPNCommand, payload: Data = Data()) {
-        Task { [transport] in
-            _ = try? await transport.send(EngineCommand(name: command.rawValue,
-                                                        payload: payload))
-        }
-    }
+
     /// Asks for one measurement, **on a named tunnel**. It spends real traffic
     /// and takes `NetworkQualitySpeed.typicalRun`, which is why nothing calls this
     /// but a press.
     ///
     /// The engine refuses a name that is not the tunnel carrying the default
-    /// route and publishes when it does, so the optimistic flag below is cleared
-    /// by that refusal exactly the way it is cleared by a run that finished.
+    /// route and publishes when it does, which clears the optimistic flag
+    /// (`measuring`).
     func measureSpeed(_ name: String) {
+        guard !closed else { return }
         measuring = name
-        send(VPNCommand.measureSpeed, payload: nameData(name))
+        work.measureSpeed(name)
     }
-    func connect(_ name: String) { send(VPNCommand.connect, payload: nameData(name)) }
-    func disconnect(_ name: String) { send(VPNCommand.disconnect, payload: nameData(name)) }
-    /// The engine's own type — it was declared again here, inside this
-    /// function, matched to the other by field name across a JSON hop.
-    private func nameData(_ name: String) -> Data {
-        (try? JSONEncoder().encode(VPNConnectionRef(name: name))) ?? Data()
+    func connect(_ name: String) {
+        guard !closed else { return }
+        work.press(.connect, on: name)
+    }
+    func disconnect(_ name: String) {
+        guard !closed else { return }
+        work.press(.disconnect, on: name)
+    }
+    /// The one writer of the stored rules: saves them, and the engine re-reads
+    /// them unless the model is stopped.
+    func saveRules(_ rules: [String: VPNAppRule]) {
+        settings.setRulesJSON(VPNRules.encode(rules))
+        guard !closed else { return }
+        work.reloadRules()
     }
 }

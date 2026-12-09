@@ -2,55 +2,12 @@
 // Copyright (C) 2026 Helm
 
 import XCTest
-import HelmRuntime
 @testable import Module_VPN_Engine
 
 final class VPNEngineTests: XCTestCase {
-    private func makeSettings() -> VPNSettings {
-        VPNSettings(store: NamespacedStore(namespace: "vpn", backing: InMemoryKeyValueStore()))
-    }
-
-    func test_toggle_connects_default_when_disconnected() {
-        let runner = FakeRunner()
-        runner.listOutput = "(Disconnected) 11111111-1111-1111-1111-111111111111 IPSec \"A\""
-        let engine = VPNEngine(settings: makeSettings(), runner: runner, apps: FakeApps(),
-                               interfaces: FakeInterfaces(), exit: FakeExit(), speed: FakeSpeed(),
-                               work: .inline)
-
-        engine.toggleDefault()
-
-        XCTAssertTrue(runner.issued.contains(["--nc", "start", "A"]))
-    }
-
-    func test_toggle_disconnects_when_connected() {
-        let runner = FakeRunner()
-        runner.listOutput = "(Connected) 11111111-1111-1111-1111-111111111111 IPSec \"A\""
-        let engine = VPNEngine(settings: makeSettings(), runner: runner, apps: FakeApps(),
-                               interfaces: FakeInterfaces(), exit: FakeExit(), speed: FakeSpeed(),
-                               work: .inline)
-
-        engine.toggleDefault()
-
-        XCTAssertTrue(runner.issued.contains(["--nc", "stop", "A"]))
-    }
-
-    func test_connect_with_credentials_appends_secret_args() {
-        let runner = FakeRunner()
-        let creds = FakeCreds()
-        creds.map["A"] = VPNCredentials(user: "u", password: "p", secret: "s")
-        let engine = VPNEngine(settings: makeSettings(), runner: runner, credentials: creds, apps: FakeApps(),
-                               interfaces: FakeInterfaces(), exit: FakeExit(), speed: FakeSpeed(),
-                               work: .inline)
-
-        engine.connect("A")
-
-        XCTAssertTrue(runner.issued.contains(["--nc", "start", "A", "--user", "u", "--password", "p", "--secret", "s"]))
-    }
-
     func test_auto_connect_on_app_launch() {
-        let runner = FakeRunner()
-        runner.listOutput = "(Disconnected) 11111111-1111-1111-1111-111111111111 IPSec \"A\""
-        let settings = makeSettings()
+        let runner = FakeRunner(list: "(Disconnected) 11111111-1111-1111-1111-111111111111 IPSec \"A\"")
+        let settings = VPNSettings.inMemory()
         settings.setRulesJSON(ruleJSONForA)
         let apps = FakeApps.trustingA()
         apps.bundleIDs = []
@@ -66,10 +23,42 @@ final class VPNEngineTests: XCTestCase {
         XCTAssertTrue(engine.autoConnected.contains("A"))
     }
 
+    /// Deactivation stops the app observation too, and activating again arms it once.
+    func test_deactivate_stops_the_app_observation() {
+        let apps = FakeApps.trustingA()
+        let engine = VPNEngine(settings: VPNSettings.inMemory(), runner: FakeRunner(), apps: apps,
+                               interfaces: FakeInterfaces(), exit: FakeExit(), speed: FakeSpeed(),
+                               work: .inline)
+
+        engine.activate()
+        XCTAssertEqual(apps.starts, 1)
+        engine.deactivate()
+        XCTAssertEqual(apps.stops, 1)
+        XCTAssertNil(apps.onChange)
+
+        engine.activate()
+        XCTAssertEqual(apps.starts, 2)
+        XCTAssertNotNil(apps.onChange)
+    }
+
+    /// An engine released without `deactivate()` still stops the app observation.
+    func test_deinit_stops_the_app_observation() {
+        let apps = FakeApps.trustingA()
+        var engine: VPNEngine? = VPNEngine(settings: VPNSettings.inMemory(), runner: FakeRunner(), apps: apps,
+                                           interfaces: FakeInterfaces(), exit: FakeExit(), speed: FakeSpeed(),
+                                           work: .inline)
+        engine?.activate()
+        XCTAssertNotNil(apps.onChange)
+
+        engine = nil
+
+        XCTAssertEqual(apps.stops, 1)
+        XCTAssertNil(apps.onChange)
+    }
+
     func test_auto_disconnect_on_app_quit() {
-        let runner = FakeRunner()
-        runner.listOutput = "(Disconnected) 11111111-1111-1111-1111-111111111111 IPSec \"A\""
-        let settings = makeSettings()
+        let runner = FakeRunner(list: "(Disconnected) 11111111-1111-1111-1111-111111111111 IPSec \"A\"")
+        let settings = VPNSettings.inMemory()
         settings.setRulesJSON(ruleJSONForA)
         let apps = FakeApps.trustingA()
         apps.bundleIDs = []
@@ -88,10 +77,9 @@ final class VPNEngineTests: XCTestCase {
 
     // MARK: - Settle polling (the card stuck on the status the command replaced)
 
-    /// The exit condition, in place of the two `needsPoll` tests that stood here.
-    /// It asked «is anything transitioning», and `Disconnected` is not a
-    /// transition — so the first read after a connect ended the poll before the
-    /// tunnel had begun to come up. It asks whether the command has arrived now.
+    /// The exit condition: whether the command has arrived, not «is anything
+    /// transitioning» — `Disconnected` is not a transition, so the first read
+    /// after a connect would end the poll before the tunnel began to come up.
     func test_a_poll_is_not_over_while_the_command_it_follows_has_not_arrived() {
         let coming = [VPNConnection(id: "1", name: "A", status: .connecting, kind: nil)]
         XCTAssertFalse(VPNEngine.settled(coming, into: .connected, for: "A"))

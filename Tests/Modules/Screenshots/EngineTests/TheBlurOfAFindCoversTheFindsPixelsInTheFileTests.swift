@@ -1,10 +1,11 @@
 import CoreGraphics
 import Foundation
 import XCTest
+import HelmTestSupport
 @testable import Module_Screenshots_Engine
 
 /// **A blur that "Blur Emails and Phone Numbers" puts over a find leaves none of the find's pixels in the file.**
-/// The geometry tests (`TheRecognizedBoxesLandOnTheFramesPixelsTests`) assert rectangles; this one asserts the
+/// It asserts the
 /// file: a picture in which every pixel is its own colour, a reader that finds what it is told to, the whole way
 /// through `readText`, `PersonalFinds`, `AnnotationEditing.insert(blurs:)` and `annotated`, and then each pixel the
 /// find stood on is compared with the same pixel of the unblurred cut. A pixel the mosaic left as it was is
@@ -12,7 +13,11 @@ import XCTest
 ///
 /// The pictures are 1×, 1.5× and 2×, the area is never on the mosaic's grid, and the finds sit in the middle, at
 /// every edge of the area, in a corner, and larger than the area.
+///
+/// Mutant, red here: `RecognizedBoxes.place` rounds the left edge up (dropping the padding alone stays green here: the padding is beyond the find's pixels).
 final class TheBlurOfAFindCoversTheFindsPixelsInTheFileTests: XCTestCase {
+
+    private let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
 
     /// Every pixel its own colour: three channels from a hash of the position, so no two neighbours are alike and
     /// a mean of a block is never the colour of a pixel in it (the test below proves that of its own picture).
@@ -35,20 +40,8 @@ final class TheBlurOfAFindCoversTheFindsPixelsInTheFileTests: XCTestCase {
         return context.makeImage()!
     }
 
-    private func rgba(_ image: CGImage) -> [UInt8] {
-        var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
-        let context = CGContext(data: &bytes, width: image.width, height: image.height, bitsPerComponent: 8,
-                                bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        return bytes
-    }
-
     private func makeRig() throws -> Rig {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("helm-find-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: home) }
-        return Rig(home: home)
+        Rig(home: scratchDirectory("find"))
     }
 
     /// The pixels of the cut that a normalised box stands on, worked out here from the box alone: the lower-left
@@ -90,7 +83,7 @@ final class TheBlurOfAFindCoversTheFindsPixelsInTheFileTests: XCTestCase {
         let blurred = await rig.session.annotated(freeze, display: id, local: local, layers: editing.layers)
         let result = try XCTUnwrap(blurred, "the file was refused for \(boxes)", file: file, line: line)
         XCTAssertEqual(result.width, cut.width, file: file, line: line)
-        let before = rgba(cut), after = rgba(result)
+        let before = rgbaBytes(cut, space: srgb), after = rgbaBytes(result, space: srgb)
         var left = 0, total = 0
         for box in boxes {
             guard let found = pixelsOfTheFind(box, cutWidth: cut.width, cutHeight: cut.height) else { continue }
@@ -118,7 +111,7 @@ final class TheBlurOfAFindCoversTheFindsPixelsInTheFileTests: XCTestCase {
         let cut = try XCTUnwrap(rig.session.crop(freeze, display: DisplayID(1), local: local))
         let annotated = await rig.session.annotated(freeze, display: DisplayID(1), local: local, layers: [layer])
         let out = try XCTUnwrap(annotated)
-        let a = rgba(cut), b = rgba(out)
+        let a = rgbaBytes(cut, space: srgb), b = rgbaBytes(out, space: srgb)
         var same = 0, all = 0
         for y in 80..<160 { for x in 80..<280 { all += 1; let at = (y * 800 + x) * 4; if a[at..<at + 4] == b[at..<at + 4] { same += 1 } } }
         XCTAssertGreaterThan(all, 10_000)
@@ -216,7 +209,8 @@ final class TheBlurOfAFindCoversTheFindsPixelsInTheFileTests: XCTestCase {
     }
 
     /// An area whose far edge is one pixel past a grid line, and a find whose ink lies wholly in the last pixel of both axes: the box the
-    /// rounding leaves is one pixel, which the mosaic cannot make (a block of one pixel is its own pixel) and which the file refuses.
+    /// rounding leaves is one pixel, which `Pixelate.tile` grows by a neighbouring display pixel (`grown`), so its block is the mean of two
+    /// and the file is made.
     func testAFindInTheLastPixelOfAnAreaThatEndsPastAGridLineDoesNotRefuseTheFile() async throws {
         let local = CGRect(x: 20, y: 20, width: 201, height: 201)
         let out = try await survivors(scale: 1, local: local, boxes: [CGRect(x: 0.9985, y: 0.0, width: 0.0015, height: 0.0015)])

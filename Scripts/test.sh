@@ -8,29 +8,45 @@ set -euo pipefail
 # --filter 'A|B|C'` where every alternative matches nothing prints `warning:
 # No matching test cases were run` and this script fails on that too — but
 # where only SOME alternatives match, it exits 0 with no warning at all
-# (measured: `--filter 'TheMapNamesRealDirectoriesTests|NoSuchTestsAtAll'`
+# (measured: `--filter 'EveryPointerArrivesTests|NoSuchTestsAtAll'`
 # -> EXIT=0, zero warnings, "Executed 1 test"). A mistyped guard name in a
 # family run is then silently not run. This script fails non-zero and names
 # the alternative, on Gradle's `failOnNoMatchingTests` model. `swift test`
 # itself ORs a repeated `--filter`, so every occurrence is read here too, in
 # both the `--filter X` and `--filter=X` forms, and joined the same way.
 #
-# Reading a run: this script prints its own verdict last. The closing "Test
-# Suite 'All tests' passed" speaks for the last bundle and the very last
-# line, "✔ Test run with 0 tests in 0 suites passed", for Swift Testing's
-# empty run — neither speaks for the suite. A summary line that also carries
-# a skip count reads as zero failures under a shorter pattern, and a
-# `--filter` whose alternatives match nothing, or match only in part, still
-# exits 0; the runner counts each alternative against the cases that
-# actually ran and fails, naming the one that ran none. Where a bare `swift
-# test` log has to be read, take the status on its own line —
+# Reading a run: this script prints its own verdict last, on stdout; the log
+# it names is a file, and its closing lines do not stand for that verdict. A
+# run with no --filter closes each bundle with "Test Suite 'All tests' passed"
+# or "failed" and, after the last bundle, prints Swift Testing's empty runs,
+# each closing on a line that begins "✔ Test run with 0 tests in 0 suites
+# passed"; a --filter run closes each
+# bundle with "Test Suite 'Selected tests' passed" or "failed". The last
+# bundle can close "passed" in a run whose earlier bundle failed, and an empty
+# run's "passed" is about 0 tests: neither speaks for the suite. A summary
+# line that also carries a skip count reads as zero failures under a shorter
+# pattern, and a `--filter` whose alternatives match nothing, or match only
+# in part, still exits 0; the runner counts each alternative against the
+# cases that actually ran and fails, naming the one that ran none. Where a
+# bare `swift test` log has to be read, take the status on its own line —
 #   swift test > log 2>&1; echo "EXIT=$?"
 # — and count
 #   command grep -cE 'with ([0-9]+ tests? skipped and )?[1-9][0-9]* failures?' log
 #   command grep -c 'warning: No matching test cases were run' log
 # A filter that matches in part is invisible to both counts.
 #
+# The build checks imports: --explicit-target-dependency-import-check error
+# refuses an import of a target outside the importing target's dependencies,
+# direct or through another (ARCHITECTURE.md § The boundaries). It checks
+# only a target that recompiles, so a rerun after a refusal is green, and the
+# refusing run's last build line can still be "Build complete!" (measured on
+# Swift 6.4, 26.10.2026): $STATUS is the verdict, not that line.
+#
 # Usage: Scripts/test.sh [swift test arguments...]
+# Without a --filter every test class runs. A class gated on HELM_BENCH=1 keeps
+# its body skipped, because the body is a benchmark or report (it writes and
+# hashes over a gigabyte, mounts a volume, or builds a very large fixture); a
+# release does not run those bodies.
 # The log path is $HELM_TEST_LOG if set, otherwise a fresh file under
 # ${TMPDIR:-/tmp}; the summary line always prints where it went.
 #
@@ -62,7 +78,7 @@ set -euo pipefail
 # — and is reported on its own line instead, failing closed rather than
 # passing an alternative nothing here actually checked. Swift Testing
 # bundles read `--filter` differently again: `--filter
-# '(?<=\.)TheMapNamesRealDirectoriesTests'` still ran the XCTest case but
+# '(?<=\.)EveryPointerArrivesTests'` still ran the XCTest case but
 # `swift test` itself exited 1, the log's `Note: Some test targets reported
 # failures:` naming every Swift Testing bundle — that exit is read here
 # through `$STATUS` regardless of its cause, which this script has not
@@ -73,11 +89,29 @@ set -euo pipefail
 # as something else entirely, an escape it does not recognise standing for
 # its literal letter and a character class collapsing to the characters
 # written inside it (measured: `MapNamesExists\z` and
-# `TheMap[\w]amesRealDirectoriesTests` each ran their case under `swift
+# `EveryPointer[\w]rrivesTests` each ran their case under `swift
 # test` and counted 0 selected cases here). This checker cannot tell that
 # count apart from a genuine typo or an unrelated `--skip`, so all three
 # land in the same "ran no test case" message below rather than one of them
 # being guessed at.
+#
+# LIMIT: an empty alternative is refused before swift test runs, because
+# `swift test` reads it as a pattern that matches every test (measured for a
+# trailing `|` only: the whole suite; the rest follow from the regex) and a trailing
+# `|` turns a family run into the whole suite, while the count below, splitting
+# on `|`, drops a trailing one and counts a leading or middle one as matching
+# every selected case, so it never fails a bare one; a group's halves do fail it
+# (LIMIT above), but only after the run is spent. Each --filter occurrence is judged
+# on its own.
+# What is refused is spelled, not parsed: a value that is empty (also
+# `--filter` with no value after it, and `--filter=`), starts or ends with `|`,
+# or contains `||`, `(|` or `|)`. Not refused, and reaching swift test: `(?:|A)`,
+# whose empty alternative sits behind a `?:`, and any other alternative that
+# matches the empty string (`A|()`, `A|.*`, `A|x?`). An escaped `\|`, a literal
+# bar, is not understood: it is refused where its `|` ends the value, touches
+# another bar or stands before a `)` (`A\|`, `A\||B`, `(A\|)`), and reaches
+# swift test elsewhere (`\|A`, `A|\|B`), where the count's split leaves a lone
+# `\` and fails the run.
 
 # --filter can arrive as `--filter X` or `--filter=X`, and more than once;
 # swift test ORs every occurrence, so every one is read here too and joined
@@ -99,14 +133,20 @@ done
 # carries one as two patterns split on that byte, and the empty side of
 # such a split matches every line it is asked about, so a misspelled
 # alternative followed by a newline then counts as a match instead of a
-# miss (measured: `TheMapNamesRealDirectoriesTests|` followed by a newline
+# miss (measured: `EveryPointerArrivesTests|` followed by a newline
 # and `NoSuchTestsAtAll` counted every selected case and printed PASS).
 # Refuse any --filter value carrying one — in either the `--filter X` or
 # `--filter=X` form, and on any occurrence — before swift test runs at all,
-# so a bad value never gets as far as spending the run.
+# so a bad value never gets as far as spending the run. An empty alternative
+# is refused the same way (LIMIT above), on each occurrence read alone.
 if [ "${#FILTER_VALUES[@]}" -gt 0 ]; then
   for ALT in "${FILTER_VALUES[@]}"; do
     case "$ALT" in
+      ''|'|'*|*'|'|*'||'*|*'(|'*|*'|)'*)
+        echo "!! --filter value has an empty alternative, refused before swift test runs: $(printf '%q' "$ALT")" >&2
+        echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  log=not written"
+        exit 1
+        ;;
       *$'\n'*)
         echo "!! --filter value contains a newline byte, refused before swift test runs: $(printf '%q' "$ALT")" >&2
         echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  log=not written"
@@ -169,9 +209,9 @@ if ! { : > "$LOG"; } 2>/dev/null; then
   exit 1
 fi
 
-echo "==> swift test $* (log: $LOG)"
+echo "==> swift test --explicit-target-dependency-import-check error $* (log: $LOG)"
 set +e
-swift test "$@" > "$LOG" 2>&1
+swift test --explicit-target-dependency-import-check error "$@" > "$LOG" 2>&1
 STATUS=$?
 set -e
 
@@ -253,7 +293,7 @@ fi
 
 # swift test's own --filter matches a regular expression against
 # <target>.<class>/<method> (measured: --filter
-# 'DocumentsNameTheTreeTests/testTheExcusedNamesAreStillMentioned' selects
+# 'EveryPointerArrivesTests/testTheHubLinksExactlyThePagesOnDisk' selects
 # exactly that one case, and a bare class name or a partial name matches by
 # substring the same way). Sequentially the log spells a run case with a
 # space where the filter wants a slash — `Test Case '-[Target.Class
@@ -403,7 +443,6 @@ fi
 if [ "$ZERO_RAN" -eq 1 ]; then
   [ "$FAIL" -eq 0 ] && FAIL=1
 fi
-
 # The last line printed has to carry this runner's own verdict, not just
 # swift test's exit status — swift test can exit 0 while an unmatched
 # --filter alternative still fails the run (or exit non-zero itself), and a

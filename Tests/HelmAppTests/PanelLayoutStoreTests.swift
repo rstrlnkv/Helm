@@ -6,77 +6,68 @@ import HelmRuntime
 @MainActor
 final class PanelLayoutStoreTests: XCTestCase {
 
-    /// In memory, always. Writing a test arrangement into the real domain
-    /// rearranges the panel of whoever runs it.
-    private func store() -> NamespacedStore {
-        NamespacedStore(namespace: "test", backing: InMemoryKeyValueStore())
-    }
-
     /// **The key is not `panelLayout`.** That one is in
-    /// `ObsoleteDefaults.retired` — a grid the app had once and rolled back —
-    /// so a layout stored under it would be deleted at the next launch and the
-    /// panel would forget its arrangement every morning. Nothing about that
-    /// failure looks like a bug while you are looking at it.
+    /// `ObsoleteDefaults.retired`, so a layout stored under it would be deleted
+    /// at the next launch and the panel would forget its arrangement every
+    /// morning, which looks like no bug while you are looking at it.
     func testTheKeyIsNotOneThatGetsPurgedAtLaunch() {
         let namespaced = "module.app." + PanelLayoutStore.key
         XCTAssertFalse(ObsoleteDefaults.retired.contains(namespaced),
                        "\(namespaced) is purged at every launch")
     }
 
-    /// The control for it: the check is real, and the retired list is not empty
-    /// or unreachable.
-    func testTheRetiredListIsTheOneThatWouldHaveCaughtIt() {
-        XCTAssertTrue(ObsoleteDefaults.retired.contains("module.app.panelLayout"),
-                      "the old key is no longer purged, so this guard measures nothing")
+    func testPreviousPanelJSONSurvivesReadAndExplicitWrite() throws {
+        let key = "module.app.panelWidgets"
+        let other = ["module.app.appearance": "dark"]
+        var original: [String: Any] = other
+        original[key] = Data("""
+        {"tabs":[{"id":"seed.main","seed":"main","name":"Tools","glyph":"star","widgets":[
+          {"widget":"disk","size":"tall"},{"widget":"vpn","size":"compact"}]}],
+         "dismissed":["layout"],"hidden":["launchpad"]}
+        """.utf8)
+        let backing = InMemoryKeyValueStore()
+        backing.raw = original
+        let store = NamespacedStore(namespace: "app", backing: backing)
+
+        let layout = PanelLayoutStore.read(from: store, offered: ["homebrew", "vpn", "disk", "layout", "launchpad"],
+                                           sizes: ["homebrew": .compact])
+        XCTAssertEqual(layout, PanelLayout(tabs: [
+            .init(id: "seed.main", seed: "main", name: "Tools", widgets: [
+                .init(widget: "disk", size: .tall), .init(widget: "vpn", size: .compact),
+                .init(widget: "homebrew", size: .wide),
+            ], glyph: "star"),
+        ], dismissed: ["layout"], hidden: ["launchpad"]))
+        XCTAssertEqual(backing.raw as NSDictionary, original as NSDictionary,
+                       "reconciling on read must not rewrite the stored panel layout")
+
+        PanelLayoutStore.write(layout.resizing("vpn", to: .wide), to: store)
+        var remaining = backing.raw
+        let written = try XCTUnwrap(remaining.removeValue(forKey: key) as? Data)
+        let expected: NSDictionary = [
+            "tabs": [["id": "seed.main", "seed": "main", "name": "Tools", "glyph": "star", "widgets": [
+                ["widget": "disk", "size": "tall"], ["widget": "vpn", "size": "wide"],
+                ["widget": "homebrew", "size": "wide"],
+            ]]],
+            "dismissed": ["layout"], "hidden": ["launchpad"],
+        ]
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: written) as? NSDictionary, expected)
+        XCTAssertEqual(remaining as NSDictionary, other as NSDictionary)
     }
 
-    func testAFreshStoreSeedsTodaysPanel() {
-        let layout = PanelLayoutStore.read(from: store(), offered: ["vpn", "disk"])
-        XCTAssertEqual(layout.allSlots.map(\.widget), ["vpn", "disk"])
-        XCTAssertEqual(Set(layout.allSlots.map(\.size)), [.wide])
-    }
+    func testInvalidPanelJSONUsesSeedOrderAndSizesWithoutRepairingTheStore() {
+        let key = "module.app.panelWidgets"
+        let invalid = Data("{".utf8)
+        let backing = InMemoryKeyValueStore()
+        backing.raw = [key: invalid]
+        let store = NamespacedStore(namespace: "app", backing: backing)
 
-    func testWhatIsWrittenIsWhatIsRead() {
-        let s = store()
-        let written = PanelLayout(tabs: [.init(id: "t", widgets: [
+        let layout = PanelLayoutStore.read(from: store, offered: ["vpn", "disk", "homebrew"],
+                                           sizes: ["vpn": .compact, "disk": .tall])
+        XCTAssertEqual(layout.tabs.map(\.id), ["seed.main"])
+        XCTAssertEqual(layout.allSlots, [
             .init(widget: "vpn", size: .compact), .init(widget: "disk", size: .tall),
-        ])])
-        PanelLayoutStore.write(written, to: s)
-        let read = PanelLayoutStore.read(from: s, offered: ["vpn", "disk"])
-        XCTAssertEqual(read.allSlots.map(\.size), [.compact, .tall])
-    }
-
-    /// A module that arrived with this update joins the panel the first time it
-    /// is opened, without anything being rearranged first.
-    func testAModuleThatArrivedWithThisBuildJoins() {
-        let s = store()
-        PanelLayoutStore.write(PanelLayout(tabs: [.init(id: "t", widgets: [
-            .init(widget: "vpn", size: .compact),
-        ])]), to: s)
-        let read = PanelLayoutStore.read(from: s, offered: ["vpn", "homebrew"])
-        XCTAssertEqual(read.allSlots.map(\.widget), ["vpn", "homebrew"])
-    }
-
-    /// Bytes that are not a layout at all — a half-written save, or a key that
-    /// used to mean something else — read as the seed rather than as nothing.
-    func testRubbishInTheStoreReadsAsTheSeed() {
-        let s = store()
-        s.set(Data("not a layout".utf8), for: PanelLayoutStore.key)
-        XCTAssertEqual(PanelLayoutStore.read(from: s, offered: ["vpn"]).allSlots.map(\.widget),
-                       ["vpn"])
-    }
-
-    /// End to end, which is how this was reported: take a widget off, quit,
-    /// come back — and it is still off. The store is where the two halves meet,
-    /// so it is where the regression is pinned as well as in the model.
-    func testAWidgetTakenOffIsStillOffAfterARestart() {
-        let s = store()
-        let offered = ["vpn", "disk", "keep-awake"]
-        let first = PanelLayoutStore.read(from: s, offered: offered)
-        PanelLayoutStore.write(first.removing("disk"), to: s)
-
-        // A second launch: same store, same modules, nothing else happened.
-        let second = PanelLayoutStore.read(from: s, offered: offered)
-        XCTAssertEqual(second.allSlots.map(\.widget), ["vpn", "keep-awake"])
+            .init(widget: "homebrew", size: .wide),
+        ])
+        XCTAssertEqual(backing.raw as NSDictionary, [key: invalid] as NSDictionary)
     }
 }

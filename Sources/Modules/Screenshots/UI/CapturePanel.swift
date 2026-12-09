@@ -55,8 +55,7 @@ import Module_Screenshots_Engine
     }
 
     /// A length is also the one the cell switches on with next time. None is not a length: it keeps the one there was,
-    /// **written out now**, because a store from before `timerLength` has only `timer`, and the zero this writes would
-    /// leave nothing to say what the timer had been.
+    /// **written out**, because a store with only `timer` would be left with nothing to say what the timer had been.
     func choose(_ timer: CaptureTimer) {
         // Read before the first write: a write announces itself and `reload` takes the half-written store as `settings`.
         let length = timer == .none ? settings.timerLength : timer
@@ -93,12 +92,13 @@ import Module_Screenshots_Engine
     /// «Other…» asks for the folder, and the target is written only once there
     /// is one the capture will accept — the page's own judgement, from the same
     /// function.
-    func choose(_ target: SaveTarget) {
+    func choose(_ target: SaveTarget, ask: @MainActor () -> ScreenshotsSettingsPage.FolderChoice = ScreenshotsSettingsPage.askForFolder) {
         if target == .other {
-            guard case .chosen(let path) = ScreenshotsSettingsPage.askForFolder() else { reload(); return }
-            store.set(path, for: ScreenshotsSettings.Key.otherFolder)
+            guard case .chosen(let path) = ask() else { reload(); return }
+            ScreenshotsSettings.chooseOtherFolder(path, in: store)
+        } else {
+            store.set(target.rawValue, for: ScreenshotsSettings.Key.saveTarget)
         }
-        store.set(target.rawValue, for: ScreenshotsSettings.Key.saveTarget)
         reload()
     }
 
@@ -114,22 +114,17 @@ import Module_Screenshots_Engine
     }
 }
 
-/// The glass bar, drawn as macOS's own: a close control, Screen, Window and Area, the timer, the gear and Capture.
-/// **A non-activating key panel** — it reads Esc and Return without making Helm the active application, so the
-/// person's own app keeps its focus and its menu bar — in every Space and over full-screen apps. It stands at the
-/// level the toast uses, and **above the overlay while one is open under it** (`selecting`): the person picks a
-/// window or an area on the frozen screen and presses Capture on this panel, so it cannot lie below that overlay. The
-/// freeze excludes Helm's own windows, so the panel is in no shot.
+/// The glass bar (Architecture/Screenshots.md § The capture panel), **a non-activating key panel**: it reads Esc and Return
+/// without making Helm the active application, so the person's own app keeps its focus and its menu bar. Its levels
+/// are Architecture/Screenshots.md § The after-shot window. The freeze excludes Helm's own windows, so the panel is in no shot.
 ///
-/// It is dragged by its empty glass and stands where it was left, as a move from the place it opens in
-/// (`PanelPlace`), written when it closes. **It ends at the gear while there is nothing to capture and is wider by
+/// **It ends at the gear while there is nothing to capture and is wider by
 /// Capture when there is** (`CapturePanelView.trailing`): the window follows its content's width with its **leading
 /// edge fixed**, because ✕ and the cells are under the pointer and only Capture is new, on the right; a fixed centre
 /// would slide every cell by half of it. The move is stored against the panel at its width without Capture (`restWidth`),
 /// so the place it opens in does not depend on the width it was left at.
 @MainActor final class CapturePanel {
     let model: CapturePanelModel
-    private let store: NamespacedStore
     private var panel: BarPanel?
     /// The overlay the person picks on is open: the panel stands above it.
     var selecting = false { didSet { panel?.level = Self.level(selecting: selecting) } }
@@ -146,14 +141,12 @@ import Module_Screenshots_Engine
         return NSHostingView(rootView: CapturePanelView(model: probe)).fittingSize.width
     }()
 
-    /// `.statusBar`, the toast's, and one above `.screenSaver`, the overlay's, while selecting. Not private: a test
-    /// reads the ladder through it and puts no window on a screen.
-    static func level(selecting: Bool) -> NSWindow.Level {
-        selecting ? NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1) : .statusBar
+    /// `.statusBar`, the toast's, and one above `.screenSaver`, the overlay's, while selecting.
+    fileprivate static func level(selecting: Bool) -> NSWindow.Level {
+        selecting ? BorderlessPanel.aboveOverlay : .statusBar
     }
 
     init(store: NamespacedStore) {
-        self.store = store
         model = CapturePanelModel(store: store)
         model.placeAgain = { [weak self] in
             guard let self, let panel = self.panel else { return }
@@ -212,8 +205,7 @@ import Module_Screenshots_Engine
 
     /// The place by default moved by what is stored, on the screen the pointer is on and inside its `visibleFrame` as it is now.
     private func place(_ panel: NSPanel) {
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+        let screen = NSScreen.underPointer ?? NSScreen.main
         guard let visible = screen?.visibleFrame else { return }
         if let host = panel.contentView { panel.setContentSize(host.fittingSize) }
         placing = true
@@ -263,34 +255,18 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-final class BarPanel: NSPanel {
-    var onCancel: () -> Void = {}
+final class BarPanel: BorderlessPanel {
     var onCapture: () -> Void = {}
 
-    init(contentRect: NSRect) {
-        super.init(contentRect: contentRect, styleMask: [.borderless, .nonactivatingPanel],
-                   backing: .buffered, defer: false)
+    override init(contentRect: NSRect) {
+        super.init(contentRect: contentRect)
         level = CapturePanel.level(selecting: false)
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = false
-        hidesOnDeactivate = false
-        isReleasedWhenClosed = false
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
     }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    /// Esc.
-    override func cancelOperation(_ sender: Any?) { onCancel() }
-
     override func keyDown(with event: NSEvent) {
-        switch event.keyCode {
-        case 36, 76: onCapture()
-        // Esc is also `cancelOperation`, but only when the responder chain gets that far.
-        case 53: onCancel()
-        default: super.keyDown(with: event)
-        }
+        if event.keyCode == ShotKey.returnKey || event.keyCode == ShotKey.enter { onCapture() } else { super.keyDown(with: event) }
     }
 }

@@ -15,13 +15,10 @@ public protocol SealKeyPort: Sendable {
     ///
     /// Nil is a **third answer**, not a refusal: «cannot say yet». A caller that
     /// folded it into "no key" would report a stored setting as forged because a
-    /// keychain was slow, which is the shape ARCHITECTURE.md § Module pattern
-    /// is about.
+    /// keychain was slow (Architecture/ModulePattern.md § Ports and logic).
     ///
-    /// The default is nil because it is the truth for a port that keeps
-    /// nothing, and `KeychainSealKey` is exactly that port: every answer it
-    /// gives costs `SecItemCopyMatching`, and on an ad-hoc build that is a modal
-    /// dialog. Only something that already holds material can answer otherwise.
+    /// The default is nil, the truth for a port that keeps nothing, like
+    /// `KeychainSealKey`, whose every answer is a `SecItemCopyMatching`.
     func keyIfWarm() -> SealKey?
 }
 
@@ -45,7 +42,7 @@ public extension SealKeyPort {
 /// every one of those installations as "somebody rewrote your rules".
 public final class KeychainSealKey: SealKeyPort {
     private let service: String
-    private let account: String
+    let account: String
     /// The log category, so a failure names the feature that lost its key
     /// rather than the mechanism.
     private let category: String
@@ -57,49 +54,34 @@ public final class KeychainSealKey: SealKeyPort {
     }
 
     private var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: service,
-         kSecAttrAccount as String: account]
+        KeychainItem.address(service: service, account: account)
     }
 
     public func key() -> SealKey? {
         // **A test run never reaches the login keychain through this port,
         // named or not.** `ATestNamesTheKeychainPortsItBuildsOverTests` holds
-        // every construction a test spells, and `ModuleHost.bootstrap` is one no
-        // test spells: it builds engines through their descriptors, on their
-        // production ports. Measured 2026-09-17, the day this Mac's builds
-        // gained a stable signing identity: the item's access list no longer
-        // matched the test runner, the read waited on a dialog nobody had
-        // asked for, and the engine it held outlived `shutdown`. Unavailable is
-        // the answer a keychain that will not answer gives, and every reader
-        // already treats it as the safe direction.
+        // every construction a test spells; `ModuleHost.bootstrap` builds
+        // engines on their production ports, and there the read would wait on
+        // a dialog nobody asked for. Unavailable is the safe direction every
+        // reader already takes.
         guard !TestProcess.isRunning else { return nil }
         switch read() {
-        case let .found(material): return SealKey(material: material, firstUse: false)
+        case let .found(material):
+            return Self.existing(material)
         case .absent: return create()
-        case .unavailable: return nil
+        case .refused: return nil
         }
     }
 
-    private enum Read { case found(Data), absent, unavailable }
-
-    private func read() -> Read {
-        var q = query
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(q as CFDictionary, &item)
-        switch status {
-        case errSecSuccess:
-            guard let data = item as? Data, data.count == Self.length else { return .unavailable }
-            return .found(data)
-        case errSecItemNotFound:
-            return .absent
-        default:
+    private func read() -> KeychainAnswer {
+        let answer = KeychainItem.read(service: service, account: account)
+        // A success that held no readable data is refused without a status worth
+        // naming; only a status macOS actually gave is logged.
+        if case let .refused(status) = answer, status != errSecSuccess {
             HelmLog.shared.warn(category,
                                 "could not read the seal key: \(HelmFailure.osStatus(status))")
-            return .unavailable
         }
+        return answer
     }
 
     private func create() -> SealKey? {
@@ -125,7 +107,7 @@ public final class KeychainSealKey: SealKeyPort {
             // ago and can now. Whatever is there wins; a key we invented and
             // could not store would seal nothing.
             guard case let .found(existing) = read() else { return nil }
-            return SealKey(material: existing, firstUse: false)
+            return Self.existing(existing)
         default:
             HelmLog.shared.warn(category,
                                 "could not store the seal key: \(HelmFailure.osStatus(status))")
@@ -134,4 +116,57 @@ public final class KeychainSealKey: SealKeyPort {
     }
 
     private static let length = 32
+
+    /// A stored key is exactly `length` bytes or it is not ours: a short or long
+    /// value is refused, never padded or cut, because a different key seals
+    /// nothing the person saved.
+    static func existing(_ material: Data) -> SealKey? {
+        guard material.count == length else { return nil }
+        return SealKey(material: material, firstUse: false)
+    }
+}
+
+/// What the keychain said about one item.
+///
+/// `absent` is `errSecItemNotFound` and nothing else. Everything a keychain can
+/// say that is not "there is no such item" — a locked login keychain, a denied
+/// access list, a success with nothing readable in it — is `refused`, because
+/// `absent` makes the seal create a key and gives Autopilot's high-water mark no
+/// value to check a rollback against.
+public enum KeychainAnswer: Equatable {
+    case found(Data), absent, refused(OSStatus)
+}
+
+public enum KeychainItem {
+    /// The one place a status and an item become an answer. Pure, so a test can
+    /// say every status without a keychain.
+    static func answer(status: OSStatus, item: CFTypeRef?) -> KeychainAnswer {
+        switch status {
+        case errSecSuccess:
+            guard let data = item as? Data else { return .refused(errSecSuccess) }
+            return .found(data)
+        case errSecItemNotFound:
+            return .absent
+        default:
+            return .refused(status)
+        }
+    }
+
+    /// Where one generic-password item lives: the one spelling of its address.
+    public static func address(service: String, account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: account]
+    }
+
+    /// Reads one generic-password item's data. The caller keeps its own test
+    /// guard, its own validation of the bytes and its own log line.
+    public static func read(service: String, account: String) -> KeychainAnswer {
+        var query = address(service: service, account: account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        return answer(status: status, item: item)
+    }
 }

@@ -3,7 +3,7 @@ import Security
 
 /// Where a log line came from.
 ///
-/// Four call sites can produce the same wording, and the wording is what a
+/// Several call sites can produce the same wording, and the wording is what a
 /// bug report carries. `#fileID` and `#line` cost nothing at the call site and
 /// turn "refused out-of-scope path" into a place in the source.
 public struct LogSite: Sendable, Equatable {
@@ -19,22 +19,21 @@ public struct LogSite: Sendable, Equatable {
 
     /// `#fileID` is "ModuleName/File.swift". The module is already the log's
     /// category, so only the filename is kept.
-    public init(fileID: String, line: Int, function: String) {
+    init(fileID: String, line: Int, function: String) {
         self.file = fileID.split(separator: "/").last.map(String.init) ?? fileID
         self.line = line
         self.function = function
     }
 
-    public var description: String { "\(file):\(line) \(function)" }
+    var description: String { "\(file):\(line) \(function)" }
 }
 
 /// Turns a failure into something worth writing down.
 ///
-/// The log used to record `error.localizedDescription`, which for a Cocoa
-/// error is usually "The operation couldn’t be completed." — the domain, the
-/// code, the failing path and the underlying error all discarded, and the
-/// underlying error is nearly always the answer. OSStatus went in as a bare
-/// integer: a number to paste into a search engine rather than a fact.
+/// `error.localizedDescription` for a Cocoa error is usually "The operation
+/// couldn’t be completed.", with the domain, the code, the failing path and
+/// the underlying error discarded, and the underlying error is nearly always
+/// the answer. A bare OSStatus is a number to search for rather than a fact.
 ///
 /// Everything here is redacted on the way through: a path is the most useful
 /// thing in a failure and the most private, so it goes in as `~/Documents/…`
@@ -53,10 +52,7 @@ public enum HelmFailure {
 
         // A Swift enum bridged to NSError loses everything: the associated
         // value is gone and the code is declaration order, which renumbers on
-        // the next edit. `InstallError.versionMismatch("0.7.0")` arrived as
-        // `… 0 "The operation couldn't be completed"` — which is precisely the
-        // uselessness this type was written to end, at the one call site it
-        // was written for.
+        // the next edit.
         if !(type(of: error) is NSError.Type) {
             parts.append("(\(oneLine(swiftDescription(of: error))))")
         }
@@ -95,32 +91,16 @@ public enum HelmFailure {
         return text.map { "OSStatus \(status) “\(oneLine($0))”" } ?? "OSStatus \(status)"
     }
 
-    /// nil for `noErr`, so a call site can log only when there is something to
-    /// log: `if let failure = HelmFailure.osStatusIfFailed(status) { … }`.
-    public static func osStatusIfFailed(_ status: Int32) -> String? {
-        status == 0 ? nil : osStatus(status)
-    }
-
-    /// A POSIX errno, named. `2` is nothing; `ENOENT (2) No such file or
-    /// directory` is a diagnosis.
-    public static func posix(_ code: Int32) -> String {
-        let text = String(cString: strerror(code))
-        return "errno \(code) “\(oneLine(text))”"
-    }
-
     // MARK: -
 
     /// A Swift error described by itself — except for the two whose description
     /// is made out of bytes somebody else chose.
     ///
     /// `DecodingError` and `EncodingError` carry a coding path, and for an
-    /// object-shaped payload every key in that path came off the wire. A table
-    /// keyed by path is an ordinary shape (`HashCache` and `appSizes` are both
-    /// written that way), so the keys are somebody's file names — and
-    /// `EngineReply` states the rule the other way round: the line carries the
-    /// command and the type it wanted, never the payload. The case and the type
-    /// it was reaching for are the whole of what a reader needs; the call site
-    /// already names the arm and the type it asked for.
+    /// object-shaped document every key in that path came off the file. A table
+    /// keyed by path is an ordinary shape (`HashCache`, `appSizes`), so the keys
+    /// are somebody's file names. The line carries the case and the type it
+    /// wanted, never the content.
     private static func swiftDescription(of error: Error) -> String {
         switch error {
         case let decoding as DecodingError:
@@ -155,11 +135,34 @@ public enum HelmFailure {
     /// How much of one message is worth keeping.
     ///
     /// `helm.log` rotates at 2 MB and keeps one previous file, so a single
-    /// unbounded message can erase the history the log exists to build: a 4 MB
-    /// description, twice, and everything before it is gone. No real failure
-    /// needs more than this; anything longer is a payload that got into a
-    /// message field.
+    /// unbounded message can erase the history the log exists to build. No real
+    /// failure needs more than this; anything longer is a payload that got into
+    /// a message field.
     private static let messageLimit = 800
+
+    /// `spelling` becomes `~` only where the path component ends: at the end of
+    /// the text, at a `/`, or at a character a name does not contain. Home
+    /// `/Users/anna` stays out of `/Users/annabelle/x` and `/Users/anna.smith`,
+    /// which are another account's.
+    private static func replacingHome(_ spelling: String, in text: String) -> String {
+        var result = ""
+        var rest = Substring(text)
+        while let found = rest.range(of: spelling) {
+            result += rest[..<found.lowerBound]
+            let after = rest[found.upperBound...]
+            let continuesName: Bool
+            if let next = after.first {
+                let isNameCharacter = next.isLetter || next.isNumber || next == "_" || next == "-"
+                let dotInName = next == "." && (after.dropFirst().first.map { $0.isLetter || $0.isNumber } ?? false)
+                continuesName = isNameCharacter || dotInName
+            } else {
+                continuesName = false
+            }
+            result += continuesName ? Substring(spelling) : "~"
+            rest = after
+        }
+        return result + rest
+    }
 
     /// One event is one line, and the reader is not to be lied to.
     ///
@@ -168,11 +171,10 @@ public enum HelmFailure {
     /// carry no key for `Redact.path` to find them by, and which come from
     /// errors Helm has not written yet.
     ///
-    /// The line breaks are the obvious half. The rest are the characters a
-    /// *reader* obeys: a lone carriage return, U+2028 and U+2029 all break a
-    /// line in something, and U+202E reverses everything after it in whatever
-    /// the bug report gets pasted into — a log that can be made to misread
-    /// itself is worse than one that is merely long.
+    /// Besides line breaks, the characters a *reader* obeys: a lone carriage
+    /// return, U+2028 and U+2029 break a line in something, and U+202E reverses
+    /// everything after it wherever the bug report is pasted. A log that can be
+    /// made to misread itself is worse than one that is merely long.
     private static func oneLine(_ text: String) -> String {
         var flat = text
         for control in ["\r\n", "\n", "\r", "\u{2028}", "\u{2029}",
@@ -180,16 +182,14 @@ public enum HelmFailure {
                         "\u{2067}", "\u{2068}", "\u{2069}", "\u{200F}", "\u{200E}"] {
             flat = flat.replacingOccurrences(of: control, with: " ")
         }
-        // Both spellings, longest first. On an APFS boot volume group every
-        // file under the home is reachable a second time as
-        // `/System/Volumes/Data` + the same path, which `Redact.path` and the
-        // `path:` extraction both answer `~` for. Stripping only the home left
-        // `/System/Volumes/Data~/Desktop/…` in the message: no account name in
-        // it, and no path either — it says the file is somewhere it is not.
+        // Both spellings, longest first: every file under the home is also
+        // reachable as `/System/Volumes/Data` + the same path, and stripping
+        // only the home would leave `/System/Volumes/Data~/Desktop/…`, a path
+        // that says the file is somewhere it is not.
         let home = NSHomeDirectory()
         if !home.isEmpty {
-            for spelling in [Redact.FirmlinkTwin.dataMount + home, home] {
-                flat = flat.replacingOccurrences(of: spelling, with: "~")
+            for spelling in [DataVolume.mount + home, home] {
+                flat = replacingHome(spelling, in: flat)
             }
         }
         flat = flat.trimmingCharacters(in: .whitespacesAndNewlines)

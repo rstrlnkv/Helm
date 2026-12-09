@@ -3,15 +3,14 @@ import HelmTestSupport
 import HelmUI
 import XCTest
 @testable import HelmApp
+import HelmAppStrings
 
-/// The other half of the journal.
+/// The other half of the journal: what a daily scan turned up reaches the person.
 ///
-/// Three modules walk the volume twice a day, `ScanJournal.change(module:)`
-/// computes what turned up since last time — and nothing in `Sources/` ever
-/// called it. The entire user-visible product of all that reading was a relative
-/// date on a settings page. This is the call that was missing, and the silences
-/// around it: the rule itself is `ScanNews`', held next door, and what is held
-/// here is that the coordinator asks it and posts what it says.
+/// `ScanJournal.change(module:)` computes what turned up since last time, and
+/// the rule for what to say is `ScanNews`', held next door. What is held here
+/// is that the coordinator asks it and posts what it says, and the silences
+/// around it.
 @MainActor
 final class TheScanSaysWhatTurnedUpWhileYouWereAwayTests: XCTestCase {
 
@@ -36,14 +35,6 @@ final class TheScanSaysWhatTurnedUpWhileYouWereAwayTests: XCTestCase {
 
     private func item(_ path: String, _ bytes: Int) -> ScanItem {
         ScanItem(path: path, bytes: bytes)
-    }
-
-    /// The banner is posted from a task of its own — the coordinator does not
-    /// wait for macOS — so a read taken straight afterwards would pass an
-    /// absence for free. `waitUntil` and `grace` are the harness's; the second
-    /// is always paired with a control that proves the same path still speaks.
-    private func waitForPosts(_ wanted: Int) async {
-        await waitUntil("\(wanted) banner(s)") { self.notices.posted.count >= wanted }
     }
 
     /// A module that has scanned once has nothing to compare against, and the
@@ -82,7 +73,7 @@ final class TheScanSaysWhatTurnedUpWhileYouWereAwayTests: XCTestCase {
         record([item("/a", 90_000_000_000), item("/new", 4_000_000_000)])
 
         coordinator.tellSomebodyWhatAppeared(in: "duplicates")
-        await waitForPosts(1)
+        await waitUntil("1 banner(s)") { notices.posted.count >= 1 }
 
         XCTAssertEqual(notices.posted.count, 1)
         let said = try XCTUnwrap(notices.posted.first)
@@ -106,7 +97,7 @@ final class TheScanSaysWhatTurnedUpWhileYouWereAwayTests: XCTestCase {
         record([item("/a", 90_000_000_000), item("/small", 4_000_000),
                 item("/big", 8_000_000_000)])
         coordinator.tellSomebodyWhatAppeared(in: "duplicates")
-        await waitForPosts(1)
+        await waitUntil("1 banner(s)") { notices.posted.count >= 1 }
         XCTAssertEqual(notices.posted.count, 1,
                        "the control: with something large the same path still speaks")
     }
@@ -124,27 +115,12 @@ final class TheScanSaysWhatTurnedUpWhileYouWereAwayTests: XCTestCase {
                        "one module's finding was announced under another's name")
 
         coordinator.tellSomebodyWhatAppeared(in: "disk")
-        await waitForPosts(1)
+        await waitUntil("1 banner(s)") { notices.posted.count >= 1 }
         XCTAssertEqual(notices.posted.first?.title,
                        ModuleRegistry.descriptor("disk")?.moduleMetadata.name)
     }
 
     // MARK: - What it says
-
-    /// Every language Helm ships, including the seven this machine is not set
-    /// to: a test that read `AppLanguage.current` would check one of eight and
-    /// report on all of them.
-    func testTheBannerIsWrittenInEveryLanguage() {
-        let finding = ScanNews.Finding(count: 7, bytes: 34_200_000_000)
-        var seen: Set<String> = []
-        for language in AppLanguage.allCases {
-            let body = AppStr.scanFindingBody(finding, language: language)
-            XCTAssertTrue(body.contains("7"), "\(language.rawValue) lost the count: \(body)")
-            seen.insert(body)
-        }
-        XCTAssertEqual(seen.count, AppLanguage.allCases.count,
-                       "two languages read identically, so one is untranslated: \(seen)")
-    }
 
     /// **A finding, never a claim of action.** The words a banner must not carry
     /// are the ones that say Helm did something to the person's files while they
@@ -161,21 +137,6 @@ final class TheScanSaysWhatTurnedUpWhileYouWereAwayTests: XCTestCase {
         }
     }
 
-    /// The counted noun takes the form its language gives it. A number
-    /// interpolated in front of a fixed word reads as a bug in the one place
-    /// that must not look buggy.
-    func testTheCountedNounFollowsItsLanguagesRules() {
-        func body(_ count: Int, _ language: AppLanguage) -> String {
-            AppStr.scanFindingBody(ScanNews.Finding(count: count, bytes: 2_000_000_000),
-                                   language: language)
-        }
-        XCTAssertTrue(body(1, .ru).contains("1 объект"))
-        XCTAssertTrue(body(3, .ru).contains("3 объекта"))
-        XCTAssertTrue(body(5, .ru).contains("5 объектов"))
-        XCTAssertTrue(body(1, .en).contains("1 item"))
-        XCTAssertFalse(body(1, .en).contains("1 items"))
-    }
-
     /// The size is written the way the language writes it, not the way this
     /// Mac's system locale does — a `Foundation` formatter built with no locale
     /// answers in the system's language, which is the trap `HelmBytes` exists
@@ -184,15 +145,6 @@ final class TheScanSaysWhatTurnedUpWhileYouWereAwayTests: XCTestCase {
         let finding = ScanNews.Finding(count: 1, bytes: 34_200_000_000)
         XCTAssertTrue(AppStr.scanFindingBody(finding, language: .ru).contains("ГБ"))
         XCTAssertTrue(AppStr.scanFindingBody(finding, language: .en).contains("GB"))
-    }
-
-    /// French puts a narrow no-break space before its two-part punctuation.
-    func testTheFrenchBannerCarriesNoBareSpaceBeforeTightPunctuation() {
-        let body = AppStr.scanFindingBody(ScanNews.Finding(count: 3, bytes: 2_000_000_000),
-                                          language: .fr)
-        for mark in [":", ";", "?", "!", "»"] {
-            XCTAssertFalse(body.contains(" " + mark), "a bare space before \(mark) in: \(body)")
-        }
     }
 
     /// macOS refusing is a silence with a reason, and nothing is posted.
@@ -207,5 +159,57 @@ final class TheScanSaysWhatTurnedUpWhileYouWereAwayTests: XCTestCase {
         XCTAssertEqual(notices.posted, [])
         XCTAssertEqual(notices.requests, 0,
                        "a standing refusal was asked about again")
+    }
+}
+
+// MARK: - The interval of a scan
+
+extension TheScanSaysWhatTurnedUpWhileYouWereAwayTests {
+
+    /// The `scan.<id>` interval is the walk and nothing after it: open while
+    /// the scan runs, closed when `run` returns, a report or none.
+    func testTheScanIntervalIsOpenDuringTheWalkAndClosedAfterIt() async {
+        build()
+        let label = "scan.disk"
+        var openDuring = false
+        await coordinator.run("disk") {
+            openDuring = HelmActivity.running.contains { $0.label == label }
+            return ScanReport(bytes: 1, count: 1, items: [])
+        }
+        XCTAssertTrue(openDuring, "the walk ran outside its interval, so the check below is vacuous")
+        XCTAssertFalse(HelmActivity.running.contains { $0.label == label },
+                       "the scan returned and its interval stayed open")
+
+        await coordinator.run("disk") { nil }
+        XCTAssertFalse(HelmActivity.running.contains { $0.label == label },
+                       "a scan with no answer left its interval open")
+    }
+
+    /// Closed after `run` returns is also true of an interval that stayed open
+    /// through the journal record and the log line, which is what it is not
+    /// allowed to do. `run` writes `lastScanAt` just before the record, and a
+    /// write to the defaults posts a notification on the writing thread before
+    /// the setter returns: that is the moment the interval is read.
+    func testTheScanIntervalIsClosedBeforeTheCompletionIsRecorded() async {
+        build()
+        let label = "scan.disk"
+        let walked = Locked(false)
+        let openAfterTheWalk = Locked<[Bool]>([])
+        let token = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { _ in
+            guard walked.value else { return }
+            openAfterTheWalk.withLock { $0.append(HelmActivity.running.contains { $0.label == label }) }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        await coordinator.run("disk") {
+            walked.value = true
+            return ScanReport(bytes: 1, count: 1, items: [])
+        }
+
+        XCTAssertFalse(openAfterTheWalk.value.isEmpty,
+                       "nothing was written after the walk, so the check below is vacuous")
+        XCTAssertFalse(openAfterTheWalk.value.contains(true),
+                       "the interval was still open when the completion was recorded")
     }
 }

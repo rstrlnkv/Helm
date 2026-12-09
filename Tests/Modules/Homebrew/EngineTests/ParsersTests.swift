@@ -35,9 +35,8 @@ final class BrewOutdatedParserTests: XCTestCase {
                        [])
         XCTAssertNil(BrewOutdatedParser.parse(Data()))
     }
-    /// One array present and the other absent is still an answer — brew prints
-    /// both today, and a build that stops printing the empty one has not
-    /// stopped answering.
+    /// One array present and the other absent is still an answer: a build that
+    /// stops printing the empty one has not stopped answering.
     func testMissingInstalledVersions() {
         let json = #"{"formulae":[{"name":"x","current_version":"2.0"}]}"#.data(using: .utf8)!
         XCTAssertEqual(BrewOutdatedParser.parse(json)?.first?.installed, "")
@@ -52,10 +51,9 @@ final class BrewSearchParserTests: XCTestCase {
                               SearchHit(name: "wget2", isCask: false),
                               SearchHit(name: "wget-gui", isCask: true)])
     }
-    /// A flat list carries no kind, so the rows take the caller's — which is
-    /// the kind it asked brew for. This used to read `parse("…")` with the kind
-    /// defaulted, and «a flat list is formulae» was then a property of the
-    /// parser rather than of the question.
+    /// A flat list carries no kind, so the rows take the kind the caller asked
+    /// brew for: «a flat list is formulae» is a property of the question, not
+    /// of the parser.
     func testAFlatListTakesTheKindTheCallerAskedFor() {
         XCTAssertEqual(BrewSearchParser.parse("wget\nwget2\n", isCask: false),
                        [SearchHit(name: "wget", isCask: false), SearchHit(name: "wget2", isCask: false)])
