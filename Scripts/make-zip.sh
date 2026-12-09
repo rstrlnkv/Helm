@@ -1,23 +1,16 @@
 #!/bin/bash
 set -euo pipefail
 
-# Builds a distributable .zip of build/Helm.app for the in-app updater (self-
-# downloaded zips carry no com.apple.quarantine, so no Gatekeeper prompt).
-# Run Scripts/package-app.sh first.
+# Builds a distributable .zip of the signed Helm.app that Scripts/package-app.sh
+# stages in $TMPDIR/helm-package, for the in-app updater (self-downloaded zips
+# carry no com.apple.quarantine, so no Gatekeeper prompt). Run package-app.sh first.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
-# The SIGNED bundle, which package-app.sh leaves outside the repo: this checkout
-# is file-provider-synced, and a bundle copied back into it carries
-# com.apple.FinderInfo, which invalidates the signature. Never package build/.
-APP_DIR="${TMPDIR:-/tmp}/helm-package/Helm.app"
-[ -d "$APP_DIR" ] || { echo "signed Helm.app not found — run Scripts/package-app.sh first" >&2; exit 1; }
-codesign --verify --deep --strict "$APP_DIR" || {
-  echo "the staged bundle does not verify — do not ship it" >&2; exit 1; }
-
-VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_DIR/Contents/Info.plist")"
+source "$SCRIPT_DIR/staged-bundle.sh"
 ZIP="$REPO_ROOT/build/Helm-$VERSION.zip"
+echo "==> Channel: $(/usr/libexec/PlistBuddy -c 'Print :HelmChannel' "$APP_DIR/Contents/Info.plist" 2>/dev/null || echo 'none (bundle predates the key)')"
 
 echo "==> Zipping $ZIP"
 rm -f "$ZIP"

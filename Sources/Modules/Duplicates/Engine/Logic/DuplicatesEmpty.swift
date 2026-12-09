@@ -1,0 +1,57 @@
+import Foundation
+
+/// Why the result screen has no groups on it — or nothing, when it has some.
+///
+/// «No duplicates here. Every large file under this folder is one of a kind» is
+/// a claim about somebody's Mac, true only if the walk read the whole tree. So
+/// the screen is told what was left out: the directories the walk was refused
+/// (`unreadablePaths`) and the files whose digest could not be taken.
+///
+/// Here rather than in the view, and over counts rather than over the groups,
+/// because it is the module's rule about what its screen means. Leftovers keeps
+/// `LeftoversEmpty` for the same reason.
+public enum DuplicatesEmpty {
+
+    /// Three, and two of them are holes.
+    ///
+    /// A **refusal** is a fault with something to do about it — the grant, the
+    /// permissions on a folder, a disk that is failing. An application
+    /// **library** stepped over is policy: what is inside a photo library is not
+    /// a file anybody should be offered, and the walk declines on purpose. Both
+    /// leave the answer partial, and only one of them is anybody's to fix, so
+    /// they are not one case with one sentence.
+    ///
+    /// Exhaustive on purpose, like `LeftoversEmpty.Reason`: a `default` at a
+    /// caller is how a fourth state would come to be drawn as the all-clear,
+    /// which is the defect this type exists for.
+    public enum Reason: Equatable, Sendable {
+        /// The walk read what it was pointed at, and there was nothing.
+        case nothingFound
+        /// Some of it could not be read: a directory the walk was refused, or a
+        /// file whose digest could not be taken. Both leave files out of the
+        /// comparison, and a file left out cannot be reported as unique.
+        case notEverythingRead(Int)
+        /// Everything readable was read, and this many application libraries
+        /// were passed by rather than opened.
+        case librariesNotOpened(Int)
+    }
+
+    /// - Parameters:
+    ///   - groups: how many the search answered with. Any at all and this screen
+    ///     is a list, not a statement.
+    ///   - unreadable: directories the walk was refused plus files whose digest
+    ///     failed — the two ways a file this scan should have compared was not
+    ///     compared.
+    ///   - librariesSkipped: application libraries the walk declined to enter,
+    ///     judged by name (`ScanRoot.refusesDescent`) before any other package
+    ///     test, so every one the walk reaches is counted. One inside a subtree
+    ///     the walk never enters is not.
+    public static func reason(groups: Int, unreadable: Int,
+                              librariesSkipped: Int) -> Reason? {
+        guard groups == 0 else { return nil }
+        // The refusal first: it is the one with a next step, and a screen can
+        // only say one thing.
+        if unreadable > 0 { return .notEverythingRead(unreadable) }
+        return librariesSkipped > 0 ? .librariesNotOpened(librariesSkipped) : .nothingFound
+    }
+}

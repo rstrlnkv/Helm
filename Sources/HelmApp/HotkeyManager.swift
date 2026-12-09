@@ -5,15 +5,13 @@ import HelmUI
 
 /// Registers Helm's global shortcuts (Carbon, so no Accessibility needed).
 ///
-/// One action per binding, not one binding: Keep Awake's toggle was the only
-/// shortcut for a long time and the manager was written around it, so the
-/// Layout module's two — convert and undo — had nowhere to go.
+/// One action per binding, any number of bindings, each owned by a module.
 @MainActor final class HotkeyManager {
     static let shared = HotkeyManager()
 
     /// Whether a binding is actually live. A combination another app already
-    /// owns registers as nothing, and the old code threw that answer away — the
-    /// settings row then showed a shortcut that did nothing.
+    /// owns registers as nothing, and the settings row must not show a
+    /// shortcut that does nothing.
     enum Status: Equatable { case none, registered, taken }
 
     private struct Binding {
@@ -21,6 +19,10 @@ import HelmUI
         let store: NamespacedStore
         let prefix: String
         let action: () -> Void
+        /// What the module ships with, for a store nothing was ever recorded into.
+        let fallback: HotkeyFallback?
+        /// Whether the module that owns the binding is running.
+        let isLive: () -> Bool
         var ref: EventHotKeyRef?
         var status: Status = .none
     }
@@ -33,20 +35,52 @@ import HelmUI
 
     /// Adds an action. `name` is how callers ask about it later; `prefix` is the
     /// key prefix inside the module's own store, matching `HelmHotkeyRecorder`.
-    func register(_ name: String, store: NamespacedStore, prefix: String = "hotkey",
+    ///
+    /// `fallback` is the combination a module ships with, used **only** while the
+    /// store holds no key for it at all: a cleared shortcut is stored as `-1` and
+    /// stays cleared. `isLive` is asked at every reload, and a binding whose
+    /// module is switched off holds nothing — a registered combination that does
+    /// nothing is a key taken from every other program for no reason, and it is
+    /// the one thing this manager can see that the module's own switch cannot.
+    func register(_ name: String, store: NamespacedStore, prefix: String,
+                  fallback: HotkeyFallback?, isLive: @escaping () -> Bool,
                   action: @escaping () -> Void) {
         guard bindings[name] == nil else { return }
         bindings[name] = Binding(id: UInt32(order.count + 1), store: store,
-                                 prefix: prefix, action: action)
+                                 prefix: prefix, action: action, fallback: fallback, isLive: isLive)
         order.append(name)
+    }
+
+    /// The combination a binding should hold right now, or nil for none.
+    ///
+    /// Pure, so a test can ask it the four questions that matter without
+    /// registering anything with Carbon: a switched-off module holds nothing, an
+    /// absent key is the default, a cleared one is not, and a recorded one is
+    /// what was recorded.
+    static func combination(store: NamespacedStore, prefix: String,
+                            fallback: HotkeyFallback?, isLive: Bool) -> HotkeyCombination? {
+        guard isLive else { return nil }
+        // What a stored pair may be is Carbon's question, not this loop's
+        // (`UInt32(_:)` traps): `HotkeyCombination` has the argument and the
+        // bounds.
+        let keys = HotkeyStoreKeys(prefix: prefix)
+        if store.object(keys.keyCode) == nil, let fallback {
+            return HotkeyCombination(keyCode: fallback.keyCode, modifiers: fallback.modifiers)
+        }
+        let keyCode = store.int(keys.keyCode, default: -1)
+        let modifiers = store.int(keys.modifiers, default: 0)
+        return HotkeyCombination(keyCode: keyCode, modifiers: modifiers)
     }
 
     func start() {
         installHandler()
         reload()
-        NotificationCenter.default.addObserver(forName: .helmHotkeyChanged,
-                                               object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reload() }
+        // A module switched on or off changes which bindings are live, and the
+        // hotkey store did not change.
+        for name in [Notification.Name.helmHotkeyChanged, .helmModuleEnabled, .helmModuleDisabled] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.reload() }
+            }
         }
     }
 
@@ -71,17 +105,16 @@ import HelmUI
         binding.action()
     }
 
+    private var lastHeld: [String]?
+
     func reload() {
         for name in order {
             guard var binding = bindings[name] else { continue }
             if let ref = binding.ref { UnregisterEventHotKey(ref); binding.ref = nil }
 
-            // What a stored pair may be is Carbon's question, not this loop's:
-            // the guard that stood here converted it with `UInt32(_:)`, which
-            // traps. `HotkeyCombination` has the argument and the bounds.
-            let keyCode = binding.store.int("\(binding.prefix)KeyCode", default: -1)
-            let modifiers = binding.store.int("\(binding.prefix)Modifiers", default: 0)
-            guard let combination = HotkeyCombination(keyCode: keyCode, modifiers: modifiers) else {
+            guard let combination = Self.combination(store: binding.store, prefix: binding.prefix,
+                                                     fallback: binding.fallback,
+                                                     isLive: binding.isLive()) else {
                 binding.status = .none
                 bindings[name] = binding
                 continue
@@ -103,5 +136,11 @@ import HelmUI
         // Published where the module settings pages can see it: they own the
         // rows, and a row must be able to say the combination was refused.
         HotkeyStatus.taken = Set(order.filter { bindings[$0]?.status == .taken })
+        let held = order.filter { bindings[$0]?.status == .registered }.sorted()
+        // Only a change is news: a reload runs on every module switch.
+        if held != lastHeld {
+            lastHeld = held
+            HelmLog.shared.info("hotkey", "held: \(held.isEmpty ? "none" : held.joined(separator: ", "))")
+        }
     }
 }

@@ -1,0 +1,84 @@
+import Foundation
+import HelmContract
+import HelmTestSupport
+import XCTest
+@testable import Module_Layout_Engine
+
+/// The selection path edits text Helm never watched being typed — a paragraph,
+/// a password somebody selected to check, a message someone else wrote — and it
+/// has two log lines of its own that `TheLogDoesNotCarryWhatYouTypeTests` never
+/// reaches: the decline («no conversion for N characters») and the refusal
+/// («refused by <app>»). Both are the lines most likely to grow a «what we
+/// tried to write» while somebody is debugging, and the stake is higher than
+/// the word path's: a selection can be anything at all.
+///
+/// Each test proves its own subject exists first — an absence alone is green
+/// when nothing was logged at all, which is the default in a test process.
+final class TheLogDoesNotCarryWhatYouSelectTests: XCTestCase {
+
+    /// Text nobody would select by accident, so finding it in the log cannot
+    /// be a coincidence.
+    private let selected = "ghbdtn xbcnj"
+    private let replacement = "привет чисто"
+
+    override func setUp() {
+        super.setUp()
+        tailTheLog()
+    }
+
+    private var layoutLines: [String] {
+        loggedLines("layout")
+    }
+
+    private func engine(selection: FakeSelection,
+                        table: [String: String]) -> LayoutEngine {
+        let engine = LayoutEngine(
+            tap: FakeTap(), typing: FakeTyping(), sources: FakeSources(current: "en"),
+            translation: FakeTranslation(table: table),
+            spell: FakeSpell(valid: Set(table.values)),
+            secure: FakeSecure(), activation: FakeActivation(), selection: selection)
+        engine.activate()
+        return engine
+    }
+
+    /// The translation declines, and the engine says so with a count — the one
+    /// shape of that line that is safe to paste into a bug report.
+    func testADeclinedSelectionLogsACountAndNotTheText() async throws {
+        let selection = FakeSelection()
+        selection.text = selected
+        let engine = engine(selection: selection, table: [:])
+
+        engine.convertSelection(selected: selected, readIn: "com.apple.Notes")
+
+        XCTAssertTrue(layoutLines.contains { $0.contains("selection left alone") },
+                      "no decline line was written, so this proves nothing: \(layoutLines)")
+        XCTAssertFalse(layoutLines.contains { $0.contains(selected) }, """
+            the decline names the selected text, which can be anything at all — \
+            a password somebody selected to check included: \(layoutLines)
+            """)
+        engine.deactivate()
+    }
+
+    /// The app refuses the replacement; the warning names the app as a tag and
+    /// neither side of the conversion.
+    func testARefusedSelectionReplacementNamesNoTextAndNoApp() async throws {
+        let selection = FakeSelection()
+        selection.text = selected
+        selection.accepts = false
+        let engine = engine(selection: selection,
+                            table: ["ghbdtn": "привет", "xbcnj": "чисто",
+                                    selected: replacement])
+
+        engine.convertSelection(selected: selected, readIn: "com.apple.Notes")
+
+        XCTAssertTrue(layoutLines.contains { $0.contains("refused") },
+                      "no refusal line was written, so this proves nothing: \(layoutLines)")
+        XCTAssertFalse(layoutLines.contains { $0.contains(selected) },
+                       "the refusal names what was selected: \(layoutLines)")
+        XCTAssertFalse(layoutLines.contains { $0.contains(replacement) },
+                       "the refusal names the replacement: \(layoutLines)")
+        XCTAssertFalse(layoutLines.contains { $0.contains("com.apple.Notes") },
+                       "the refusal names the app being typed into: \(layoutLines)")
+        engine.deactivate()
+    }
+}

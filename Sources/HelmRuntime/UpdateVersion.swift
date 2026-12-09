@@ -66,7 +66,7 @@ public enum UpdateVersion {
         guard s.hasPrefix("v"), parts.count == 2, let channel = prereleaseChannel(s) else { return nil }
         let identifiers = parts[1].split(separator: ".", omittingEmptySubsequences: false)
         guard identifiers.count == 2, identifiers[0] == (channel == .dev ? "alpha" : "beta"),
-              let build = canonicalNumber(identifiers[1]), build > 0 else { return nil }
+              let build = canonicalNumber(identifiers[1]) else { return nil }
         let version = parts[0].dropFirst()
         let components = version.split(separator: ".", omittingEmptySubsequences: false)
         let core = components.compactMap(canonicalNumber)
@@ -107,7 +107,7 @@ public enum UpdateVersion {
     /// running version has. With the build unknown (nil), a running old-form
     /// prerelease (`-dev.N`) is offered the tag and a running bare X.Y.Z is
     /// not, so a tag that may be the running build is not offered on every check.
-    public static func isNewer(_ latest: String, than current: String, currentBuild: Int? = nil) -> Bool {
+    static func isNewer(_ latest: String, than current: String, currentBuild: Int? = nil) -> Bool {
         if let tag = buildTag(latest) {
             if let other = buildTag(current) {
                 let c = compare(tag.core, other.core)

@@ -28,22 +28,53 @@ public struct WatchedFolder: Codable, Equatable, Identifiable, Sendable {
 
     /// The rules that would actually run: a folder switched off runs none of
     /// them, whatever each rule's own switch says.
-    public var activeRules: [Rule] { enabled ? rules : [] }
+    var activeRules: [Rule] { enabled ? rules : [] }
+
+    /// This folder as a dry run of one rule has to see it: the whole list, in
+    /// the order it is read, with the rule being written in its own place and
+    /// switched on.
+    ///
+    /// **A dry run of one rule alone answers a question nobody asked.** First
+    /// match wins, so a narrow rule below a broad one would light up with
+    /// matches it will never get.
+    ///
+    /// The rule is switched on because the dry run is what the switch is decided
+    /// from; every other rule keeps the switch the person gave it, because a rule
+    /// they turned off does not take files in a folder where it will not take
+    /// them. A rule the list has never seen — one the editor has only just made —
+    /// goes last, which is where a new rule is.
+    public func previewing(_ rule: Rule) -> WatchedFolder {
+        var copy = self
+        var draft = rule
+        draft.enabled = true
+        if let index = copy.rules.firstIndex(where: { $0.id == rule.id }) {
+            copy.rules[index] = draft
+        } else {
+            copy.rules.append(draft)
+        }
+        return copy
+    }
 }
 
 /// What a sweep did, per folder.
-public struct SweepReport: Codable, Equatable, Sendable {
-    public let folderID: String
+public struct SweepReport: Equatable, Sendable {
+    let folderID: String
     public let examined: Int
     public let acted: Int
     public let refused: Int
     public let failed: Int
+    /// Whether there was anything to examine at all. «Examined 0» is a folder
+    /// with nothing to do, a folder that is gone and a folder behind a
+    /// permission, and the person is owed which.
+    public let folder: FolderState
 
-    public init(folderID: String, examined: Int, acted: Int, refused: Int, failed: Int) {
+    init(folderID: String, examined: Int, acted: Int, refused: Int, failed: Int,
+                folder: FolderState = .read) {
         self.folderID = folderID
         self.examined = examined
         self.acted = acted
         self.refused = refused
         self.failed = failed
+        self.folder = folder
     }
 }

@@ -10,7 +10,7 @@ import Foundation
 public struct SealKey: Equatable, Sendable {
     public let material: Data
     /// True only for the run that created the key. Spent after one verdict —
-    /// see `AutopilotEngine`.
+    /// see `SealedRules.takeTheOneAdoption`.
     public let firstUse: Bool
 
     public init(material: Data, firstUse: Bool) {
@@ -21,12 +21,10 @@ public struct SealKey: Equatable, Sendable {
 
 /// Whether a stored setting is the one Helm saved, or one something else wrote.
 ///
-/// **Written for Autopilot's rules and now shared**, because the second thing
-/// needing it arrived within a fortnight: the folder a background scan starts
-/// from and the switch that says which scans may run. Both are plain values in
-/// `com.helm.app.plist` that any process running as this user can rewrite, and
-/// both steer work nobody is watching. The reasoning below is Autopilot's and
-/// carries over unchanged; only the noun does not.
+/// Shared by Autopilot's rules and the scan settings (the folder a background
+/// scan starts from, the switch that says which scans may run): plain values
+/// any process running as this user can rewrite, steering work nobody is
+/// watching. Architecture/StoredSettings.md § Sealed settings.
 ///
 /// Autopilot's rules live in `~/Library/Preferences/com.helm.app.plist`, which
 /// is plain data owned by the user: any unsandboxed process running as them can
@@ -54,7 +52,7 @@ public enum SettingSeal {
         /// No seal, and this installation has never had one: the rules predate
         /// sealing. Accept them once and seal them — see
         /// `testRulesWithNoSealAreAdoptedOnTheRunThatCreatedTheKey` and the
-        /// paragraph on trust-on-first-use in `AutopilotEngine`.
+        /// paragraph on trust-on-first-use in `SealedRules`.
         case adopt
         /// Something other than Helm wrote these. Do not run them.
         case broken
@@ -63,7 +61,10 @@ public enum SettingSeal {
     public static func mac(for payload: Data, key: Data) -> String {
         let code = HMAC<SHA256>.authenticationCode(for: payload,
                                                    using: SymmetricKey(data: key))
-        return code.map { String(format: "%02x", $0) }.joined()
+        // The same spelling every digest in Helm gets. A seal is checked by its
+        // decoded bytes in `verdict`, but a rule's mark is this string compared
+        // as a string against one an earlier build wrote onto a file.
+        return HexDigest.string(of: code)
     }
 
     public static func verdict(payload: Data, mac: String?, key: SealKey) -> Verdict {
@@ -73,9 +74,8 @@ public enum SettingSeal {
         }
         guard let code = bytes(ofHex: mac) else { return .broken }
         // Constant-time, by CryptoKit rather than by `==` on two strings. The
-        // timing here is not a realistic channel — the comparison happens once
-        // an hour behind a filesystem read — but a hand-rolled comparison is
-        // the kind of detail that gets copied somewhere it does matter.
+        // timing is not a realistic channel here, but a hand-rolled comparison
+        // gets copied somewhere it does matter.
         let valid = HMAC<SHA256>.isValidAuthenticationCode(code,
                                                            authenticating: payload,
                                                            using: SymmetricKey(data: key.material))

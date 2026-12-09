@@ -1,8 +1,7 @@
 import Foundation
+import os
 
-/// Diagnostics for dev builds. Every prerelease ships with the log on: the
-/// file is the evidence trail we triage against before a build graduates to
-/// the stable channel. Stable builds stay silent unless explicitly opted in.
+// The diagnostics log: Architecture/DiagnosticsLog.md § Diagnostics log.
 
 public enum LogLevel: String, Sendable {
     case info, warn, error
@@ -10,66 +9,136 @@ public enum LogLevel: String, Sendable {
 
 /// Whether this build writes a log. Pure so the rule is testable.
 public enum LogPolicy {
-    public static func isEnabled(version: String, override: Bool?) -> Bool {
-        if let override { return override }
-        return version.contains("-dev")
+    /// A dev build always logs, whatever was saved: the Log page greys the
+    /// «Write a log file» item on a dev build, so a saved «off» could be neither
+    /// read nor undone there, and one reaches it anyway, because the dev channel
+    /// shares its settings domain with the beta. Everywhere else the saved
+    /// choice wins.
+    public static func isEnabled(isDev: Bool, override: Bool?) -> Bool {
+        if isDev { return true }
+        return override ?? false
     }
 }
 
 /// Where the log keeps its files. Pure so the rule is testable, beside the rule
 /// about whether there is a log at all.
 ///
-/// **A test process must not write into the file people triage.** The log is a
-/// product surface: `~/Library/Logs/Helm/helm.log` is what a dev build is judged
-/// by before it ships, so a line in it reads as something the app did. Logging
-/// code under test logs — `EngineReply`'s tests exercise the decode failure it
-/// was written to record — and those lines wore the shape of a real fault well
-/// enough to be triaged as one.
+/// A test process must not write into the file people triage: a line in it
+/// reads as something the app did, and code under test logs the failures it
+/// provokes.
 ///
-/// The *folder* moves rather than the file, because everything that lives beside
-/// the log lives beside it by design: the rollover, the purge latch, and
-/// `Redact`'s salt. One decision keeps them together, where teaching each of
-/// them the same exception separately is how a name ends up spelled twice. It
-/// also takes the teeth out of `discardPreRedactionLog`, which deletes the log
-/// it finds and has destroyed a dev build's triage evidence once already when a
-/// tool that merely linked this target started it.
+/// The *folder* moves rather than the file, because the rollover, the purge
+/// latch and `Redact`'s salt live beside the log by design, and one decision
+/// keeps them together. It also keeps `discardPreRedactionLog`, which deletes
+/// the log it finds, away from the real log when a tool linking this target
+/// starts it.
 ///
-/// The test folder is **one** folder, reused by every run and bounded by the
-/// same rollover as the real one — so the file writing stays exercised under
-/// test rather than going dark, and nothing accumulates. `ScanJournal` takes one
-/// per process and has to sweep after the processes that died; a log has no
-/// reason to tell two runs apart, so it does not buy that problem.
-public enum LogDestination {
+/// The test folder is one folder, reused by every run and bounded by the same
+/// rollover, so the file writing stays exercised and nothing accumulates. A log
+/// has no reason to tell two runs apart, unlike `ScanJournal`.
+enum LogDestination {
 
-    public static func directory(home: URL, temporary: URL, underTest: Bool) -> URL {
+    /// The folder under the home directory, spelled from the build's data folder:
+    /// Helm Dev logs in `Library/Logs/Helm Dev`, so it neither writes the real
+    /// Helm's log nor has its salt, rollover and purge latch beside it.
+    /// `ResetPlan` names the same folder.
+    static func relativePath(folder: DataFolder) -> String {
+        "Library/Logs/\(folder.rawValue)"
+    }
+
+    /// `bundleIdentifier` is the process's own; every identifier but Helm Dev's,
+    /// nil included, keeps `Library/Logs/Helm`.
+    static func directory(home: URL, temporary: URL, underTest: Bool,
+                                 bundleIdentifier: String? = Bundle.main.bundleIdentifier) -> URL {
         underTest
             ? temporary.appendingPathComponent("helm-test-logs", isDirectory: true)
-            : home.appendingPathComponent("Library/Logs/Helm", isDirectory: true)
+            : home.appendingPathComponent(relativePath(folder: DataFolder.of(identifier: bundleIdentifier)),
+                                          isDirectory: true)
+    }
+
+    /// What the page's tail is seeded from: the same decision read from the
+    /// other side.
+    ///
+    /// The test folder is shared by every run, so reading it back would put
+    /// every run's history into every test's tail, `clearTail()` or not. A test
+    /// process seeds from nothing; a test of the seed hands its own files to
+    /// `HelmLog.init(seedFiles:)`.
+    static func seedSources(files: [URL], underTest: Bool) -> [URL] {
+        underTest ? [] : files
     }
 }
 
 /// One event, one line: the file is parsed line-by-line when triaging.
+///
+/// `LogSeed` is the inverse and the only one — see the rule on that type.
 public enum LogLine {
-    public static func format(date: Date, level: LogLevel, category: String,
-                              message: String, site: LogSite? = nil,
-                              timeZone: TimeZone = .current) -> String {
+    /// **The launch words, spelled once.** `HelmLog` writes them and `LogSeed`
+    /// recognises them from these, so the two sides cannot drift apart.
+    static let appCategory = "app"
+    static let startedPrefix = "Helm "
+    static let startedSuffix = " started"
+    static let loggingEnabledWord = "logging enabled"
+    static let loggingDisabled = "logging disabled"
+    static let terminating = "terminating"
+
+    static func started(version: String) -> String { startedPrefix + version + startedSuffix }
+
+    /// Bare for a build that knows no version, «logging enabled (version)» otherwise.
+    static func loggingEnabled(version: String?) -> String {
+        version.map { "\(loggingEnabledWord) (\($0))" } ?? loggingEnabledWord
+    }
+
+    /// The line an entry would be written as, for anything outside this target
+    /// that has to spell one: «Copy log» puts on the pasteboard the line the
+    /// file carries rather than a second format invented at the button.
+    static func line(_ entry: LogEntry, timeZone: TimeZone = .current) -> String {
+        line(entry, using: stamper(timeZone))
+    }
+
+    /// A whole tail of them, on one formatter.
+    ///
+    /// The bulk caller exists rather than a `map` at the call site, because
+    /// building a `DateFormatter` with a time zone costs tens of microseconds,
+    /// and a full tail of them is a visible hitch on the main thread for one
+    /// press of a button.
+    public static func lines(_ entries: [LogEntry], timeZone: TimeZone = .current) -> String {
+        let formatter = stamper(timeZone)
+        return entries.map { line($0, using: formatter) }.joined(separator: "\n")
+    }
+
+    /// The stamp every line opens with, spelled once.
+    ///
+    /// `LogSeed` reads it back and needs the same pattern to the character: with
+    /// two spellings one side changes and nothing is an error anywhere. It is
+    /// also what makes the seed's fixed-width arithmetic legitimate.
+    static let stampFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+
+    static func stamper(_ timeZone: TimeZone) -> DateFormatter {
         let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        formatter.dateFormat = stampFormat
         formatter.timeZone = timeZone
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        let flat = message
+        return formatter
+    }
+
+    /// The one place a line is spelled. An entry rather than five parameters,
+    /// because the five parts of a line *are* a `LogEntry`, and carried
+    /// separately one of them goes missing.
+    private static func line(_ entry: LogEntry, using formatter: DateFormatter) -> String {
+        let flat = entry.message
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\n", with: " ⏎ ")
         // The site goes last: the message is what you read, the place is what
         // you need once you have decided to look.
-        let where_ = site.map { "  (\($0.description))" } ?? ""
-        return "\(formatter.string(from: date)) [\(level.rawValue)] [\(category)] \(flat)\(where_)"
+        let where_ = entry.site.map { "  (\($0.description))" } ?? ""
+        return "\(formatter.string(from: entry.date)) [\(entry.level.rawValue)] "
+            + "[\(entry.category)] \(flat)\(where_)"
     }
 }
 
-public enum LogRotation {
+enum LogRotation {
     /// Rotate once the file has reached the limit, not before.
-    public static func shouldRotate(currentSize: Int, limit: Int) -> Bool {
+    static func shouldRotate(currentSize: Int, limit: Int) -> Bool {
         currentSize >= limit
     }
 }
@@ -84,125 +153,211 @@ public final class HelmLog: @unchecked Sendable {
     private var footprint = FootprintTracker()
     private let footprintQueue = DispatchQueue(label: "helm.log.footprint")
 
-    /// ~/Library/Logs/Helm/helm.log — the place macOS users (and Console.app)
-    /// expect app logs to live. Somewhere else entirely under test; the reason
-    /// is on `LogDestination`.
-    ///
-    /// Resolved once. Every appended line asks for this folder, and none of the
-    /// three answers it is built from can change while the process lives.
-    public static let directory: URL =
+    /// ~/Library/Logs/Helm (Helm Dev: ~/Library/Logs/Helm Dev), where macOS users
+    /// and Console.app expect app logs; elsewhere under test (`LogDestination`).
+    /// Resolved once: every appended line asks, and nothing it is built from
+    /// changes while the process lives.
+    static let directory: URL =
         LogDestination.directory(home: FileManager.default.homeDirectoryForCurrentUser,
                                  temporary: FileManager.default.temporaryDirectory,
                                  underTest: TestProcess.isRunning)
     public static var fileURL: URL { directory.appendingPathComponent("helm.log") }
-    /// Where rollover puts the old half.
-    ///
-    /// Declared, because it used to be spelled twice and the two spellings did
-    /// not match: the one-time purge of the pre-redaction log removed
-    /// `helm.log.1`, a name rotation has never written. The half of the log that
-    /// most needed destroying — VPN names, application names, home paths —
-    /// survived both the purge and the Clear button.
-    public static var previousFileURL: URL {
+    /// Where rollover puts the old half. Declared once, so the purge and the
+    /// Clear button remove the name rotation actually writes.
+    static var previousFileURL: URL {
         directory.appendingPathComponent("helm.previous.log")
     }
     /// Everything the log can leave on disk. Anything that clears the log
     /// clears all of it.
-    public static var allFileURLs: [URL] { [fileURL, previousFileURL] }
+    static var allFileURLs: [URL] { [fileURL, previousFileURL] }
+    /// The same two, oldest half first, and none of them under test — the reason
+    /// is on `LogDestination.seedSources`.
+    static var seedSources: [URL] {
+        LogDestination.seedSources(files: [previousFileURL, fileURL],
+                                   underTest: TestProcess.isRunning)
+    }
     /// The latch for the one-time pre-redaction purge.
     ///
-    /// Deliberately **not** in `allFileURLs`: it is the record that the purge
-    /// happened, so a purge that removed it would be able to run again. Named
-    /// here rather than inside the purge because a file name invented in a
-    /// second place is the exact defect `LogFileNamesTests` was written for.
-    public static var resetMarkerURL: URL {
+    /// Not in `allFileURLs`: it is the record that the purge happened, so a
+    /// purge that removed it would run again. Named here so the name is spelled
+    /// once.
+    static var resetMarkerURL: URL {
         directory.appendingPathComponent(".redaction-reset")
     }
     private static let sizeLimit = 2 * 1024 * 1024   // 2 MB, then one rollover
 
     private let queue = DispatchQueue(label: "helm.log", qos: .utility)
     private var enabled = false
+    /// The version this process was started as, kept so the line written when
+    /// logging is switched back on can name it: a launch that wrote no start line
+    /// (logging was off when it opened) is otherwise unrecognisable in the file.
+    private var runVersion: String?
+    /// The files the first `recentEntries()` reads back — this process's two, in
+    /// the order they happened.
+    ///
+    /// Held per instance because under test the static answer is no files at
+    /// all (`LogDestination.seedSources`), so a log built with files of its own
+    /// is the only way to exercise the first read. `init` is internal, so
+    /// nothing outside this target can make a second instance.
+    private let seedFiles: [URL]
 
-    private init() {}
+    init(seedFiles: [URL] = HelmLog.seedSources) {
+        self.seedFiles = seedFiles
+    }
 
     /// Called once at launch with the running version; `override` comes from
-    /// the user-facing switch (nil = follow the build type).
-    public func start(version: String, override: Bool?) {
-        let on = LogPolicy.isEnabled(version: version, override: override)
-        queue.async { self.enabled = on }
+    /// the user-facing switch (nil = follow the build type); `isDev` is the
+    /// running build's (`AppBuild.isDev`), taken so a test can name either.
+    public func start(version: String, override: Bool?, isDev: Bool) {
+        let on = LogPolicy.isEnabled(isDev: isDev, override: override)
+        queue.async { self.enabled = on; self.runVersion = version }
         discardPreRedactionLog()
+        // Once a launch, not once a line. `append` creates the file privately,
+        // but a file created with the umask keeps 0644 otherwise.
+        // Discarded: `harden` answers whether there was a file to tighten, and
+        // "there was not" is the ordinary case before the first line.
+        queue.async { Self.allFileURLs.forEach { _ = PrivateFile.harden(at: $0) } }
         guard on else { return }
-        write(.info, "app", "Helm \(version) started")
+        write(.info, LogLine.appCategory, LogLine.started(version: version))
     }
 
     /// Throws away a log written before `Redact` existed.
     ///
-    /// Adding redaction stopped new lines from naming VPN connections, apps and
-    /// home paths; it did nothing about the ones already on disk, and there is
-    /// a "Copy log" button whose whole purpose is pasting that file into a bug
-    /// report. Two megabytes of rollover could take weeks to clear it. Once.
+    /// Redaction keeps new lines from naming VPN connections, apps and home
+    /// paths, but not the lines already on disk, and «Copy log» pastes that
+    /// file into a bug report. Runs once.
     ///
-    /// **The latch is a file beside the log, not a preference.** It used to be
-    /// `UserDefaults.standard`, which is the *calling process's* domain — so
-    /// "once" meant once per process identity, and any tool that links
-    /// HelmRuntime and starts the log deleted the user's log the first time it
-    /// ran. That is not hypothetical: it destroyed a dev build's triage
-    /// evidence, which is the one thing this file exists to hold.
+    /// The latch is a file beside the log, not a preference: `UserDefaults` is
+    /// the calling process's domain, so any tool that links HelmRuntime and
+    /// starts the log would delete the user's log the first time it ran.
     private func discardPreRedactionLog() {
         let marker = Self.resetMarkerURL
         let fm = FileManager.default
         guard !fm.fileExists(atPath: marker.path) else { return }
         queue.async {
-            for url in Self.allFileURLs { try? fm.removeItem(at: url) }
-            PrivateFile.directory(at: Self.directory)
-            fm.createFile(atPath: marker.path, contents: Data())
+            Self.removeAllFiles()
+            Self.writePurgeLatch()
         }
     }
 
-    public func setEnabled(_ on: Bool) {
-        queue.async { self.enabled = on }
-        if on { write(.info, "app", "logging enabled") }
+    /// Writes the latch again, after the reset has trashed the log folder with
+    /// the latch in it: the next launch would otherwise take the folder's
+    /// absence for a log written before `Redact` and purge the file holding the
+    /// reset's own refusals. Queued behind any pending append.
+    public func rewritePurgeLatch() {
+        queue.async { Self.writePurgeLatch() }
     }
 
-    /// The last lines, for a dev build that wants to watch them arrive rather
-    /// than open the file afterwards. Guarded by the same queue as the file, so
-    /// a reader never sees a half-written line.
+    /// On the log queue only.
+    private static func writePurgeLatch() {
+        // Discarded: a folder that could not be made is a marker that cannot
+        // land, and an unlanded marker retries at the next launch, deleting a
+        // log that is already empty. `append` says why nothing here is logged.
+        _ = PrivateFile.directory(at: directory)
+        FileManager.default.createFile(atPath: resetMarkerURL.path, contents: Data())
+    }
+
+    /// Both edges are written, and the off edge is written **before** the flag
+    /// moves: a file that simply stops cannot be told from an app that died, and
+    /// «the person switched it off» is the commonest reason of the two.
+    ///
+    /// The on edge names the version («logging enabled (0.11.0)»): a «logging
+    /// disabled» from one launch and a «logging enabled» from the next sit side
+    /// by side in the file, and without it the page cannot tell them from one
+    /// sitting. `LogSessions` reads the version back; to `LogSeed` it is part
+    /// of the message.
+    public func setEnabled(_ on: Bool) {
+        if !on { write(.info, LogLine.appCategory, LogLine.loggingDisabled) }
+        queue.async { self.enabled = on }
+        if on {
+            // `sync` after the `async` above: the queue is serial, so the version
+            // `start` stored is there, and nothing on the queue waits for the
+            // caller's thread.
+            let version = queue.sync { runVersion }
+            write(.info, LogLine.appCategory, LogLine.loggingEnabled(version: version))
+        }
+    }
+
+    /// The last line of a launch. Written through here so the words are
+    /// `LogLine`'s and `LogSeed` reads back what this wrote.
+    public func terminating() {
+        write(.info, LogLine.appCategory, LogLine.terminating)
+    }
+
+    /// The last lines, for the Log page, which shows them arriving. Guarded by
+    /// the same queue as the file, so a reader never sees a half-written line.
     private var tail = LogTail()
+    /// The most lines `recentEntries()` ever answers with.
+    public static var tailLimit: Int { LogTail.standardLimit }
+    /// The file has been read once: at the first `recentEntries()` rather than
+    /// at launch, since nothing but the page asks.
+    private var seeded = false
 
     /// A snapshot, oldest first. Taken on the queue and handed back by value:
     /// the page that draws it must not hold anything the logger is still
     /// writing to.
+    ///
+    /// The first call reads the file, so the page shows the log and not only
+    /// what this process wrote since launch: the event somebody opened it for
+    /// is usually older.
     public func recentEntries() -> [LogEntry] {
-        queue.sync { tail.entries }
+        queue.sync {
+            if !seeded {
+                seeded = true
+                seedLocked(from: seedFiles)
+            }
+            return tail.entries
+        }
+    }
+
+    private func seedLocked(from urls: [URL]) {
+        let onDisk = LogSeed.read(urls, atMost: Self.seedByteLimit, limit: LogTail.standardLimit)
+        tail.replace(with: LogSeed.seeded(file: onDisk, live: tail.entries, limit: LogTail.standardLimit))
+    }
+
+    /// How much of each file the seed reads, against the two megabytes reading
+    /// the whole of it would cost for a page showing its end.
+    ///
+    /// A thousand ordinary lines fit several times over. A bound in bytes and
+    /// not in lines, because bytes are what the read costs: a log of unusually
+    /// wide lines seeds fewer lines rather than reading more, which is the
+    /// direction for this to fail in.
+    private static let seedByteLimit = 256 * 1024
+
+    /// Whether there is a log on disk at all — the question «Clear» is drawn
+    /// from, asked of the file system every time rather than remembered, because
+    /// the file can go without this process doing it.
+    public static func anyFileExists() -> Bool {
+        allFileURLs.contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     public func clearTail() {
         queue.async { self.tail.clear() }
     }
 
-    public func write(_ level: LogLevel, _ category: String, _ message: String,
+    func write(_ level: LogLevel, _ category: String, _ message: String,
                       site: LogSite? = nil) {
         // The timestamp is taken here, where the event happened; the line is
-        // built on the queue, after the check. Formatting allocates a
-        // DateFormatter and walks the string twice, and on a beta build every
-        // one of those was discarded a moment later.
+        // built on the queue, after the check, so a build that does not log
+        // pays nothing for formatting.
         let now = Date()
         queue.async {
             guard self.enabled else { return }
-            // The tail is filled from the same parts the line is spelled from,
-            // not by parsing the line back apart.
-            self.tail.append(LogEntry(date: now, level: level, category: category,
-                                      message: message))
-            self.append(LogLine.format(date: now, level: level, category: category,
-                                       message: message, site: site) + "\n")
+            // One value handed to the tail and the file, so they hold the same
+            // parts by construction. (`LogSeed` reads lines back only for the
+            // file this process did not write.)
+            let entry = LogEntry(date: now, level: level, category: category,
+                                 message: message, site: site)
+            self.tail.append(entry)
+            self.append(LogLine.line(entry) + "\n")
         }
     }
 
     /// Convenience wrappers so call sites read as prose.
     ///
-    /// `warn` and `error` capture where they were called from: the wording of
-    /// a failure is what reaches a bug report, and the same wording can come
-    /// from four places. `info` does not — it describes an event, not a fault,
-    /// and the file it came from is noise on every line of a healthy log.
+    /// `warn` and `error` capture where they were called from: the same wording
+    /// can come from several places. `info` does not: it describes an event,
+    /// not a fault, and a source site is noise on every line of a healthy log.
     public func info(_ category: String, _ message: String) {
         write(.info, category, message)
     }
@@ -211,17 +366,15 @@ public final class HelmLog: @unchecked Sendable {
     ///
     /// Silent when the kernel will not answer and silent when nothing moved:
     /// a diagnostic that writes a line per event is a diagnostic nobody reads.
-    /// The threshold and the accounting live in `FootprintTracker` — this only
-    /// decides that memory is worth a category of its own, because "which of
-    /// these two hundred lines is about memory" is the question being asked
-    /// when someone opens the log for this.
+    /// The threshold and the accounting live in `FootprintTracker`; this gives
+    /// memory a category of its own, so one filter finds it.
+    ///
+    /// `sample` and `launch` are the two labels that ask about everything, so
+    /// they are the only ones not excluded from their own description; any other
+    /// phase asks about everything *else*.
     public func memory(_ label: String) {
         guard let bytes = MemoryFootprint.current() else { return }
-        // Captured here, not on the queue: by the time the write happens the
-        // phase may be over, and a figure is worth having only beside what was
-        // running when it was taken.
-        // The timer sample asks about everything; a phase asks about everything
-        // *else*, because it is the one thing it already knows.
+        // Captured here, not on the queue, where the phase may already be over.
         let isSample = label == "sample" || label == "launch"
         let doing = HelmActivity.describe(HelmActivity.running,
                                           excluding: isSample ? nil : label)
@@ -234,12 +387,9 @@ public final class HelmLog: @unchecked Sendable {
 
     /// What a bounded scope cost, from two readings taken around it.
     ///
-    /// Different question from `memory(_:)`, which reports a running total against
-    /// the last sighting of the same label and stays quiet below 8 MB. Here the
-    /// cost *is* the question — building a module, tearing one down — the figure is
-    /// single-digit megabytes, and being small is the answer rather than a reason
-    /// to withhold it. Same `memory` category, so one filter still finds
-    /// everything about memory.
+    /// Unlike `memory(_:)`, which stays quiet below its threshold, this has
+    /// none: the cost of building or tearing down a module is the question, and
+    /// being small is the answer rather than a reason to withhold it.
     public func memory(_ label: String, grewBy bytes: Int) {
         write(.info, "memory", "\(label): \(ScopeCost.line(grewBy: bytes))")
     }
@@ -268,22 +418,35 @@ public final class HelmLog: @unchecked Sendable {
 
     public func clear() {
         queue.async {
-            // All of it. Clearing only `helm.log` left the rollover behind, so
-            // the button said the log was gone while up to two megabytes of it
-            // sat beside the file it had just emptied.
-            for url in Self.allFileURLs { try? FileManager.default.removeItem(at: url) }
+            // All of it, the rollover included.
+            Self.removeAllFiles()
         }
+    }
+
+    private static func removeAllFiles() {
+        for url in allFileURLs { try? FileManager.default.removeItem(at: url) }
     }
 
     // MARK: - IO (always on the private queue)
 
+    /// A log that cannot write cannot log that it cannot write, so the only
+    /// refusal in this file goes somewhere else. A line about the failure would
+    /// fail in turn, and a flag saying «the file is unwritable» is a local
+    /// boolean standing in for a live fact, with nothing to tell it the disk
+    /// came back.
+    ///
+    /// The tail already has the line (`write` appends it first), so only the
+    /// file is missing it. The refusal goes to the unified log, a different
+    /// store, where `log show --predicate 'subsystem == "com.helm.app"'` finds
+    /// it. The system rate-limits it; the alternative is a log that quietly
+    /// stops.
     private func append(_ text: String) {
-        let fm = FileManager.default
         let url = Self.fileURL
         // On every append: the folder may predate this rule, and `attributes:`
-        // on a create call only covers a folder that call made. The log is
-        // diagnostic, not public — no other account needs to read it.
-        PrivateFile.directory(at: Self.directory)
+        // on a create call only covers a folder that call made. Discarded: a
+        // folder that could not be made is a write that cannot land, and the
+        // writes below report for both.
+        _ = PrivateFile.directory(at: Self.directory)
         guard let data = text.data(using: .utf8) else { return }
         if let handle = try? FileHandle(forWritingTo: url) {
             defer { try? handle.close() }
@@ -291,14 +454,28 @@ public final class HelmLog: @unchecked Sendable {
             if LogRotation.shouldRotate(currentSize: size, limit: Self.sizeLimit) {
                 try? handle.close()
                 rotate()
-                try? data.write(to: url)
+                // Both branches that *create* the file go through `PrivateFile`:
+                // a bare write takes the umask, and the file keeps it.
+                if !PrivateFile.write(data, to: url) { Self.sayOutOfBand() }
                 return
             }
-            try? handle.write(contentsOf: data)
-        } else {
-            try? data.write(to: url)
+            do { try handle.write(contentsOf: data) } catch { Self.sayOutOfBand() }
+        } else if !PrivateFile.write(data, to: url) {
+            Self.sayOutOfBand()
         }
     }
+
+    /// The one channel left when the log's own file is the thing refusing.
+    ///
+    /// No path and no message text: the lines were written for a `0600` file,
+    /// and a second store must not receive them.
+    private static func sayOutOfBand() {
+        // One literal and no interpolation: `Logger` takes an `OSLogMessage`,
+        // which a concatenation is not, and there is nothing here to interpolate.
+        outOfBand.error("the diagnostics log could not be written; this session's lines are in the app's live log view only, and not in the file Copy log hands over")
+    }
+
+    private static let outOfBand = Logger(subsystem: AppBuild.releaseIdentifier, category: "log")
 
     private func rotate() {
         let fm = FileManager.default

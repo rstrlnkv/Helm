@@ -4,10 +4,19 @@ import HelmRuntime
 /// What the module believes about a timed session: how long one may be, what
 /// happens when it runs out, and what the panel's "+15" asks for.
 public enum TimerPolicy {
-    public enum Action: Equatable, Sendable { case deactivate, continueAsAuto }
+    enum Action: Equatable, Sendable { case deactivate, continueAsAuto }
     /// On timer expiry: if an auto condition still holds and not suppressed, keep going as auto.
-    public static func onExpiry(hasAutoCondition: Bool, suppressed: Bool) -> Action {
-        (hasAutoCondition && !suppressed) ? .continueAsAuto : .deactivate
+    ///
+    /// Unless the person asked a timer to be the end of automation as well. Then
+    /// the session stops, and the caller's `endSession(pausingRules:)` suppresses
+    /// the condition that is still true — until it drops and comes back, which is
+    /// what "until the trigger fires again" means in this module. The
+    /// suppression is not decided here: this answers what the timer does.
+    static func onExpiry(hasAutoCondition: Bool,
+                                suppressed: Bool,
+                                timerEndsAutomation: Bool) -> Action {
+        guard !timerEndsAutomation else { return .deactivate }
+        return (hasAutoCondition && !suppressed) ? .continueAsAuto : .deactivate
     }
 
     /// The longest session anything in this module can start, and so the longest
@@ -20,8 +29,8 @@ public enum TimerPolicy {
     public static let longestSessionMinutes = 24 * 60
 
     /// The same ceiling in seconds, which is the shape everything holding a
-    /// deadline wants it in; `minutes * 60` was being spelled at each of them.
-    public static let longestSession = TimeInterval(longestSessionMinutes * 60)
+    /// deadline wants it in.
+    static let longestSession = TimeInterval(longestSessionMinutes * 60)
 
     /// The session the panel tile's "+15" asks for: what is left of the
     /// countdown, rounded up to the whole minute it shows, plus fifteen.

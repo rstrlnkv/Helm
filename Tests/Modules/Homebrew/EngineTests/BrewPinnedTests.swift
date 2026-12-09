@@ -3,18 +3,23 @@ import XCTest
 
 /// A pinned formula is in `brew outdated` and cannot be upgraded.
 ///
-/// Pinning is how somebody says "leave this version alone" — usually because
-/// the new one broke something. brew still reports it as outdated, and the
-/// parser dropped the `pinned` field, so the row offered an Upgrade button that
-/// `brew upgrade` answers with "…is pinned". A button that cannot work is worse
-/// than no button: it says the app does not know what the Mac is doing.
+/// Pinning is how somebody says "leave this version alone". brew still reports
+/// a pinned formula as outdated, and `brew upgrade` answers it with "…is
+/// pinned", so its row must not offer an Upgrade button that cannot work.
 ///
-/// The shape below is `brew outdated --json=v2` as Homebrew 6 writes it,
-/// checked against the real command on this machine.
+/// The shape below is `brew outdated --json=v2` as Homebrew writes it.
 final class BrewPinnedTests: XCTestCase {
 
-    private func parse(_ json: String) -> [OutdatedPackage] {
-        BrewOutdatedParser.parse(Data(json.utf8))
+    /// `parse` answers nil for a document it cannot read, and a `?? []` here
+    /// would turn that into the same empty list these tests then count — so the
+    /// unreadable case fails by name instead.
+    private func parse(_ json: String,
+                       file: StaticString = #filePath, line: UInt = #line) -> [OutdatedPackage] {
+        guard let parsed = BrewOutdatedParser.parse(Data(json.utf8)) else {
+            XCTFail("the parser could not read this document at all", file: file, line: line)
+            return []
+        }
+        return parsed
     }
 
     func testAPinnedFormulaIsMarkedAsSuch() {

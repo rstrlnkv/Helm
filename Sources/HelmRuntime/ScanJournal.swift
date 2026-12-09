@@ -5,43 +5,48 @@ import Foundation
 /// No localized text: the sentence is written when it is drawn, so a person who
 /// switches Helm to another language does not keep a history half in the old one.
 public struct ScanEntry: Codable, Equatable, Sendable {
-    public let at: Date
+    let at: Date
     /// What acting on everything found would return. Zero is a real answer — the
     /// scan ran and there was nothing.
-    public let bytes: Int
-    public let count: Int
+    let bytes: Int
+    let count: Int
     /// How long it took, so a page can say whether a re-scan is a moment or a
     /// walk away.
-    public let seconds: TimeInterval
-    /// A person pressed the button, rather than the timer coming round.
-    public let startedByHand: Bool
+    let seconds: TimeInterval
 
-    public init(at: Date, bytes: Int, count: Int, seconds: TimeInterval,
-                startedByHand: Bool) {
+    public init(at: Date, bytes: Int, count: Int, seconds: TimeInterval) {
         self.at = at
         self.bytes = bytes
         self.count = count
         self.seconds = seconds
-        self.startedByHand = startedByHand
     }
+
+    // No "started by hand" flag: the journal has one writer, the unattended
+    // `ScanCoordinator`, so everything read back is about work nobody watched,
+    // which `ScanNews` relies on. An interactive writer would make that a
+    // decision to take then.
+    //
+    // Older `journal.json` files carry a `startedByHand` key; `JSONDecoder`
+    // ignores a key it has no property for. An *added* key would not decode
+    // from old files.
 }
 
 /// What a module's scans left behind: the numbers for the last thirty, and the
 /// full list for the newest two.
 ///
-/// **Two lists, never more.** The disk cost is then fixed at two files per
-/// module rather than growing with use — Disk's own cache is 8 MB of file names,
-/// and a journal of ten of those would be 80 MB of Application Support. Two is
-/// what "what changed since last time" needs and no more.
+/// **Two lists, never more.** The disk cost is fixed at two files per module
+/// rather than growing with use (a list can be megabytes of file names), and
+/// two is what "what changed since last time" needs.
 public final class ScanJournal: @unchecked Sendable {
 
-    public enum Slot: String, Sendable {
+    enum Slot: String, Sendable {
         case current, previous
     }
 
-    /// Thirty scans. A module scanning twice a day keeps a fortnight, which is
-    /// long enough to see a pattern and short enough that the file stays small.
-    public static let limit = 30
+    /// Thirty scans. A completed scan holds its module for a day, so entries
+    /// stand a day or more apart and thirty keep a month or more, which is long
+    /// enough to see a pattern and short enough that the file stays small.
+    static let limit = 30
 
     private let root: URL
     /// One queue, so two scans finishing together land in the order they
@@ -52,78 +57,22 @@ public final class ScanJournal: @unchecked Sendable {
 
     public convenience init() { self.init(directory: ScanJournal.defaultDirectory) }
 
-    /// A temporary directory under `swift test`, Application Support in the app.
-    /// `TestProcess` decides which, and says why it is the question it is.
-    ///
-    /// The prefix of a per-process test journal, shared by the maker and the
-    /// sweeper below so the two cannot disagree about what one looks like.
-    static let testDirectoryPrefix = "helm-scan-journal-"
+    /// A per-process temporary directory under `swift test`, Application Support
+    /// in the app. `TestProcess` decides which, and says why it is the question
+    /// it is; `TestScratch` is the shape of the temporary one.
+    private static let testScratch = TestScratch(prefix: "helm-scan-journal-")
 
     public static let defaultDirectory: URL = {
-        if TestProcess.isRunning {
-            let base = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            sweepAbandonedTestJournals(under: base)
-            return base.appendingPathComponent(
-                "\(testDirectoryPrefix)\(ProcessInfo.processInfo.processIdentifier)",
-                isDirectory: true)
-        }
-        let base = FileManager.default.urls(for: .applicationSupportDirectory,
-                                            in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support")
-        return base.appendingPathComponent("Helm/Scans", isDirectory: true)
+        if TestProcess.isRunning { return testScratch.directory() }
+        return HelmSupport.directory.appendingPathComponent("Scans", isDirectory: true)
     }()
 
-    /// Which of these names belong to test processes that have exited.
-    ///
-    /// Pure, and separated from the removal, because the decision is the part
-    /// worth testing: the removal is one `FileManager` call and the judgement
-    /// is what must never say yes about a living process. A name that is not a
-    /// journal, or whose tail is not a number, is not this function's business.
-    ///
-    /// **The sanity check on the number lives here, not in the caller.** It sat
-    /// beside `kill` first, so this function would happily have returned
-    /// `helm-scan-journal-0` and `helm-scan-journal--1` for removal on the word
-    /// of any liveness answer — a decision looser than the code it stands in
-    /// front of, which is the defect `RemovableScope` records in its own
-    /// comments. `0` and negatives are process *groups* to `kill`, not
-    /// processes.
+    /// The journal's own name for `TestScratch`'s judgement, narrowed to the
+    /// journal's prefix. `TestScratchTests` asks it here
+    /// (Architecture/BackgroundScans.md § Background scans).
     static func abandonedTestJournals(_ names: [String],
                                       isAlive: (Int32) -> Bool) -> [String] {
-        names.filter { name in
-            guard name.hasPrefix(testDirectoryPrefix),
-                  let pid = Int32(name.dropFirst(testDirectoryPrefix.count)),
-                  pid > 0
-            else { return false }
-            return !isAlive(pid)
-        }
-    }
-
-    /// Takes back what earlier test processes left here.
-    ///
-    /// The redirection above is deliberate — a suite must not write into the
-    /// person's real `Application Support`, and an earlier attempt at it keyed
-    /// on `XCTestConfigurationFilePath`, which `swift test` does not set, and so
-    /// read clean while the suite went on writing into their store. What it did
-    /// not have was an end: one directory per process, kept for ever, and 452
-    /// of them had accumulated in `$TMPDIR` by the time anyone counted.
-    ///
-    /// **Liveness is asked of the kernel, not of the clock.** `kill(pid, 0)`
-    /// sends no signal; it only answers whether that process is there. `EPERM`
-    /// means it is there and belongs to somebody else, which is still there —
-    /// treating it as gone would delete the journal of a suite running beside
-    /// this one, which on a build machine is the ordinary case.
-    private static func sweepAbandonedTestJournals(under base: URL) {
-        let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(atPath: base.path) else { return }
-        for name in abandonedTestJournals(names, isAlive: processExists) {
-            try? fm.removeItem(at: base.appendingPathComponent(name))
-        }
-    }
-
-    private static func processExists(_ pid: Int32) -> Bool {
-        guard pid > 0 else { return true }
-        if kill(pid, 0) == 0 { return true }
-        return errno == EPERM
+        testScratch.abandoned(names, isAlive: isAlive)
     }
 
     // MARK: - Where things live
@@ -132,25 +81,25 @@ public final class ScanJournal: @unchecked Sendable {
         root.appendingPathComponent(module, isDirectory: true)
     }
 
-    public func entriesURL(module: String) -> URL {
+    func entriesURL(module: String) -> URL {
         directory(module: module).appendingPathComponent("journal.json")
     }
 
-    public func listURL(module: String, _ slot: Slot) -> URL {
+    func listURL(module: String, _ slot: Slot) -> URL {
         directory(module: module).appendingPathComponent("\(slot.rawValue).json")
     }
 
     // MARK: - Reading
 
     /// Newest first, which is the order a page reads them in.
-    public func entries(module: String) -> [ScanEntry] {
+    func entries(module: String) -> [ScanEntry] {
         guard let data = try? Data(contentsOf: entriesURL(module: module)),
               let stored = try? JSONDecoder().decode([ScanEntry].self, from: data)
         else { return [] }
         return stored.sorted { $0.at > $1.at }
     }
 
-    public func list(module: String, _ slot: Slot) -> [ScanItem]? {
+    func list(module: String, _ slot: Slot) -> [ScanItem]? {
         guard let data = try? Data(contentsOf: listURL(module: module, slot)) else { return nil }
         return try? JSONDecoder().decode([ScanItem].self, from: data)
     }
@@ -159,10 +108,9 @@ public final class ScanJournal: @unchecked Sendable {
     ///
     /// **A current list that cannot be read is not an empty one.** It is
     /// missing, or corrupt, or a rotation was interrupted between the move and
-    /// the write — and `?? []` turned every one of those into "the last scan
-    /// found nothing", which the comparison then reports as the *entire*
-    /// previous list having been freed. The same nil-is-not-empty distinction
-    /// `ScanReport` is built around, one layer down.
+    /// the write; read as empty, the comparison would report the *entire*
+    /// previous list as freed. The nil-is-not-empty distinction of `ScanReport`,
+    /// one layer down.
     ///
     /// Answered as "nothing is known" rather than as a change: no previous, no
     /// items, so a page draws no delta instead of a false one.
@@ -182,10 +130,17 @@ public final class ScanJournal: @unchecked Sendable {
     /// what `previous` held is gone. Doing it the other way round leaves the two
     /// files equal after the first scan, and the comparison then reads as
     /// "nothing changed" forever.
+    ///
+    /// **A refused write is logged.** The rotation has already happened, so a
+    /// write that does not land leaves `current` absent, and `change` answers
+    /// "nothing is known": no false delta reaches a banner
+    /// (`ScanCoordinator.tellSomebodyWhatAppeared` reads back off disk for this
+    /// reason). Without the line, a module whose journal never lands would look
+    /// like a module with nothing to announce.
     public func record(_ entry: ScanEntry, items: [ScanItem], module: String) {
         writes.sync {
             let directory = self.directory(module: module)
-            makePrivateDirectory(directory)
+            var landed = PrivateFile.directory(at: directory)
 
             let current = listURL(module: module, .current)
             let previous = listURL(module: module, .previous)
@@ -193,33 +148,29 @@ public final class ScanJournal: @unchecked Sendable {
                 try? FileManager.default.removeItem(at: previous)
                 try? FileManager.default.moveItem(at: current, to: previous)
             }
-            write(items, to: current)
+            // `&& landed` on the right, so the write always runs: the entries
+            // below are worth writing whether or not the list arrived, and
+            // `&&` would skip them.
+            landed = PrivateFile.write(items, to: current) && landed
 
-            // **The entry just recorded always survives the trim.** Sorting
-            // everything by date and cutting the tail loses it in two ordinary
-            // situations: a clock that was fast yesterday leaves thirty
-            // future-stamped rows, so today's corrected one is the oldest of
-            // thirty-one and is dropped — while the *list* half of this same
-            // call already rotated and wrote. And `Array.sort` is documented as
-            // unstable, so thirty rows tied on `at` can drop whichever one they
-            // like, including the new one.
-            //
-            // So it goes first and the rest follow in date order. That is also
-            // the honest reading: it is the newest thing that *happened*,
-            // whatever the clock says about it.
+            // **The entry just recorded always survives the trim**, so it goes
+            // first and the rest follow in date order. Sorting everything and
+            // cutting the tail would drop it after a clock that ran fast, or
+            // among rows tied on `at` (`Array.sort` is unstable), while the
+            // list half of this call has already rotated. It is the newest
+            // thing that *happened*, whatever the clock says.
             let older = entries(module: module)
                 .filter { $0 != entry }
                 .sorted { $0.at > $1.at }
-            write(Array(([entry] + older).prefix(Self.limit)),
-                  to: entriesURL(module: module))
+            landed = PrivateFile.write(Array(([entry] + older).prefix(Self.limit)),
+                                       to: entriesURL(module: module)) && landed
+
+            guard !landed else { return }
+            // The module id, never a path: this file names every file the scan
+            // found and the log names none of them.
+            HelmLog.shared.warn(module, "the scan journal could not be written — this scan is "
+                                + "not in the history, and nothing new will be announced until "
+                                + "one lands")
         }
-    }
-
-    private func makePrivateDirectory(_ url: URL) { PrivateFile.directory(at: url) }
-
-    /// These files name every path a scan found; `PrivateFile` is why the mode
-    /// is set on every write rather than once at creation.
-    private func write<T: Encodable>(_ value: T, to url: URL) {
-        PrivateFile.write(value, to: url)
     }
 }

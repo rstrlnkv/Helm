@@ -1,77 +1,88 @@
 import SwiftUI
 import HelmUI
-import Module_Homebrew_Engine
 
-// The three `Identifiable` conformances that used to sit here are on the models
-// themselves now, spelled once through `BrewKey` — the same key the description
-// cache is read by, which is the half that has to agree with the row.
+struct HomebrewSettingsPage: View {
+    @ObservedObject var hb: HomebrewViewModel
+    /// What is drawn of `showsConsole`: a value the engine publishes is not a press (`HelmAccordion`).
+    @State private var shownConsole: Bool
+    @State private var consoleBlock: CGFloat?
+    @Environment(\.helmTraits) private var traits
 
-public struct HomebrewSettingsPage: View {
-    /// Which list is on screen — and therefore which one Refresh reloads.
-    ///
-    /// It was an `Int`, tagged 0/1/2 in the picker, switched on in the body and
-    /// switched on again in `refresh`, where the third value fell through a
-    /// `default`. A fourth segment would have been drawn and would have
-    /// refreshed nothing, silently. Over an enum both switches are exhaustive.
-    private enum Segment: Hashable, CaseIterable {
-        case installed, updates, search
+    init(hb: HomebrewViewModel) {
+        _hb = ObservedObject(wrappedValue: hb)
+        _shownConsole = State(initialValue: Self.showsConsole(hb))
     }
 
-    @ObservedObject private var hb: HomebrewViewModel
-    @State private var pendingUninstall: BrewPackage?
-    @State private var segment: Segment = .installed
-    @State private var query = ""
-
-    public init(vm: ModuleViewModel) { hb = HomebrewViewModel.shared(vm: vm) }
-
-    public var body: some View {
+    var body: some View {
         VStack(spacing: 0) {
             if hb.status.installed {
-                managerBody
+                HomebrewManager(hb: hb)
             } else {
                 installScreen
             }
-            if !hb.consoleLines.isEmpty || hb.running {
+            VStack(spacing: 0) {
                 Divider()
-                console
+                HomebrewConsole(hb: hb, open: shownConsole)
             }
+            .helmAccordion(open: shownConsole, height: $consoleBlock)
+        }
+        // **The console arrives by taking its height off everything above it.** Its
+        // flag is the view's own (`shownConsole`; `HelmAccordion`), keyed on
+        // `showsConsole` and not on the lines, so a line does not re-run the
+        // page's layout. The band stands on still content (`helmPageStandsOnStillContent`).
+        .helmPageStandsOnStillContent()
+        .onChange(of: Self.showsConsole(hb)) { _, now in
+            withAnimation(HelmMotion.disclosure) { shownConsole = now }
         }
         // The view model outlives this page, so a return visit shows what is
-        // already loaded instead of paying for `brew list` and a `brew desc`
-        // batch again.
+        // already loaded.
         .task { await hb.loadIfNeeded() }
-        // Removing a cask removes an application. Every other destructive
-        // action in Helm asks first; this one used to go on a single click.
-        .confirmationDialog(pendingUninstall.map { HbStr.confirmUninstall($0.name) } ?? "",
-                            isPresented: Binding(get: { pendingUninstall != nil },
-                                                 set: { if !$0 { pendingUninstall = nil } }),
+        // And so the page says it has gone: an uninstall or fix ask still out
+        // would otherwise open its dialog on the next visit, nobody having
+        // asked. `.helmIdlesOffScreen()` in `SettingsWindow.swift` unmounts
+        // this subtree when the window hides too, which dismisses a dialog left
+        // standing rather than let it act on a stale reading.
+        .onDisappear { hb.cancelUninstall(); hb.cancelFix() }
+        // A fix asks first too; `FixAsk` decides which question.
+        .confirmationDialog(hb.pendingFix.map { Self.fixQuestion($0) } ?? "",
+                            isPresented: Binding(get: { hb.pendingFix != nil },
+                                                 set: { if !$0 { hb.cancelFix() } }),
                             titleVisibility: .visible) {
-            Button(HbStr.uninstall, role: .destructive) {
-                if let package = pendingUninstall { hb.uninstall(package) }
-                pendingUninstall = nil
-            }
-            Button(HbStr.cancel, role: .cancel) { pendingUninstall = nil }
+            Button(HbStr.runTheFix, role: .destructive) { hb.confirmFix() }
+            Button(HelmWord.cancel, role: .cancel) { hb.cancelFix() }
         } message: {
-            // The title alone asked the same question the recoverable deletions
-            // ask, for the one deletion nothing can undo.
-            Text(HbStr.uninstallIsPermanent)
+            if let note = hb.pendingFix.flatMap({ Self.fixQuestionNote($0, dependents: hb.dependentsOfPending) }) { Text(note) }
         }
+        // Removing a cask removes an application, so it asks first.
+        .confirmationDialog(hb.pendingUninstall.map { HbStr.confirmUninstall($0.name) } ?? "",
+                            isPresented: Binding(get: { hb.pendingUninstall != nil },
+                                                 set: { if !$0 { hb.cancelUninstall() } }),
+                            titleVisibility: .visible) {
+            Button(HbStr.uninstall, role: .destructive) { hb.confirmUninstall() }
+            Button(HelmWord.cancel, role: .cancel) { hb.cancelUninstall() }
+        } message: {
+            Text(Self.uninstallNote(dependents: hb.dependentsOfPending))
+        }
+    }
+
+    /// Whether the console and the hairline over it are on the page at all.
+    ///
+    /// `.failed` as well: a refusal before launch writes no console line, and
+    /// its note needs a console to be drawn in.
+    private static func showsConsole(_ hb: HomebrewViewModel) -> Bool {
+        !hb.consoleLines.isEmpty || hb.running || hb.op.phase == .failed
     }
 
     // MARK: - Not installed
 
-    /// The same pane draws `HelmEmptyState` with the module switched off; this
-    /// used to replace it in place with a hand-rolled second one — 16 pt stack
-    /// spacing against 14, a 20 pt title against 17, a 12 pt body against 13,
-    /// and a button pinned to 260 pt. One flick of the switch showed both.
-    ///
-    /// The tint is read off the descriptor rather than written as `.pink`,
-    /// which is what the category happens to resolve to today.
+    /// `HelmEmptyState`, the drawing the same pane shows with the module off.
+    /// **The tint is the module's** (`HomebrewDescriptor.tint`), as in the page
+    /// header.
     private var installScreen: some View {
         HelmEmptyState(symbol: "shippingbox",
-                       tint: HomebrewDescriptor.category.tint,
+                       tint: HomebrewDescriptor.tint.colour(increased: traits.increasedContrast),
                        title: HbStr.notInstalledTitle,
-                       message: HbStr.notInstalledBody) {
+                       message: HbStr.notInstalledBody()) {
             Button {
                 hb.installBrew()
             } label: {
@@ -81,241 +92,4 @@ public struct HomebrewSettingsPage: View {
             .disabled(hb.running)
         }
     }
-
-    // MARK: - Manager
-
-    /// Counts as a quiet status line rather than a panel of dials.
-    private var statusLine: String {
-        // A count that has not arrived is not a count of zero. The list reloads
-        // after every operation, and for that second the line read
-        // "0 packages · 0 updates · 0 casks" over a machine with 53 of them.
-        guard hb.loadedInstalled else { return HbStr.packagesLoading }
-        return HbStr.packagesStatus(hb.installed.count,
-                             hb.outdated.count,
-                             hb.installed.filter(\.isCask).count)
-    }
-
-    private var managerBody: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Picker(HelmA11y.whatToShow, selection: $segment) {
-                    Text(HbStr.segInstalled).tag(Segment.installed)
-                    Text(HbStr.segUpdates).tag(Segment.updates)
-                    Text(HbStr.segSearch).tag(Segment.search)
-                }
-                .pickerStyle(.segmented).labelsHidden()
-                .frame(width: 300)
-                .onChange(of: segment) { _, seg in
-                    Task { await refresh(seg) }
-                }
-                Spacer(minLength: 0)
-                Button {
-                    Task { await refresh(segment) }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .helmSteadySpin(hb.running)
-                }
-                .buttonStyle(.borderless)
-                .disabled(hb.running)
-                .help(HbStr.refreshList)
-                .accessibilityLabel(HbStr.refreshList)
-            }
-            .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 10)
-            Divider()
-            Group {
-                switch segment {
-                case .installed: installedList
-                case .updates: updatesList
-                case .search: searchView
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // Counts belong in a quiet bottom bar, like the other list screens;
-            // the toolbar is for what you can do, not for what there is.
-            Divider()
-            HStack {
-                Text(statusLine)
-                    .font(.caption).foregroundStyle(HelmText.quiet)
-                Spacer()
-            }
-            // A caption is shorter than a button: without this the bar was
-            // 38 pt where the other two list screens are 49, and the content
-            // jumped when switching between them.
-            .frame(minHeight: 25)
-            .padding(.horizontal, 20).padding(.vertical, 12)
-        }
-    }
-
-    private var installedList: some View {
-        listOrEmpty(hb.installed, empty: hb.loadedInstalled ? HbStr.noneInstalled : nil,
-                    busy: HbStr.packagesLoading) { pkg in
-            pkgRow(name: pkg.name, detail: pkg.version, isCask: pkg.isCask,
-                   desc: hb.description(name: pkg.name, isCask: pkg.isCask)) {
-                // Every other destructive action in Helm asks first; this one
-                // removed a cask — an app — on a single click.
-                Button(HbStr.uninstall) { pendingUninstall = pkg }
-                    .disabled(hb.running)
-                    .accessibilityLabel("\(HbStr.uninstall), \(pkg.name)")
-            }
-        }
-    }
-
-    private var updatesList: some View {
-        VStack(spacing: 0) {
-            if !hb.outdated.isEmpty {
-                HStack {
-                    Spacer()
-                    Button(HbStr.upgradeAll) { hb.upgradeAll() }.disabled(hb.running)
-                }.padding(8)
-                Divider()
-            }
-            listOrEmpty(hb.outdated, empty: hb.loadedOutdated ? HbStr.upToDate : nil,
-                        busy: HbStr.checkingForUpdates) { pkg in
-                pkgRow(name: pkg.name, detail: "\(pkg.installed) → \(pkg.latest)", isCask: pkg.isCask) {
-                    if pkg.pinned {
-                        // Still listed — somebody who pinned a formula still
-                        // wants to know a newer one exists — but not offered.
-                        // `brew upgrade` answers a pinned formula with "…is
-                        // pinned", so the button could only ever fail.
-                        HelmBadge(HbStr.pinned)
-                    } else {
-                        Button(HbStr.upgrade) { hb.upgrade(pkg) }
-                            .disabled(hb.running)
-                            .accessibilityLabel("\(HbStr.upgrade), \(pkg.name)")
-                    }
-                }
-            }
-        }
-    }
-
-    private var searchView: some View {
-        VStack(spacing: 0) {
-            HelmSearchField(text: $query, placeholder: HbStr.searchPlaceholder,
-                            onSubmit: { Task { await hb.search(query) } })
-                .frame(height: 22)
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
-            Divider()
-            if query.isEmpty && hb.searchHits.isEmpty {
-                HelmEmptyState(message: HbStr.typeToSearch)
-            } else {
-                listOrEmpty(hb.searchHits, empty: HbStr.noResults, busy: HbStr.searching) { hit in
-                    pkgRow(name: hit.name, detail: nil, isCask: hit.isCask,
-                           desc: hb.description(name: hit.name, isCask: hit.isCask)) {
-                        Button(HbStr.install) { hb.install(hit) }
-                            .disabled(hb.running)
-                            .accessibilityLabel("\(HbStr.install), \(hit.name)")
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - Console
-
-    private var console: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                statusPill
-                Spacer()
-                Button(HbStr.clear) { hb.clearConsole() }.controlSize(.small).disabled(hb.running)
-            }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 1) {
-                        ForEach(Array(hb.consoleLines.enumerated()), id: \.offset) { i, line in
-                            Text(line).font(.system(size: 11, design: .monospaced))
-                                .frame(maxWidth: .infinity, alignment: .leading).id(i)
-                        }
-                        Color.clear.frame(height: 1).id("bottom")
-                    }
-                }
-                .onChange(of: hb.consoleLines.count) { _, _ in
-                    withAnimation(HelmMotion.interface) { proxy.scrollTo("bottom", anchor: .bottom) }
-                }
-            }
-            .frame(height: 160)
-            // The token's own doc comment names console output as its call site.
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(HelmSurface.wellFill))
-        }
-        .padding(12)
-    }
-
-    @ViewBuilder private var statusPill: some View {
-        switch hb.op.phase {
-        case .running:
-            HStack(spacing: 6) { ProgressView().controlSize(.small); Text(hb.op.label).font(.caption) }
-        case .done:
-            Label(HbStr.done, systemImage: "checkmark.circle.fill").foregroundStyle(HelmSignal.success).font(.caption)
-        case .failed:
-            Label(HbStr.failed, systemImage: "xmark.octagon.fill").foregroundStyle(HelmSignal.danger).font(.caption)
-        case .idle:
-            EmptyView()
-        }
-    }
-
-    // MARK: - Row helpers
-
-    private func pkgRow<Action: View>(name: String, detail: String?, isCask: Bool,
-                                      desc: String? = nil,
-                                      @ViewBuilder action: () -> Action) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
-                    Text(name).lineLimit(1)
-                    // Only when it says something: 46 of 47 rows were
-                    // "formula", and a label with one value is an ornament.
-                    if isCask { HelmBadge(HbStr.cask, tint: .purple) }
-                    if let detail { Text(detail).font(.caption2).foregroundStyle(HelmText.quiet) }
-                }
-                // The description arrives from a separate `brew desc` batch.
-                // The line is always present (empty until then) so rows keep
-                // their height and the list doesn't re-flow twice on load.
-                Text(desc ?? " ")
-                    .font(.caption2).foregroundStyle(HelmText.quiet).lineLimit(1)
-            }
-            Spacer()
-            action().controlSize(.small)
-        }
-        .frame(minHeight: 34)
-    }
-
-    /// `empty` is nil while the first query is still out: "nothing installed"
-    /// must not be shown to someone who is simply waiting for the list.
-    /// Which list a segment is showing, and therefore which one Refresh
-    /// reloads. There were two answers: switching to Search reloaded nothing,
-    /// while pressing Refresh on Search reloaded the installed list behind it.
-    /// The switcher's answer is the right one — Search has nothing cached to
-    /// refresh, and a button that quietly reloads a list you are not looking at
-    /// is a button that did nothing.
-    private func refresh(_ segment: Segment) async {
-        switch segment {
-        case .installed: await hb.refreshInstalled()
-        case .updates: await hb.refreshOutdated()
-        // Nothing cached to reload: the hits belong to a query, and reloading
-        // the installed list behind a search is a button that did nothing.
-        case .search: break
-        }
-    }
-
-    private func listOrEmpty<T: Identifiable, Row: View>(_ items: [T], empty: String?, busy: String,
-                                                         @ViewBuilder row: @escaping (T) -> Row) -> some View {
-        Group {
-            if items.isEmpty, let empty {
-                HelmEmptyState(message: empty)
-            } else if items.isEmpty {
-                // `HelmBusyState()` is the bare spinner its own doc comment
-                // names as one of the three shapes it exists to end; the caller
-                // still has to say what is being waited on.
-                HelmBusyState(busy)
-            } else {
-                List(items) { row($0) }
-                    .listStyle(.inset)
-                    .padding(.horizontal, 12)
-            }
-        }
-    }
-
 }

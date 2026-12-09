@@ -7,12 +7,15 @@ import SwiftUI
 /// Settings uses when the options differ in what they *look* like rather than
 /// in what they are called. A pop-up menu names three things; this shows them.
 ///
-/// **Buttons, not tap gestures**, for the reason `HelmPaletteSwatches` records:
-/// a view whose only interaction is `onTapGesture` never joins the key-view
-/// loop, so Full Keyboard Access cannot reach it and only VoiceOver hides that.
+/// **Buttons, not tap gestures**: a view whose only interaction is
+/// `onTapGesture` never joins the key-view loop, so Full Keyboard Access
+/// cannot reach it.
 ///
 /// The preview is the caller's: this control knows nothing about what it is
-/// choosing between.
+/// choosing between. `AppearancePicker` is this control, so Helm has one answer
+/// to «what does a picture-choice look like»: a hairline on every thumbnail,
+/// since one matching the card floats in nothing, and the chosen label marked
+/// by weight rather than a second colour, which makes the others look disabled.
 public struct HelmChoiceCards<Value: Hashable, Preview: View>: View {
     public struct Item: Identifiable {
         public let id: Value
@@ -28,9 +31,21 @@ public struct HelmChoiceCards<Value: Hashable, Preview: View>: View {
     @Binding private var selection: Value
     private let items: [Item]
 
-    public init(selection: Binding<Value>, items: [Item]) {
+    private let thumbnail: CGSize
+
+    /// The default picture. Everything else about this control is fixed; the
+    /// size is not, because **the picture is as wide as its label needs**: a
+    /// row where one label wraps and the others do not has three baselines. A
+    /// caller whose longest label in eight languages needs more passes its own
+    /// size (only the showcase does); a preview drawn in fractions of its frame
+    /// follows it.
+    public static var thumbnail: CGSize { CGSize(width: 74, height: 46) }
+
+    public init(selection: Binding<Value>, items: [Item],
+                thumbnail: CGSize = HelmChoiceCards.thumbnail) {
         _selection = selection
         self.items = items
+        self.thumbnail = thumbnail
     }
 
     public var body: some View {
@@ -40,24 +55,23 @@ public struct HelmChoiceCards<Value: Hashable, Preview: View>: View {
                 Button { selection = item.id } label: {
                     VStack(spacing: 6) {
                         item.preview
-                            .frame(width: 104, height: 66)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(selected ? Color.accentColor
-                                                           : Color.primary.opacity(0.12),
-                                                  lineWidth: selected ? 2 : 1)
-                            }
+                            .frame(width: thumbnail.width, height: thumbnail.height)
+                            // The accent ring on the chosen one, a hairline on
+                            // the rest, and the reason for both at the modifier.
+                            .helmPreviewEdge(chosen: selected)
                         Text(item.label)
-                            .font(.caption)
-                            // `HelmText.strong` does not exist — `.quiet` for
-                            // both states rather than SwiftUI's `.primary`,
-                            // which measures below the 4.5:1 floor these
-                            // tokens exist to clear.
-                            .foregroundStyle(HelmText.quiet)
+                            // 10, the scale's bottom step for a tick label, and
+                            // the size the thumbnail widths are measured against:
+                            // at another size a label that fits would wrap.
+                            .font(HelmText.pictureCaption)
+                            // Weight, not colour: the ring already says which
+                            // is chosen, and a second colour makes the rest look
+                            // disabled.
+                            .fontWeight(selected ? .semibold : .regular)
+                            .foregroundStyle(selected ? Color.primary : HelmText.quiet)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
-                            .frame(width: 104)
+                            .frame(width: thumbnail.width)
                     }
                 }
                 .buttonStyle(.plain)

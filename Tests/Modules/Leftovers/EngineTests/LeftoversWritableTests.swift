@@ -1,68 +1,33 @@
 import Foundation
-import HelmRuntime
 import XCTest
 @testable import Module_Leftovers_Engine
 
 /// Whether Helm can actually move a file is asked of the filesystem, for every
 /// kind of item — not only for launch agents.
 ///
-/// `preferences()` and `plugins()` built their items without a `writable:`
-/// argument, and the initialiser defaults it to true. That value drives
-/// `.delete` in `LeftoverActions.available` and `StaleItem.removable`, which is
-/// what "Select all" ticks — so an item in a folder Helm cannot write to was
-/// offered for one-click bulk deletion. Nothing was lost silently, because
-/// `RemovableScope` and `HelmTrash` still refuse at trash time; the screen
-/// simply said something that was not true.
+/// The initialiser defaults `writable:` to true, and that value drives `.delete`
+/// in `LeftoverActions.available` and `StaleItem.removable`, which is what
+/// "Select all" ticks — so an item built without asking would be offered for
+/// bulk deletion from a folder Helm cannot write to. `RemovableScope` and
+/// `HelmTrash` would still refuse at trash time; the screen would say something
+/// untrue.
 ///
-/// The existing consistency tests only build launch-agent fixtures, which is
-/// the one kind that did ask, so they were vacuous for these two.
-///
-/// **The fixtures used to lock the item and not its folder.** `FakeFiles`
-/// answered by the item's own path — "one locked file among readable ones",
-/// said its comment — while `FileSystemLeftovers` answered about the parent
-/// directory, which is what unlinking a file actually needs. So the case these
-/// tests proved was one no scan can produce, and the case they were written for
-/// — a root-owned `/Library` folder — went through the same assertion by
-/// accident. They lock the directory now, which is the only lock that decides
-/// this.
+/// **The fixtures lock the directory, not the item**: unlinking a file needs
+/// write access to its parent, and `FileSystemLeftovers` answers about the
+/// parent. A fake answering by item path would prove a case no scan can
+/// produce.
 final class LeftoversWritableTests: XCTestCase {
     private let home = URL(fileURLWithPath: "/Users/x")
 
-    /// Writability by directory, because that is the only distinction the
-    /// filesystem offers here: `~/Library/Preferences` against
-    /// `/Library/LaunchAgents`.
-    private struct FakeFiles: LeftoversFilePort {
-        var unwritable: Set<String> = []
-        var listing: [String: [String]] = [:]
-        var plists: [String: PlistData] = [:]
-
-        func isWritableDirectory(_ url: URL) -> Bool { !unwritable.contains(url.path) }
-        func children(of url: URL) -> [URL] {
-            (listing[url.path] ?? []).map { url.appendingPathComponent($0) }
-        }
-        func exists(_ path: String) -> Bool { false }
-        func size(_ url: URL) -> Int { 100 }
-        func readPlist(_ url: URL) -> PlistData? { plists[url.path] }
-    }
-
-    private struct FakeApps: InstalledAppsPort {
-        func installedBundleIDs() -> Set<String> { [] }
-    }
-
-    private struct FakeExtensions: LoadedItemsPort {
-        func installedExtensions() -> [SystemExtensionInfo] { [] }
-        func disabledLabels() -> Set<String> { [] }
-    }
-
-    private func scan(_ files: FakeFiles) -> [StaleItem] {
-        LeftoversScanner(home: home, files: files, apps: FakeApps(),
-                         extensions: FakeExtensions()).scan()
+    private func scan(_ files: LeftoversFakeFiles) -> [StaleItem] {
+        LeftoversScanner(home: home, files: files, apps: LeftoversFakeApps(),
+                         extensions: LeftoversFakeLoaded()).scan()
     }
 
     // MARK: - Preferences
 
     private func preferences(locked: Bool) -> StaleItem? {
-        var files = FakeFiles()
+        var files = LeftoversFakeFiles()
         files.listing["/Users/x/Library/Preferences"] = ["com.gone.vendor.app.plist"]
         if locked { files.unwritable = ["/Users/x/Library/Preferences"] }
         return scan(files).first { $0.kind == .preference }
@@ -85,7 +50,7 @@ final class LeftoversWritableTests: XCTestCase {
     // MARK: - Plug-ins
 
     private func plugins(locked: Bool) -> StaleItem? {
-        var files = FakeFiles()
+        var files = LeftoversFakeFiles()
         files.listing["/Users/x/Library/QuickLook"] = ["Gone.qlgenerator"]
         files.plists["/Users/x/Library/QuickLook/Gone.qlgenerator/Contents/Info.plist"] =
             PlistData(["CFBundleIdentifier": "com.gone.vendor.quicklook"])
@@ -105,5 +70,78 @@ final class LeftoversWritableTests: XCTestCase {
         let item = try XCTUnwrap(plugins(locked: false))
         XCTAssertTrue(item.writable)
         XCTAssertTrue(item.removable)
+    }
+
+    // MARK: - One scan, both answers
+
+    /// **The pair every Mac with an updater on it has.** `com.vendor.updater` sits
+    /// in `~/Library/LaunchAgents` for this person and in `/Library/LaunchAgents`
+    /// for everybody — the same label, two files, and the second is root's.
+    ///
+    /// Three things have to be true of it at once: the person's copy may be moved,
+    /// root's may not — and **neither may be switched**. Both files register
+    /// `com.vendor.updater`, `launchctl disable gui/<uid>/…` is aimed at that name,
+    /// and Helm cannot read which registration launchd kept
+    /// (`OneLabelIsOneSwitchTests`). «launchd's disabled list is the user's own, so
+    /// root's folder does not withhold the switch» is asserted below, on an agent
+    /// no second file claims.
+    func testTheSameLabelInBothFoldersIsTwoRowsWithDifferentOffers() throws {
+        var files = LeftoversFakeFiles()
+        for directory in ["/Users/x/Library/LaunchAgents", "/Library/LaunchAgents"] {
+            files.listing[directory] = ["com.vendor.updater.plist"]
+            files.plists["\(directory)/com.vendor.updater.plist"] =
+                PlistData(["Label": "com.vendor.updater",
+                           "Program": "/Library/Application Support/Vendor/updater"])
+        }
+        // Root's folder, and only root's.
+        files.unwritable = ["/Library/LaunchAgents"]
+
+        let items = scan(files)
+
+        XCTAssertEqual(items.count, 2, "precondition: both copies of the label were found")
+        let mine = try XCTUnwrap(items.first { $0.path.hasPrefix("/Users/x/") })
+        let everybodys = try XCTUnwrap(items.first { $0.path.hasPrefix("/Library/") })
+        XCTAssertEqual(mine.identifier, everybodys.identifier,
+                       "precondition: one label, two files — the case the sort breaks by path")
+
+        XCTAssertTrue(mine.writable)
+        XCTAssertTrue(mine.removable, "the person's own LaunchAgents folder is theirs to unlink in")
+
+        XCTAssertFalse(everybodys.writable)
+        XCTAssertFalse(everybodys.removable,
+                       "«Select all» ticked a file in root's folder, and the batch then asked "
+                       + "`HelmTrash` for something no password here can give it")
+        XCTAssertEqual(LeftoverActions.whyDeleteIsWithheld(from: everybodys), .needsAdministrator,
+                       "and this is the row where that sentence is the true one")
+
+        XCTAssertFalse(mine.canToggle)
+        XCTAssertFalse(everybodys.canToggle,
+                       "one label, two files, one `launchctl disable` — the row a person "
+                       + "presses would be the one whose badge they liked least")
+        XCTAssertEqual(mine.labelAlsoClaimedBy, everybodys.path,
+                       "and the row says which other file wears its name, or the switch is "
+                       + "simply missing")
+        XCTAssertEqual(everybodys.labelAlsoClaimedBy, mine.path)
+    }
+
+    /// An agent installed for everybody, in a folder Helm may not write in, with
+    /// nobody else claiming its label. launchd's disabled list is the user's own,
+    /// so it is switchable without a password — the one offer this row keeps, and
+    /// the reason `LeftoverActions` withholds delete and not the switch.
+    func testASystemWideAgentNobodyElseClaimsIsStillSwitchable() throws {
+        var files = LeftoversFakeFiles()
+        files.listing["/Library/LaunchAgents"] = ["com.vendor.updater.plist"]
+        files.plists["/Library/LaunchAgents/com.vendor.updater.plist"] =
+            PlistData(["Label": "com.vendor.updater",
+                       "Program": "/Library/Application Support/Vendor/updater"])
+        files.unwritable = ["/Library/LaunchAgents"]
+
+        let everybodys = try XCTUnwrap(scan(files).first)
+
+        XCTAssertNil(everybodys.labelAlsoClaimedBy, "precondition: one file wears this label")
+        XCTAssertFalse(everybodys.writable)
+        XCTAssertTrue(everybodys.canToggle,
+                      "launchd's disabled list is the user's own, so a system-wide agent can be "
+                      + "switched off without a password")
     }
 }
