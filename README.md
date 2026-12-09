@@ -66,7 +66,9 @@ The packager validates the bare SemVer core `X.Y.Z` and records the
 distribution channel and build number separately. The updater still reads
 historical `-dev.N`, dotted DEV/BETA and bare tags. The DEV feed can also
 offer a higher build from a canonical `vX.Y.Z-alpha.N` or `vX.Y.Z-beta.N`
-tag. The single-release Beta feed keeps its existing behavior.
+tag. The Beta feed still reads one release from GitHub's `/releases/latest`
+endpoint. GitHub excludes prereleases there, so canonical Beta updates
+are unavailable through that endpoint.
 
 ## Licence
 
