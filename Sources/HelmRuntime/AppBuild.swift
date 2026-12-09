@@ -31,6 +31,10 @@ public enum AppBuild {
         Bundle.main.infoDictionary?["CFBundleVersion"] as? String
     }
 
+    public static var packagedChannel: String? {
+        Bundle.main.infoDictionary?["HelmChannel"] as? String
+    }
+
     /// The cdhash of this bundle — what TCC actually keeps a grant against.
     ///
     /// **Neither version above can tell one local build from another.** They are
