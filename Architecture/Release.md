@@ -1,9 +1,12 @@
 # Release
 
-The number is `MAJOR.MINOR.PATCH`. It lives in one place,
+The short version is the [SemVer 2.0](https://semver.org/spec/v2.0.0.html) core `MAJOR.MINOR.PATCH`. It lives in one place,
 `Resources/HelmApp/Info.plist` under `CFBundleShortVersionString`, and
 `/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/HelmApp/Info.plist`
-is what the tree says. `CFBundleVersion` in that file is a placeholder:
+is what the tree says. The packager validates that string before compiling: three
+numeric components, no leading zero except `0` itself, no suffix or metadata.
+It writes that checked short version into both Helm and its Launchpad helper.
+`CFBundleVersion` in the tree is a separate placeholder:
 `Scripts/package-app.sh` computes the build number (the `BUILD_NO` assignment) as `git rev-list --count HEAD`,
 after refusing a checkout whose history cannot be trusted (none at all, a shallow clone, a tree that is not git's
 own top level, one steered by `GIT_DIR`/`GIT_WORK_TREE`, or a history a graft or replacement ref has shortened),
@@ -14,15 +17,19 @@ bundle*, so the tree's copy and a shipped bundle's copy disagree by design.
 `make-zip.sh` and `make-dmg.sh` print the staged bundle's channel on a line of its own (`==> Channel: BETA`, read from its `HelmChannel` key; the version appears only in the zipping or building line and the `sha256` line): a release build checks that line against the tag's channel before publishing, and a release from anything but its own branch sets `HELM_CHANNEL` explicitly.
 
 A release tag is `vMAJOR.MINOR.PATCH`; a build is tagged `vX.Y.Z.DEV.<build>` or `vX.Y.Z.BETA.<build>`
-(versioning standard, rule 6). `git tag --list 'v*' --sort=v:refname` is the list. The old `-dev.N` form stays on
-every earlier tag: `UpdateVersion.prereleaseOrdinal` reads only the trailing number of such a suffix, so `-dev.2`
-and `-beta.2` are indistinguishable to it, while `UpdateVersion.buildTag` reads the channel the new form names.
+(versioning standard, rule 6). These dotted build tags identify an update and its
+channel; they are not SemVer strings and are never placed in the short version.
+`git tag --list 'v*' --sort=v:refname` lists the tags. The old `-dev.N` form stays
+on earlier tags. `UpdateVersion.prereleaseOrdinal` reads only the trailing number
+of such a suffix, so `-dev.2` and `-beta.2` are indistinguishable to it;
+`UpdateVersion.buildTag` reads the channel named by the dotted tags.
 
-MAJOR marks a milestone — a new architecture, a breaking redesign. MINOR is a new
-capability or a reworking of an existing one. PATCH is a fix, and it is also the step of
-a **numbered line**: one MINOR's worth of work cut into releases that ship one at a time.
-A MINOR bump resets PATCH to zero, a MAJOR bump resets both. What makes a line a line
-is that the whole series (which releases, in what order, where it ends) is written down before the first ships.
+From `1.0.0`, MAJOR is for incompatible changes to Helm's documented public
+contract. MINOR introduces compatible functionality or deprecates part of
+that contract. PATCH is only for compatible fixes. Internal refactoring on its
+own does not require a MAJOR bump. A MINOR bump resets PATCH to zero; a MAJOR
+bump resets both. A **numbered line** is a plan for a series of releases. It
+does not make a release containing a new capability a PATCH.
 `CHANGELOG.md` names the line in one italic line under the first section heading it
 ships, and uses the same single italic line where a version never shipped a build, to say
 where its work went out; that italic line is the only prose a section there gets.
