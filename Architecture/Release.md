@@ -59,7 +59,7 @@ set: "1.0" is the claim that the program is ready for other people.
 
 A bundle names its channel in the Info.plist key `HelmChannel` (`DEV`, `BETA` or `STABLE`), because
 a dev build carries a bare version. `Scripts/package-app.sh` takes it from `HELM_CHANNEL` when set,
-else from the branch (`beta` BETA, `main` STABLE, any other DEV; a detached HEAD refuses);
+else from the branch (`beta` BETA, `stable` STABLE, any other DEV; a detached HEAD refuses);
 `AppBuild.isDev` and `Scripts/make-dmg.sh` read it, and a bundle without the key falls back to the `-dev` suffix.
 
 The installed phase comes from the bundle. About → Update channel stores the subscription
