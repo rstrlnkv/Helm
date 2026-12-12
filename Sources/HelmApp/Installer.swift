@@ -44,7 +44,7 @@ enum Installer {
         installedID: String? = Bundle.main.bundleIdentifier,
         installPath: String = Bundle.main.bundlePath,
         manifest: UpdateManifest? = nil,
-        handOver: (_ newApp: URL, _ installPath: String, _ workDir: String, _ version: String) throws -> Void
+        handOver: @MainActor (_ newApp: URL, _ installPath: String, _ workDir: String, _ version: String) async throws -> Void
     ) async throws {
         let fm = FileManager.default
         let work = fm.temporaryDirectory
@@ -100,7 +100,7 @@ enum Installer {
         // A lookup failure other than "not found" does not establish absence.
         guard errno == ENOENT else { throw InstallError.notReplaceable }
 
-        try handOver(newApp, installPath, work.path, expectedVersion)
+        try await handOver(newApp, installPath, work.path, expectedVersion)
         handedOver = true
     }
 

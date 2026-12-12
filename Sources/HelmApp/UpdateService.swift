@@ -269,6 +269,8 @@ import HelmAppStrings
         installState = .downloading
         Task {
             do {
+                try await confirm(manifest)
+                guard authorized() else { installState = .idle; return }
                 var req = URLRequest(url: zip)
                 req.setValue("Helm", forHTTPHeaderField: "User-Agent")
                 let (tmp, resp) = try await download(req)
@@ -299,6 +301,7 @@ import HelmAppStrings
                                                installedID: AppBuild.releaseIdentifier,
                                                installPath: installed.location.path, manifest: manifest) {
                     app, destination, work, tag in
+                    try await confirm(manifest)
                     guard authorized(), installed.matchesDisk() else { throw Installer.InstallError.notReplaceable }
                     try handOver(app, destination, work, tag)
                 }
@@ -359,7 +362,7 @@ import HelmAppStrings
                 guard http.statusCode == 200 else { throw URLError(.badServerResponse) }
                 let parsed = await offTheCooperativePool { [readPage] in Result { try readPage(data) } }
                 guard current() else { return }
-                let records = try parsed.get()
+                let records = try parsed.get().filter { $0.schema == 1 || $0.current(in: store) }
                 for record in records where channel.includes(record.phase) {
                     if newest.map({ record.newer(than: $0) }) ?? true { newest = record }
                 }
@@ -372,6 +375,7 @@ import HelmAppStrings
             }
             var selected: UpdateManifest?
             for candidate in candidates.sorted(by: { $0.newer(than: $1) }) {
+                guard candidate.schema == 1 || candidate.current(in: store) else { continue }
                 // target_commitish can be a moving branch. Resolve the actual tag.
                 let (data, response) = try await request("https://api.github.com/repos/\(repo)/commits/\(candidate.tag)")
                 guard current() else { return }
@@ -410,11 +414,30 @@ import HelmAppStrings
         }
     }
 
+    /// Re-read the exact release and tag after consent and again at handover.
+    /// The GitHub response must still carry the same publisher authorization.
+    private func confirm(_ manifest: UpdateManifest) async throws {
+        guard manifest.schema != 1 else { return } // Injected legacy fixtures only.
+        let base = "https://api.github.com/repos/\(repo)"
+        let (row, http) = try await request(base + "/releases/tags/" + manifest.tag)
+        guard http.statusCode == 200 else { throw URLError(.badServerResponse) }
+        let records = try readPage(Data([91]) + row + Data([93]))
+        guard records.count == 1, let live = records.first, live.tag == manifest.tag,
+              live.current(in: store), live == manifest else { throw URLError(.cannotParseResponse) }
+        let (data, response) = try await request(base + "/commits/" + manifest.tag)
+        struct Commit: Decodable { let sha: String }
+        guard response.statusCode == 200,
+              try JSONDecoder().decode(Commit.self, from: data).sha == manifest.commit,
+              manifest.current(in: store) else { throw URLError(.badServerResponse) }
+    }
+
     private func request(_ address: String) async throws -> (Data, HTTPURLResponse) {
         guard let url = URL(string: address) else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("Helm", forHTTPHeaderField: "User-Agent")
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         req.timeoutInterval = 15
         let (data, response) = try await feed(req)
         guard let http = response as? HTTPURLResponse else {

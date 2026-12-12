@@ -10,7 +10,7 @@ only once it has no known problems left.
 
 ## [Unreleased]
 
-## 0.12.0 — 2026-12-09
+## 0.12.0 — 2026-12-12
 
 ### Added
 
@@ -18,11 +18,14 @@ only once it has no known problems left.
 
 ### Changed
 
+- Choose Stable, Beta or Dev updates. Installing a newer Stable release keeps your selected channel.
+- Helm verifies publisher authorization and checks for withdrawn updates before replacing the app.
 - Toolbar tabs stay centred over the detail card and collapse into a menu when space runs out. Search expands in the toolbar without opening a popover.
 - The detail card has a thin outline in Dark Mode and keeps its shadow without an outline in Light Mode.
 
 ### Fixed
 
+- Helm restores the previous app if macOS refuses to launch an update.
 - Detail pages share one backdrop and respect macOS’s wallpaper tint setting.
 - Log’s “More actions” menu shows named, usable commands instead of blank or disabled rows. Logging stays on in Dev builds.
 - Resizing keeps toolbar search text and selection, and switching Glass tabs keeps the native selection animation.
