@@ -30,8 +30,14 @@ public enum HelmActivity {
     /// unregistered rather than failing — the work matters more than the record.
     static let liveLimit = 64
 
+    /// Equal labels can overlap and close in either order. An old task may
+    /// also finish after a module was swept and started again.
+    public struct Token: Hashable, Sendable {
+        fileprivate let id = UUID()
+    }
+
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var live: [String: Running] = [:]
+    nonisolated(unsafe) private static var live: [Token: Running] = [:]
     private static let signposts = OSLog(subsystem: AppBuild.releaseIdentifier, category: .pointsOfInterest)
 
     /// Runs `body` as a named phase. The `defer` closes the interval on every way
@@ -40,8 +46,8 @@ public enum HelmActivity {
     @discardableResult
     public static func phase<T>(_ label: String, _ body: () throws -> T) rethrows -> T {
         let id = OSSignpostID(log: signposts)
-        open(label, id)
-        defer { close(label, id) }
+        let token = open(label, id)
+        defer { close(label, id, token) }
         return try body()
     }
 
@@ -50,36 +56,40 @@ public enum HelmActivity {
     @discardableResult
     public static func phase<T>(_ label: String, _ body: () async throws -> T) async rethrows -> T {
         let id = OSSignpostID(log: signposts)
-        open(label, id)
-        defer { close(label, id) }
+        let token = open(label, id)
+        defer { close(label, id, token) }
         return try await body()
     }
 
-    private static func open(_ label: String, _ id: OSSignpostID) {
-        begin(label)
+    private static func open(_ label: String, _ id: OSSignpostID) -> Token {
+        let token = begin(label)
         os_signpost(.begin, log: signposts, name: "phase", signpostID: id, "%{public}s", label)
+        return token
     }
 
-    private static func close(_ label: String, _ id: OSSignpostID) {
+    private static func close(_ label: String, _ id: OSSignpostID, _ token: Token) {
         os_signpost(.end, log: signposts, name: "phase", signpostID: id, "%{public}s", label)
-        end(label)
+        end(token)
     }
 
-    public static func begin(_ label: String) {
+    public static func begin(_ label: String) -> Token {
+        let token = Token()
         lock.lock(); defer { lock.unlock() }
-        guard live.count < liveLimit else { return }
-        live[label] = Running(label: label, started: Date())
+        if live.count < liveLimit {
+            live[token] = Running(label: label, started: Date())
+        }
+        return token
     }
 
-    public static func end(_ label: String) { lock.withLock { live[label] = nil } }
+    public static func end(_ token: Token) { lock.withLock { live[token] = nil } }
 
     /// Everything a module had open, dropped with the module. `ModuleHost` owns
     /// the lifecycle, so it is the only place with standing to do this: a scan
     /// task can outlive the engine that started it.
     public static func sweep(module: String) {
         lock.lock(); defer { lock.unlock() }
-        for key in live.keys where key == module || key.hasPrefix(module + ".") {
-            live[key] = nil
+        for (token, phase) in live where phase.label == module || phase.label.hasPrefix(module + ".") {
+            live[token] = nil
         }
     }
 
@@ -99,10 +109,12 @@ public enum HelmActivity {
     /// the line must not call the app idle.
     static func describe(_ running: [Running], now: Date = Date(),
                                 excluding label: String? = nil) -> String {
-        let running = running.filter { $0.label != label }
-        guard !running.isEmpty else { return label == nil ? "no phases running" : "" }
-        return running
-            .sorted { $0.started < $1.started }
+        var ordered = running.sorted { $0.started < $1.started }
+        if let label, let index = ordered.lastIndex(where: { $0.label == label }) {
+            ordered.remove(at: index)
+        }
+        guard !ordered.isEmpty else { return label == nil ? "no phases running" : "" }
+        return ordered
             .map { "\($0.label) \(Int(now.timeIntervalSince($0.started))) s" }
             .joined(separator: ", ")
     }
