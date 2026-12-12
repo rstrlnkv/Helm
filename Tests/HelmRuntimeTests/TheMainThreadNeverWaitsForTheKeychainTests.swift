@@ -131,6 +131,8 @@ final class TheMainThreadNeverWaitsForTheKeychainTests: XCTestCase {
         await guarded.warmKey()
 
         XCTAssertTrue(guarded.isWarm)
+        XCTAssertFalse(source.wasAskedOnTheMainThread)
+        XCTAssertFalse(source.wasAskedInATask, "a blocking read occupied a cooperative executor")
         // Warming created the item and spent first use, so an unsealed value
         // is refused. The point is the round trips, not the verdict.
         XCTAssertEqual(guarded.verdict(payload: Data("disk".utf8), mac: ""), .broken)
