@@ -9,7 +9,7 @@ import XCTest
 ///
 /// On APFS a clone shares its blocks with the file it was made from, so with one
 /// of them staying the others return nothing. The notification sums the items'
-/// bytes (`ScanChange.appearedBytes`), so each item carries what removing its
+/// bytes (`ScanNews.finding`), so each item carries what removing its
 /// copy adds, not the copy's own size.
 ///
 /// **The fixture lives in the home directory**, as `StoredFolderMustBeHelmsOwnTests`

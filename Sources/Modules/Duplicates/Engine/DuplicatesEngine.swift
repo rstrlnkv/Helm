@@ -249,9 +249,8 @@ public final class DuplicatesEngine: ModuleEngine, BackgroundScanning, @unchecke
         //
         // **Each item carries what removing its copy adds**, the same rule
         // (`CloneShare.reclaimable`) taken one extra further each time, so a
-        // figure summed from the items (`ScanChange.appearedBytes`, the
-        // notification's) is the group's `wasted` and a clone is not counted in
-        // full.
+        // figure summed from the items is the group's `wasted` and a clone
+        // is not counted in full.
         let items = groups.flatMap { group -> [ScanItem] in
             var freed = 0
             return group.copies.dropFirst().enumerated().map { index, copy in
