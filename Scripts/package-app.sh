@@ -9,7 +9,7 @@ cd "$REPO_ROOT"
 APP_NAME="Helm.app"
 BUILD_DIR="$REPO_ROOT/build"
 
-# Build number = the number of commits in the history. It rises along one
+# Local build number = the number of commits in the history. It rises along one
 # branch and says nothing about which commit: two branches whose histories
 # hold the same count print it for different commits. The About page's
 # "build N" (AppBuild.buildNumber reads it, AboutPage shows it) is a counter,
@@ -231,7 +231,9 @@ fi
 # rather than only once more after the plist is written below — this is
 # what lets a caller (or a test) see an undercount without paying for a
 # release build to find out.
-echo "==> Build number: $BUILD_NO"
+if [ -z "${HELM_RELEASE_REGISTER+x}${HELM_RELEASE_REQUEST+x}" ]; then
+  echo "==> Build number: $BUILD_NO"
+fi
 
 # The channel this bundle belongs to, written below as HelmChannel. Versioning
 # standard rule 1 took the `-dev` suffix off dev builds, so a bare version can no
@@ -272,6 +274,14 @@ SHORT_VERSION="$(
   echo "!! Version: CFBundleShortVersionString in $APP_INFO_PLIST must be a string in MAJOR.MINOR.PATCH form, without leading zeros or suffixes." >&2
   exit 1
 }
+# A distribution consumes a single reservation, even when compilation fails.
+if [ -n "${HELM_RELEASE_REGISTER+x}${HELM_RELEASE_REQUEST+x}" ]; then
+  : "${HELM_RELEASE_REGISTER:?Missing release register}" "${HELM_RELEASE_REQUEST:?Missing release request}"
+  BUILD_NO="$(python3 "$SCRIPT_DIR/release-number.py" "$HELM_RELEASE_REGISTER" \
+    "$HELM_RELEASE_REQUEST" "$SHORT_VERSION" "$CHANNEL" "$BUILD_NO")"
+  [[ "$BUILD_NO" =~ ^[1-9][0-9]*$ ]] || exit 1
+  echo "==> Build number: $BUILD_NO"
+fi
 # The bundle is assembled and signed OUTSIDE the repo.
 #
 # This checkout is meant to stay out from under a file provider (Architecture/Release.md § Signing and grants); one that

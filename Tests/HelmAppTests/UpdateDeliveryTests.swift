@@ -176,3 +176,51 @@ final class UpdateDeliveryTests: XCTestCase {
         }
     }
 }
+
+extension UpdateDeliveryTests {
+    func testWithdrawalAfterConsentStopsDownloadAndRejectsReplay() async throws {
+        let local = try installed(at: scratchDirectory("withdrawn-release"))
+        let key = Curve25519.Signing.PrivateKey()
+        let pin = key.publicKey.rawRepresentation
+        let now = Int(Date().timeIntervalSince1970)
+        let hash = String(repeating: "a", count: 64)
+        let commit = String(repeating: "c", count: 40)
+        func record(_ revision: Int, withdrawn: Bool) throws -> Data {
+            let payload: [String: Any] = [
+                "schema": 2, "repository": "rstrlnkv/Helm", "commit": commit, "tag": "v0.12.0",
+                "platform": "macOS", "bundleID": "com.helm.app", "helperID": "com.helm.app.launchpad",
+                "signatureKind": "adhoc", "version": "0.12.0", "phase": "stable", "build": 2188,
+                "asset": "Helm-0.12.0.zip", "sha256": hash,
+                "distribution": ["revision": revision, "issued": now - 60, "expires": now + 600,
+                                 "withdrawn": withdrawn, "audience": ["stable", "beta", "dev"]] as [String: Any]]
+            let message = try JSONSerialization.data(withJSONObject: payload)
+            let signature = try key.signature(for: message).base64EncodedString()
+            let row: [String: Any] = ["tag_name": "v0.12.0", "draft": false, "prerelease": false,
+                "html_url": "https://github.com/rstrlnkv/Helm/releases/tag/v0.12.0",
+                "body": "sha256 Helm-0.12.0.zip \(hash)\nhelm-update-v2 \(message.base64EncodedString()) \(signature)",
+                "assets": [["name": "Helm-0.12.0.zip", "digest": "sha256:" + hash,
+                            "browser_download_url": "https://github.com/rstrlnkv/Helm/releases/download/v0.12.0/Helm-0.12.0.zip"]]]
+            return try JSONSerialization.data(withJSONObject: row)
+        }
+        let active = Data([91]) + (try record(1, withdrawn: false)) + Data([93])
+        let removed = try record(2, withdrawn: true)
+        let downloads = LockedCount()
+        let service = UpdateService(notices: FakeAutomationNotice(), store: AppSettings.store.over(InMemoryKeyValueStore()),
+                                    feed: { req in
+            let url = req.url!
+            let bytes = url.path.contains("/commits/") ? try JSONEncoder().encode(["sha": commit])
+                : url.path.contains("/releases/tags/") ? removed : active
+            return (bytes, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, channelBacking: InMemoryKeyValueStore(), installed: local, download: { _ in
+            downloads.bump()
+            throw URLError(.badURL)
+        }, readPage: { try UpdateCheck.manifests($0, publicKey: pin) })
+        service.checkNow()
+        await waitUntil("signed offer") { service.available != nil }
+        service.downloadAndInstall(try XCTUnwrap(service.available))
+        await waitUntil("withdrawal") { service.installState == .failed }
+        service.checkNow()
+        await waitUntil("old revision refused") { service.available == nil && !service.checking }
+        XCTAssertEqual(downloads.value, 0)
+    }
+}

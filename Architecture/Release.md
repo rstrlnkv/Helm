@@ -7,12 +7,29 @@ is what the tree says. The packager validates that string before compiling: thre
 numeric components, no leading zero except `0` itself, no suffix or metadata.
 It writes that checked short version into both Helm and its Launchpad helper.
 `CFBundleVersion` in the tree is a separate placeholder:
-`Scripts/package-app.sh` computes the build number (the `BUILD_NO` assignment) as `git rev-list --count HEAD`,
+`Scripts/package-app.sh` computes the local build number (the `BUILD_NO` assignment) as `git rev-list --count HEAD`,
 after refusing a checkout whose history cannot be trusted (none at all, a shallow clone, a tree that is not git's
 own top level, one steered by `GIT_DIR`/`GIT_WORK_TREE`, or a history a graft or replacement ref has shortened),
 rather than substituting a number; the script's own comments hold each refusal's reason. The gate announces the
 number (`==> Build number: N`) before the compile it guards and writes it into the plist *of the assembled
 bundle*, so the tree's copy and a shipped bundle's copy disagree by design.
+
+For distribution, set `HELM_RELEASE_REGISTER` to the authorized private Git remote and
+`HELM_RELEASE_REQUEST` to a new unique build request ID. Use a fresh checkout, a private
+temporary directory, the intended `HELM_CHANNEL` and `HELM_SIGN_IDENTITY=-`. Supplying
+both register inputs authorizes a reservation push. Never use release inputs for local tests.
+The register branch `release-registry` contains `helm/reservations.jsonl` for `com.helm.app`.
+Start with a verified floor. Protect the branch from history changes and restrict writers.
+Reconcile all prior assignments before each run. The allocator consumes the larger of the
+guarded Git count and the last assignment plus one. It retries competing fast-forward
+pushes and refuses duplicate requests. Check the register after an interrupted request.
+Never reuse a spent number. Run `python3 Scripts/test-release-number.py` against disposable
+repositories to check concurrency and refusal cases.
+
+Retain the exact archives, SHA-256 values, source commit, signer and test evidence for each
+reservation. Verify the signed package as an internal release candidate before Stable.
+Recheck the live floor and approval before publishing. Changing the embedded channel
+requires a new build. Do not distribute local builds made without a reservation.
 
 `make-zip.sh` and `make-dmg.sh` print the staged bundle's channel on a line of its own (`==> Channel: BETA`, read from its `HelmChannel` key; the version appears only in the zipping or building line and the `sha256` line): a release build checks that line against the tag's channel before publishing, and a release from anything but its own branch sets `HELM_CHANNEL` explicitly.
 
@@ -133,7 +150,7 @@ raw public key with the release owner before pinning it. Repeat the command with
 `--check PATH_TO_PACKAGED_INFO_PLIST` to check the packaged pin before distribution.
 
 After verifying the staged app and helper, prepare the unsigned metadata with
-`python3 Scripts/update-manifest.py ZIP TAG FULL_COMMIT_SHA`. Review the exact output
+`python3 Scripts/update-manifest.py ZIP TAG FULL_COMMIT_SHA --revision 1`. Review the exact output
 against the source, platform signatures and archive. The script reads metadata and
 computes the ZIP digest. It does not establish provenance or authorize publication.
 
@@ -142,8 +159,15 @@ Include one line of each form in the GitHub release body, using unwrapped base64
 
 ```text
 sha256 Helm-X.Y.Z.zip HEX_DIGEST
-helm-update-v1 BASE64_JSON BASE64_ED25519_SIGNATURE
+helm-update-v2 BASE64_JSON BASE64_ED25519_SIGNATURE
 ```
+
+Use a higher signed revision for a renewal or withdrawal (`--withdrawn`) of the same
+tag and payload. The signed window lasts 90 days. Renew active records before expiry.
+The client remembers each tag's revision and rejects conflicting or older decisions.
+It fetches the live release and tag after consent and again before replacement.
+Keep withdrawn records available to clients. A removed release cannot authorize a download.
+The old unsigned fixtures and v1 test proofs cannot authorize production updates.
 
 `UpdateCheck.manifests` verifies the envelope and binds its claims to the GitHub record.
 `UpdateService` resolves the tag commit, presents eligible offers and downloads only on
