@@ -61,6 +61,13 @@ public struct CodeIdentity: Codable, Equatable, Sendable {
             teamID: dictionary[kSecCodeInfoTeamIdentifier as String] as? String)
     }
 
+    /// A missing team alone does not establish an ad-hoc signature.
+    public static func hasAdHocSignature(at url: URL) -> Bool {
+        guard let flags = signingInformation(ofBundleAt: url)?[kSecCodeInfoFlags as String] as? NSNumber
+        else { return false }
+        return flags.uint32Value & SecCodeSignatureFlags.adhoc.rawValue != 0
+    }
+
     /// The **cdhash** of the code at a path: the hash of its code directory,
     /// lowercase hex, which is the number TCC keeps a grant against.
     ///

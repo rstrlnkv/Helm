@@ -233,6 +233,7 @@ final class StringsCoverageTests: XCTestCase {
         "Problem": [.de],
         "BETA": [.ru, .es, .fr, .de, .ja, .zh, .pt],
         "Beta": [.ru, .es, .fr, .de, .ja, .zh, .pt],
+        "Stable": [.ru, .es, .fr, .de, .ja, .zh, .pt],
         "BUILD": [.fr, .de, .pt],
         "Caches": [.fr, .de, .pt],
         // German borrowed the word whole; Duden lists «Filter» and nothing else

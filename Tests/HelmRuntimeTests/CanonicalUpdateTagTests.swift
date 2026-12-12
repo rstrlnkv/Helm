@@ -86,11 +86,11 @@ final class CanonicalUpdateTagTests: XCTestCase {
         XCTAssertEqual(fallback.version, laterAlpha)
     }
 
-    func testThePublishedFlagsAndTheSingleBetaEndpointStillGateOffers() {
+    func testListEndpointsAndLegacyFlags() {
         XCTAssertEqual(UpdateCheck.Channel.beta.endpoint(repo: "rstrlnkv/Helm"),
-                       "https://api.github.com/repos/rstrlnkv/Helm/releases/latest")
+                       "https://api.github.com/repos/rstrlnkv/Helm/releases?per_page=100")
         XCTAssertEqual(UpdateCheck.Channel.dev.endpoint(repo: "rstrlnkv/Helm"),
-                       "https://api.github.com/repos/rstrlnkv/Helm/releases?per_page=20")
+                       "https://api.github.com/repos/rstrlnkv/Helm/releases?per_page=100")
         XCTAssertEqual(feed([release(alpha, prerelease: false)]), .upToDate)
         XCTAssertEqual(feed([release(alpha, prerelease: nil)]), .upToDate)
         XCTAssertEqual(feed([release(alpha, draft: true)]), .upToDate)

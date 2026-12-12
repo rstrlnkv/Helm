@@ -45,56 +45,21 @@ a dev build carries a bare version. `Scripts/package-app.sh` takes it from `HELM
 else from the branch (`beta` BETA, `main` STABLE, any other DEV; a detached HEAD refuses);
 `AppBuild.isDev` and `Scripts/make-dmg.sh` read it, and a bundle without the key falls back to the `-dev` suffix.
 
-Two releases carrying one version are invisible to the updater: `UpdateVersion.isNewer`
-requires a strictly greater version, so a release without a bump reaches nobody, and
-nothing published can pull a user back to an earlier build; that is the shape of the
-comparison, not a missing feature. The one exception is a build tag
-(`vX.Y.Z.DEV.<build>` / `vX.Y.Z.BETA.<build>`): on an equal `X.Y.Z`, with the running
-build known, it is newer only when its `<build>` is greater than that build, whatever suffix
-the running version has. The running build is `CFBundleVersion`, which `Scripts/package-app.sh`
-writes as `git rev-list --count HEAD` in this tree; a tag's `<build>` must be that same number
-(read it from the built bundle's `CFBundleVersion`), not the three-branch count of
-versioning.md rule 2, which can be larger, and a tag cut with it is newer than the app built
-from it, which then offers its own tag. With the build unknown, a running `-dev.N` is offered
-the tag and a bare `X.Y.Z` is not.
+The installed phase comes from the bundle. About → Update channel stores the subscription
+separately. Stable follows finished releases. Beta also follows Beta releases. Dev follows
+all three phases. An absent, unknown or historical stable setting retains finished releases
+only. Selecting a feed triggers a check. Installing an offer leaves the subscription alone.
 
-The DEV updater also reads the canonical prerelease forms `vX.Y.Z-alpha.N`
-and `vX.Y.Z-beta.N`. Alpha names DEV and beta names BETA. Each part is
-canonical ASCII decimal where numeric. The archive must carry the exact
-bare `X.Y.Z`, build `N` and matching `HelmChannel`. A known installed
-build must be lower than `N`, including when the candidate changes
-the version core. An installed BETA or STABLE bundle cannot move backward
-in channel at the same core through a canonical tag.
+The list reader follows GitHub pagination. Every accepted release needs a trusted manifest.
+It compares numeric version components, then DEV, BETA and STABLE in that order.
+Within a prerelease phase the ordinal orders builds. The platform build must also increase,
+even across versions. A second Stable payload needs a new base. The reader accepts
+canonical alpha and beta tags and numbered dotted tags with matching phases and builds.
 
-There are two channels, `beta` and `dev`, and `UpdateCheck.Channel` is where they and
-the reason for the name `beta` live. In the app the switch is About → Update channel,
-and switching re-checks at once.
-
-Everything reaches the dev channel first, as a prerelease tagged `vX.Y.Z.DEV.<build>`, and
-the same code goes out as the beta, `vX.Y.Z.BETA.<build>`, once the count of known problems
-is zero; the bare `vX.Y.Z` is the STABLE release (versioning.md rule 6). A dev build writes
-its log itself and a beta build does not (ARCHITECTURE.md § Diagnostics log), so the dev
-round is the only round with evidence in it to triage against `helm.log`. A bare `vX.Y.Z`
-does not supersede a `vX.Y.Z.DEV.<build>` or `vX.Y.Z.BETA.<build>` of the same `X.Y.Z`:
-`UpdateVersion.isNewer` finds the two cores equal and answers false, and
-`UpdateVersion.ranksAbove` puts a build tag above a bare tag of one core. Only a higher
-`X.Y.Z` is offered over a running build tag (a `-dev.N` prerelease sorts below its own
-`vX.Y.Z`). Two consequences of that arrangement look like faults and are
-not. A release published with `--prerelease` is invisible to the Beta channel, because
-`releases/latest` skips every prerelease — so the flag, or its absence, is what decides
-reachability rather than presentation. And in the window between a beta shipping and the
-next dev build being cut, the newest entry in the whole releases list *is* the beta, so
-the Dev channel answers "up to date" and is right.
-
-Publish a dotted DEV bridge before adopting the canonical tags. The DEV
-check reads only the first 20 releases. Older clients need the bridge to
-remain visible and still compare ahead of any canonical release they see.
-On a mixed feed, the bridge ranks eligible updates by version core, then
-alpha, beta and bare release, with numeric order within each prerelease
-channel. Old dotted tags participate as their declared channel.
-A same-core bare tag supplies no new build to install. The Beta check
-continues to read the single `releases/latest` response and does not
-offer canonical prereleases. Its migration requires a separate plan.
+Earlier clients have different routes. The 2187 Beta reader uses Latest or the first 20
+releases and cannot discover a same-base bare Stable tag. Retain the old ZIP digest line
+for these clients. Check each deployed reader against the intended release independently.
+An intermediate build above 2188 cannot update forward to 2188.
 
 Each build gets a git tag and both a `.dmg` and a `.zip`
 attached with a `sha256` line for each in the notes, which `Scripts/make-zip.sh` and
@@ -121,9 +86,7 @@ tree commits, so neither is a release step, and `Scripts/test.sh` ships nothing.
 The push comes before the release is created, never after: the release is tagged against
 the remote HEAD, so an unpushed commit puts the tag on the wrong one. A bad dev build is
 undone by publishing the next dev number with the reverted code and its digest lines,
-never by deleting or re-tagging a release people may have downloaded. A prerelease user
-who switches to Beta sees the About card say the build is newer than the channel
-(`UpdateCheck.Outcome.ahead`): Beta reads the last non-prerelease tag, lower than what they run.
+never by deleting or re-tagging a release people may have downloaded.
 
 Before a release the tree is built from a fresh `git clone`: the manifest is refused whole
 when a declared test path does not exist, so an untracked test directory makes `swift
@@ -161,32 +124,33 @@ The Launchpad's Dock helper (`Helm Launchpad.app`, `Architecture/Launchpad.md` �
 
 ## The updater
 
-`Sources/HelmApp/UpdateService.swift` carries the networking and the published state;
-`UpdateCheck.evaluate` is pure and tested; `Installer.installZip` does the install, and
-`UpdateSwap` and `UpdateHandoff` (`Sources/HelmApp/UpdateSwap.swift`) are the detached
-swap and the note a failure is reported by at the next launch, in the log and, whether
-logging is on or off, as a sentence on the About page's updates card
-(`UpdateService.unfinishedUpdate`). Their doc comments hold
-the reasons for the download, the move-aside before the copy and the note written before the app quits.
+Pin the publisher's 32-byte Ed25519 public key as base64 in the app Info.plist
+under `HelmUpdatePublicKey` before distributing this reader. Keep the private key
+outside the app and repository. Missing trust configuration fails the check.
+Never obtain the trusted key from release notes. Convert only the public PEM using
+`python3 Scripts/update-publisher.py public.pem`. Confirm the SHA-256 fingerprint of the
+raw public key with the release owner before pinning it. Repeat the command with
+`--check PATH_TO_PACKAGED_INFO_PLIST` to check the packaged pin before distribution.
 
-Nothing installs without a published digest: the updater strips quarantine on purpose and
-the app is ad-hoc signed, so `codesign --verify` proves nothing (any ad-hoc signature
-passes) and TLS protects the transport, not the contents. No digest for this exact
-asset name opens the release page with the reason stated, and a digest that disagrees
-refuses the install outright (`ReleaseDigest`, `Sources/HelmRuntime/ReleaseDigest.swift`),
-and the unpacked bundle's own version is re-read as well, so a mislabelled asset cannot
-be swapped in either. A build whose bundle identifier is not the release's
-(`AppBuild.takesPublishedBuilds`) is sent to the release page before any download, and
-`Installer.installZip` throws `identityMismatch` unless the unpacked bundle's identifier
-is the installed one's. The unzip and the digest run off the main actor
-(`offTheCooperativePool`), and every way out of the download and the install that does not
-hand the files to the swap script removes them.
+After verifying the staged app and helper, prepare the unsigned metadata with
+`python3 Scripts/update-manifest.py ZIP TAG FULL_COMMIT_SHA`. Review the exact output
+against the source, platform signatures and archive. The script reads metadata and
+computes the ZIP digest. It does not establish provenance or authorize publication.
 
-`UpdateService` takes the two things outside the process as ports, a feed that answers one
-GitHub request and the store the `updateChannel` key is kept in (the bare key in
-`UserDefaults.standard`, app-wide); a test names both at every
-construction. An answer that comes back for a channel the person has since left is dropped,
-and only a manual check clears the spinner, and only while it is the newest manual check.
+The publisher signs those exact UTF-8 bytes including the final newline externally.
+Include one line of each form in the GitHub release body, using unwrapped base64.
+
+```text
+sha256 Helm-X.Y.Z.zip HEX_DIGEST
+helm-update-v1 BASE64_JSON BASE64_ED25519_SIGNATURE
+```
+
+`UpdateCheck.manifests` verifies the envelope and binds its claims to the GitHub record.
+`UpdateService` resolves the tag commit, presents eligible offers and downloads only on
+explicit action. It checks the archive against the authenticated digest. Rejection of a
+digest triggers a fresh search and any alternative requires another explicit action.
+`Installer` checks the app, helper, signatures and installed identity before handover.
+`UpdateSwap` and `UpdateHandoff` handle replacement and recovery. The DMG stays separate.
 
 ## What shipped
 

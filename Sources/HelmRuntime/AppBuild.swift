@@ -25,6 +25,11 @@ public enum AppBuild {
         Bundle.main.infoDictionary?["CFBundleVersion"] as? String
     }
 
+    public static var phase: UpdateCheck.Channel {
+        if let raw = packagedChannel { return .stored(raw.lowercased()) }
+        return isDev ? .dev : .stable
+    }
+
     public static var packagedChannel: String? {
         Bundle.main.infoDictionary?["HelmChannel"] as? String
     }
