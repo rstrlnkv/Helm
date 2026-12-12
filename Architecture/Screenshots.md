@@ -85,7 +85,9 @@ answers with a `WrittenShot`: the file's URL and a `ShotReading` (device and ino
 modification time, plain file or not) taken by `fstat` from the descriptor the bytes went
 through, before the file has its name. `CaptureSession.openEdit` asks the path again
 (`ShotWriting.reading`, an `lstat`) before a pixel is read, and a
-file that is not the one written does not open the editor. A save from that editor is three
+file that is not the one written does not open the editor. If a saved picture has no
+marks and no crop, Helm verifies its file again and reuses it without a write.
+A save of a changed edit takes three
 steps, none in the UI target: `CaptureSession.deliver` writes the edit **beside** the original
 by the same RENAME_EXCL write, under the first free name of the ladder, which begins at the
 original's own; `CaptureSession.replace` sends the original to the Trash through
@@ -142,7 +144,9 @@ missing by their number in the pile (`CaptureRefusal.filesGone`; with every file
 is written), the single Copy says `CaptureRefusal.fileGone` and draws no picture
 (`AShotWhoseFileIsGoneIsNamedAndTheRestIsCopiedTests`). The row folds back on Esc and once the pointer has been away for `ShotShelf.foldDelay` (asked of the pointer's place at every clock step, not of an exit); Esc reaches it because the click that
 unfolds the pile makes the panel key (`ShotPanel.takesKey`: only a click on the panel itself,
-only while unfolded, Helm not activated). A refusal is drawn in the shots' place and does not end the list: the shot whose own write it refuses goes, the others are back when the plaque goes. 
+only while unfolded, Helm not activated). Cancelling the capture panel preserves the
+previous shots. A refusal temporarily covers the list. When it closes, a composed
+edit remains available for another attempt, even if the clipboard refused it.
 
 A shot is a bare picture in a white ring, sized by `ShotThumbnail.fitted`
 (`Sources/Modules/Screenshots/Engine/Logic/ShotThumbnail.swift`) so hover, click and drag are one size while the capsule
@@ -153,6 +157,11 @@ the shot over a fresh freeze of the display under the pointer (`PictureOnScreen`
 `Sources/Modules/Screenshots/Engine/Freeze.swift`), reduced by `PictureOnScreen.margin` so the palette is never placed on
 the picture, and the overlay opens in the editor on the picture's own rectangle, which is its
 area's bounds. The shot stands like a window on the dimmed screen with a shadow whose numbers are `OverlayView`'s own (`cardShadowOpacity` and its two siblings; the design system has no shadow token); a press beside it closes nothing.
+
+The controller watches display changes from the first press through selection and the
+countdown. A changed layout cancels the capture. In an open thumbnail editor the current
+picture is kept in memory without a write or a copy. A share picker checks the identity
+of a saved file immediately before presenting it.
 
 A drag carries the file when one was written and else the full picture as a PNG, never the
 reduced copy, and nothing while the write is not done (`ShotToastModel.drag(of:)`). The

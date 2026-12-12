@@ -15,7 +15,11 @@ extension ShotToast {
     /// What the sheet shares: the newest shot's file when there is one, else its picture.
     func shareItems() -> [Any]? {
         guard model.refusal == nil, let shot = model.shots.last else { return nil }
-        if let file = shot.file { return [file] }
+        if let file = shot.file {
+            guard let reading = shot.reading,
+                  WrittenShot(url: file, reading: reading).stillAtOriginalPath else { return nil }
+            return [file]
+        }
         return shot.full.map { [NSImage(cgImage: $0, size: .zero)] }
     }
 
@@ -23,12 +27,11 @@ extension ShotToast {
         guard wantsShare, let anchor = model.anchor else { return }
         // One sheet at a time; a second request is the first one's.
         guard picker == nil else { wantsShare = false; return }
-        // No sheet over a path that is gone.
-        if model.refusal == nil, let file = model.shots.last?.file, !FileManager.default.fileExists(atPath: file.path) {
+        guard let items = shareItems() else {
             wantsShare = false
+            if model.refusal == nil, model.shots.last?.file != nil { showRefusal(.fileGone) }
             return
         }
-        guard let items = shareItems() else { return }
         wantsShare = false
         let picker = NSSharingServicePicker(items: items)
         let delegate = PickerDelegate()

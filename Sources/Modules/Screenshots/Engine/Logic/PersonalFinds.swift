@@ -21,7 +21,7 @@ import Foundation
 public enum PersonalFinds {
     /// The ceiling on boxes from one reading: a picture of a long list of links is no reason to put a thousand
     /// layers into one undo step.
-    static let limit = 500
+    public static let limit = 500
 
     public static func finds(in lines: [RecognizedLine], source: RecognizedBoxes.Source,
                              under layers: [Annotation]) -> [RecognizedBoxes.Placed] {
@@ -34,7 +34,7 @@ public enum PersonalFinds {
             guard let ink = RecognizedBoxes.ink(of: match.box, in: source),
                   let placed = RecognizedBoxes.place(match.box, in: source)
             else { continue }
-            let need = placed.step.points(for: .blur)
+            let need = placed.style.blockPoints
             if covering.contains(where: { $0.frame.contains(ink) && $0.block >= need }) { continue }
             candidates.append((ink, placed))
         }

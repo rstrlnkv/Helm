@@ -125,16 +125,22 @@ public struct AnnotationStyle: Sendable, Equatable {
     public var filled: Bool
     /// How much of the ink shows, 0.1…1 once read from the store; the marker's own 0.6 is multiplied by it.
     public var opacity: Double
+    // A detected line can be taller than the coarsest manual setting.
+    // Keep its minimum with the layer through moves, restyling and undo.
+    let minimumBlock: CGFloat
 
     /// The default step is the middle one, which is what a tool nobody picked a step for reads
     /// from the store (`EditorMemory`), so `standard` is that tool's style and not a second default.
     init(color: AnnotationInk? = nil, thickness: AnnotationThickness = .medium, filled: Bool = false,
-                opacity: Double = 1) {
+         opacity: Double = 1, minimumBlock: CGFloat = 0) {
         self.color = color
         self.thickness = thickness
         self.filled = filled
         self.opacity = opacity
+        self.minimumBlock = minimumBlock
     }
+
+    var blockPoints: CGFloat { max(thickness.points(for: .blur), minimumBlock) }
 
     public static let standard = AnnotationStyle()
 
@@ -313,7 +319,7 @@ public struct Annotation: Sendable, Equatable {
     }
 
     /// The mosaic's block, in points: the thickness step read for the blur.
-    public var blockPoints: CGFloat { style.thickness.points(for: .blur) }
+    public var blockPoints: CGFloat { style.blockPoints }
 
     /// The colour a filled shape is painted in; for a stroked one see `stroke`.
     public var fillColor: CGColor { inked(style.opacity) }

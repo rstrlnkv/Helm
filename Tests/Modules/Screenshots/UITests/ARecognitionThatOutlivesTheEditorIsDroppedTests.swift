@@ -100,7 +100,109 @@ class RecognitionRig: XCTestCase {
 @MainActor
 final class ARecognitionThatOutlivesTheEditorIsDroppedTests: RecognitionRig {
 
+    func testOnlyTheFirstExitRunsAndItReceivesTheBlurLayer() async throws {
+        for how in [EditorExit.confirm, .save, .copy, .share] {
+            results.removeAll()
+            let (overlay, _, _) = try build()
+            overlay.perform(.blurPersonalText)
+            await waitUntil("the blur request started") { reader.calls == 1 }
+            let task = try XCTUnwrap(overlay.reading?.task)
+            overlay.perform(.exit(how))
+            overlay.perform(.exit(how == .share ? .save : .share))
+            XCTAssertTrue(results.isEmpty, "the image left before redaction")
+            reader.answer(0, reading)
+            await task.value
+            XCTAssertEqual(results.count, 1)
+            guard case .edited(_, _, let layers, let exit) = results.first else {
+                return XCTFail("missing edited image")
+            }
+            XCTAssertEqual(exit, how)
+            XCTAssertEqual(layers.map(\.tool), [.blur])
+            overlay.close()
+        }
+    }
+
+    func testAnUnsuccessfulBlurNeverReleasesTheWaitingImage() async throws {
+        for outcome in [CaptureSession.AreaReading.failed, .cancelled] {
+            let (overlay, _, view) = try build()
+            overlay.perform(.blurPersonalText)
+            await waitUntil("the reader started") { reader.calls == 1 }
+            let task = try XCTUnwrap(overlay.reading?.task)
+            overlay.perform(.exit(.share))
+            reader.answer(0, outcome)
+            await task.value
+            XCTAssertTrue(results.isEmpty)
+            XCTAssertEqual(plates(view), [ScStr.textUnreadable])
+            overlay.close()
+        }
+    }
+
+    func testClosingOrChangingTheSelectionDropsTheDeferredExit() async throws {
+        for close in [true, false] {
+            let (overlay, _, _) = try build()
+            overlay.perform(.blurPersonalText)
+            await waitUntil("the reader started") { reader.calls == 1 }
+            let task = try XCTUnwrap(overlay.reading?.task)
+            overlay.perform(.exit(.save))
+            if close { overlay.close() } else { overlay.perform(.nudge(dx: 1, dy: 0, pixels: 10)) }
+            reader.answer(0, reading)
+            await task.value
+            XCTAssertTrue(results.isEmpty)
+            XCTAssertTrue(task.isCancelled)
+            overlay.close()
+        }
+    }
+
     // MARK: The control: an answer that finds everything as it was
+
+    func testTimeoutDiscardsTheExitAndTheLateAnswer() async throws {
+        let (overlay, _, view) = try build()
+        overlay.blurExitTimeout = .milliseconds(5)
+        overlay.perform(.blurPersonalText)
+        await waitUntil("the blur request started") { reader.calls == 1 }
+        let task = try XCTUnwrap(overlay.reading?.task)
+        overlay.perform(.exit(.copy))
+        await waitUntil("the exit expired") { reader.cancelled == 1 }
+        reader.answer(0, reading)
+        await task.value
+        XCTAssertTrue(results.isEmpty)
+        XCTAssertEqual(overlay.editedLayers, [])
+        XCTAssertEqual(plates(view), [ScStr.textUnreadable])
+        overlay.perform(.exit(.save))
+        XCTAssertEqual(results.count, 1)
+    }
+
+    func testCopyTextDoesNotDelayAnImageExit() async throws {
+        let (overlay, _, _) = try build()
+        overlay.perform(.copyText)
+        await waitUntil("the text request started") { reader.calls == 1 }
+        let task = try XCTUnwrap(overlay.reading?.task)
+        overlay.perform(.exit(.save))
+        XCTAssertEqual(results.count, 1)
+        overlay.close()
+        reader.answer(0, reading)
+        await task.value
+        XCTAssertTrue(reader.copied.isEmpty)
+    }
+
+    func testReachingTheBlurLimitNeedsAnotherDecisionBeforeSharing() async throws {
+        let (overlay, _, _) = try build()
+        overlay.perform(.blurPersonalText)
+        await waitUntil("the blur request started") { reader.calls == 1 }
+        let task = try XCTUnwrap(overlay.reading?.task)
+        overlay.perform(.exit(.share))
+        var matches: [PrivateMatch] = []
+        for index in 0...PersonalFinds.limit {
+            let box = CGRect(x: CGFloat(index % 25) / 25, y: CGFloat(index / 25) / 25,
+                             width: 0.02, height: 0.02)
+            matches.append(PrivateMatch(kind: .emailAddress, box: box))
+        }
+        let lines = [RecognizedLine(string: "text", box: .zero, matches: matches)]
+        reader.answer(0, .read(lines, RecognizedBoxes.Source(pixels: area, scale: 1)))
+        await task.value
+        XCTAssertEqual(overlay.editedLayers.count, PersonalFinds.limit)
+        XCTAssertTrue(results.isEmpty)
+    }
 
     func testAnAnswerForTheSameEditorAndAreaActs() async throws {
         let (overlay, _, view) = try build()
