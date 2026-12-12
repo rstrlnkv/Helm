@@ -106,10 +106,26 @@ final class ThePersonalFindsMeetTheInputsNobodyPlannedTests: XCTestCase {
                                         source: source, under: [])
         let one = try XCTUnwrap(finds.first)
         XCTAssertEqual(one.rect, bounds)
-        XCTAssertEqual(one.step, .thick)
+        XCTAssertEqual(one.style.thickness, .thick)
     }
 
     // MARK: A text taller than an old blur's blocks
+
+    func testTallTextNeedsMoreThanTheLargestManualStep() throws {
+        let tall = PrivateMatch(kind: .emailAddress, box: CGRect(x: 0.1, y: 0.3, width: 0.7, height: 0.4))
+        let lines = reading([tall])
+        let manual = Annotation(tool: .blur, start: .zero, end: CGPoint(x: 200, y: 100),
+                                style: AnnotationStyle(thickness: .thick), id: 1)
+        let finds = PersonalFinds.finds(in: lines, source: source, under: [manual])
+        XCTAssertEqual(finds.count, 1)
+        var editing = AnnotationEditing(bounds: CGRect(x: 0, y: 0, width: 200, height: 100))
+        XCTAssertEqual(editing.insert(blurs: finds), 1)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(editing.layers.first).blockPoints, 40)
+        XCTAssertTrue(PersonalFinds.finds(in: lines, source: source, under: editing.layers).isEmpty)
+        editing.undo()
+        editing.redo()
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(editing.layers.first).blockPoints, 40)
+    }
 
     /// A blur of the person's own whose blocks are lower than the text under it leaves the text readable back (`RecognizedBoxes.step`), so it is not "already covered".
     func testATextTallerThanAnOldBlursBlocksIsBlurredAgain() {
@@ -118,7 +134,7 @@ final class ThePersonalFindsMeetTheInputsNobodyPlannedTests: XCTestCase {
                               style: AnnotationStyle(thickness: .thin), id: 1)
         let finds = PersonalFinds.finds(in: reading([tall]), source: source, under: [thin])
         let own = RecognizedBoxes.place(tall.box, in: source)
-        XCTAssertEqual(own?.step, .thick, "the subject: the find would get the thickest block, 20 points of text")
+        XCTAssertEqual(own?.style.thickness, .thick, "the subject: the find would get the thickest block, 20 points of text")
         XCTAssertEqual(finds.count, 1, "text 20 pt high under a 10 pt block is readable back, by the rule of the step: it is blurred again at the step it needs")
     }
 

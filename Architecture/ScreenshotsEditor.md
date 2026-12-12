@@ -204,7 +204,8 @@ knows none. **A find that wraps is blurred only on its first line**: the detecto
 line at a time, and carrying a match to the next line by where it starts would blur the first
 word after every link that ends a line, so it was not built. A find is a box padded outward to
 the mosaic's grid (`RecognizedBoxes`), made to hide a string and not to outline it, with the
-step its text's height calls for; a find under a blur already placed of at least that step, or
+block size its text's height calls for, even above the largest manual step. A find under
+a blur already placed of at least that block size, or
 inside another find, is not made again. One reading makes at most 500 boxes
 (`PersonalFinds.limit`), and the plate says `Blurred: 500` at the cap as it does for exactly
 500 finds: at that number the rest may not have been blurred. **Nothing runs by itself:** the
@@ -229,6 +230,12 @@ the session, and holds the one task: while it runs both items are disabled
 the area the screen shows. The answer is dropped when the editor
 was closed (`close`), when the area has changed under it (`render`) or when
 another reading has begun since (`serial`). A failed reading or refused clipboard says `The text could not be read`.
+
+An exit during automatic blurring waits up to ten seconds for the reading. Only the first
+exit can continue and it receives the layers after insertion. A failure or timeout leaves
+the editor open. Reaching the 500-box limit also requires a fresh confirmation.
+Escape, a new crop, a changed area or closing the overlay drops the exit.
+Copy Text does not change the picture, so it never holds an exit.
 
 ## Leaving the editor
 

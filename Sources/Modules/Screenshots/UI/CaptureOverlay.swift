@@ -152,6 +152,21 @@ struct EditorTextTools {
     var reading: (serial: Int, ask: TextAsk, task: Task<Void, Never>, display: DisplayID, rect: CGRect)?
     var readingsBegun = 0
     enum TextAsk { case copy, blur }
+    // Only the first exit is pending. It belongs to this editor and selection.
+    var pendingExit: (how: EditorExit, timeout: Task<Void, Never>)?
+    var blurExitTimeout: Duration = .seconds(10)
+
+    func dropPendingExit() {
+        pendingExit?.timeout.cancel()
+        pendingExit = nil
+    }
+
+    func cancelReading() {
+        dropPendingExit()
+        reading?.task.cancel()
+        reading = nil
+    }
+
     /// What the last finished reading says, on the plate by the palette; until the next input, which sets it nil. The plates' order, first
     /// that applies: the Esc question that is still asked, this. An answer that comes while the question is asked waits behind it.
     var textPlate: String?
@@ -255,8 +270,7 @@ struct EditorTextTools {
     func close() {
         openedMenu?.cancelTrackingWithoutAnimation()
         openedMenu = nil
-        reading?.task.cancel()
-        reading = nil
+        cancelReading()
         onFinish = nil
         edit = nil
         popover = nil
