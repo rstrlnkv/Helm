@@ -116,6 +116,12 @@ first: the engine (`externalDisplayCondition`, `holdingAppRules`), the settings 
 copies the stored flag into the views' state. A new reader of the flag that does not ask counts a rule that has no row, and the card indents its rows for a
 mark nobody can put there.
 
+An internal battery identifies a laptop. A desktop with a UPS still gets
+low-charge protection. If both sources are present, the internal battery
+supplies the reading even when the UPS is listed first. An incomplete
+internal reading stays unknown. A visible text-only timer has the same
+menu bar priority as a countdown ring until the timer ends.
+
 ## State a person asked for outlives the process
 
 A session the person asked for lives in the store rather than in engine fields,

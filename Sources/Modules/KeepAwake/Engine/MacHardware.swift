@@ -1,4 +1,5 @@
 import Foundation
+import HelmRuntime
 import IOKit
 import IOKit.ps
 
@@ -16,7 +17,7 @@ import IOKit.ps
 /// is switched on right now would disappear exactly when somebody docked.
 public enum MacHardware {
 
-    /// True for a Mac with an internal battery — every laptop, no desktop.
+    /// Low-charge protection also applies to a desktop running on a UPS.
     ///
     /// `IOPSCopyPowerSourcesList` is empty on a machine with no battery, which
     /// is also what an incomplete IOKit answer looks like to
@@ -31,7 +32,7 @@ public enum MacHardware {
 
     /// A lid to close. The clamshell setting turns system sleep off for the
     /// whole Mac through a sudoers rule — and on a machine with no lid there is
-    /// nothing that rule could ever be for. A battery is the test: every Mac
-    /// with a lid has one and no Mac without a lid does.
-    public static var hasLid: Bool { hasBattery }
+    /// nothing that rule could ever be for. Only an internal battery
+    /// establishes a laptop. A UPS cannot make a desktop dockable.
+    public static var hasLid: Bool { PowerSource.hasInternalBattery }
 }
