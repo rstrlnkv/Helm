@@ -96,8 +96,8 @@ public final class DiskEngine: ModuleEngine, BackgroundScanning, @unchecked Send
         // Registered for the whole scan, cancellation included. `begin` +
         // `defer` rather than `HelmActivity.phase`, whose closure would wrap
         // the `await` below; the `defer` makes it a scope.
-        HelmActivity.begin("disk.scan")
-        defer { HelmActivity.end("disk.scan") }
+        let phase = HelmActivity.begin("disk.scan")
+        defer { HelmActivity.end(phase) }
         let started = Date()
 
         let counter = OSAllocatedUnfairLock(initialState: 0)

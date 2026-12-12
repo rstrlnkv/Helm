@@ -33,6 +33,15 @@ final class ReleaseDigestTests: XCTestCase {
         }
     }
 
+    func testDigestOnItsOwnLineAfterAWindowsLineBreak() {
+        for separator in ["\r\n", "\r", "\n"] {
+            let notes = ["Release notes", "sha256 other.zip \(good)", "sha256 \(asset) \(good)"]
+                .joined(separator: separator)
+            XCTAssertEqual(ReleaseDigest.parse(notes: notes, asset: asset), good)
+            XCTAssertNil(ReleaseDigest.parse(notes: notes, asset: "missing.zip"))
+        }
+    }
+
     /// Truncated, over-long and decorated digests must not be accepted: a
     /// prefix that compares equal to a prefix is not a match.
     func testMalformedDigestsAreRejected() {

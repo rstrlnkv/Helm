@@ -9,6 +9,17 @@ final class ScanRunnerTests: XCTestCase {
 
     // MARK: - Idleness
 
+    func testInputBetweenReadingsCanLeaveALargerCounter() {
+        let last = ScanRunner.Idle(personSeconds: 300, systemSeconds: 10, readAt: t0)
+        let now = t0.addingTimeInterval(30)
+        func estimate(_ seconds: TimeInterval, nudge: Date? = nil) -> TimeInterval {
+            ScanRunner.advance(last, systemIdle: seconds, lastOwnNudge: nudge, now: now).personSeconds
+        }
+        XCTAssertEqual(estimate(15), 15)
+        XCTAssertEqual(estimate(15, nudge: now.addingTimeInterval(-15)), 330)
+        XCTAssertEqual(estimate(39), 330, "allow for sampling jitter")
+    }
+
     /// Nothing to compare against: the counter is the answer.
     func testTheFirstReadingIsTheCounter() {
         let idle = ScanRunner.advance(nil, systemIdle: 42, lastOwnNudge: nil, now: t0)
