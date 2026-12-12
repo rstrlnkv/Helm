@@ -48,7 +48,6 @@ struct EditorTextTools {
     let freeze: Freeze
     private var onFinish: ((OverlayResult) -> Void)?
     var panels: [DisplayID: (panel: OverlayPanel, view: OverlayView)] = [:]
-    private var screenObserver: NSObjectProtocol?
 
     var mode: Mode { didSet { render() } }
     var drag: (display: DisplayID, drag: SelectionDrag)?
@@ -237,14 +236,6 @@ struct EditorTextTools {
         // while it is still there — would stay live under a capture.
         guard !panels.isEmpty, panels.count == NSScreen.screens.count else { close(); return false }
 
-        // A display added or taken away while the overlay is open: the frames
-        // are of a desk that no longer exists, so the capture ends.
-        screenObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.finish(.cancelled) }
-        }
-
         // The pointer where it already is, so the coordinates plate is there at once.
         let mouse = NSEvent.mouseLocation
         for (id, entry) in panels where entry.panel.frame.contains(mouse) {
@@ -278,8 +269,6 @@ struct EditorTextTools {
         colourPanel.close()
         typing = nil
         leaving = false
-        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
-        screenObserver = nil
         for entry in panels.values {
             entry.panel.orderOut(nil)
             entry.panel.contentView = nil

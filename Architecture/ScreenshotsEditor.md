@@ -241,12 +241,14 @@ Copy Text does not change the picture, so it never holds an exit.
 
 An area arrives as `OverlayResult.edited`, and `CaptureController.overlayFinished` in
 `Sources/Modules/Screenshots/UI/ScreenshotsCapture.swift` composes it and calls
-`CaptureController.handOff` with what the exit asked for: Return always copies and writes a
-file by the save target (an edit of a shot that had a file writes one whatever the target
-says), the copy key only copies, the save key only saves (to the macOS folder when the target
-is the clipboard) and Share…, from the ⋯ menu, does what Return does and then opens the
-system's sheet at the thumbnail (`thenShare`). A window or a whole display still arrives at
-`handOff` directly and asks for both ; the full-screen shortcut never comes through it. Esc
+`CaptureController.handOff` with what the exit asked for. Return copies and uses the save
+target. A changed edit of an existing file replaces it. With no layers and the whole
+picture selected, Done, Save and Share reuse the original if its file still matches.
+Done still copies. Save alone skips the clipboard. Share follows Done and opens the
+system sheet at the thumbnail (`thenShare`). The copy key only copies. A new picture
+saved with the clipboard target goes to the macOS folder. A window or a whole display
+still arrives at `handOff` directly and asks for both. The full-screen shortcut takes
+its own path. Esc
 and a right click are one door, except that in an Edit a right click beside the picture or on
 another display does nothing (the ways out of an Edit are Done, ✕ and Esc): with no layers
 they close at once, with layers the first press shows a plate and a second closes however
