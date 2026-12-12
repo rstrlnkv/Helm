@@ -4,30 +4,30 @@ import HelmUI
 import HelmRuntime
 import Module_Uninstaller_Engine
 
-extension InstalledApp: Identifiable { public var id: String { bundleID } }
+/// The copy on disk, not the bundle id, as in `UninstallGroup.id`: two copies
+/// of one app share an id, and a `ForEach` given one identity for two rows has
+/// undefined results.
+extension InstalledApp: Identifiable { public var id: String { path } }
 
 /// Two steps, AppCleaner-style: tick the apps to remove, then review the files
 /// found for each of them before anything goes to the Trash. A running app is
 /// never removed silently — it is quit first, and only if the user says so.
-public struct UninstallerSettingsPage: View {
+struct UninstallerSettingsPage: View {
     @ObservedObject private var uvm: UninstallerViewModel
 
-    /// What survives a sidebar click is exactly what the person cannot retype:
-    /// the permission is re-probed on every appearance and a search term costs a
-    /// second. Everything else — what is ticked, which step, the scan, the
-    /// failure report — is on the view model. See `UninstallerViewModel.step`.
+    /// Only what is cheap to lose lives here: the permission is re-probed on every
+    /// appearance, and a search term costs a second. The rest is on the view model
+    /// (`UninstallerViewModel.step`).
     @State private var diskAccess: PermissionState = .granted
     @State private var search = ""
-    /// Read from the engine so the page's one permission note can say what the
-    /// missing grant actually costs *here* — the Trash switch being on makes it
-    /// cost more than containers.
-    @State private var watchingTrash = false
 
-    /// 0 = installed apps, 1 = leftovers from apps that are already gone.
-    @State private var tab = 0
+    /// Installed apps, or leftovers from apps already gone. A string-backed id,
+    /// as `HelmHeaderTab.id` wants: an index would mis-read if the tabs reordered.
+    private enum Tab: String { case apps, orphans }
+    @State private var tab: Tab = .apps
 
-    public init(vm: ModuleViewModel) {
-        uvm = UninstallerViewModel.shared(vm: vm)
+    init(uvm: UninstallerViewModel) {
+        self.uvm = uvm
     }
 
     /// The list and its loading flag live in the view model, which outlives
@@ -39,9 +39,12 @@ public struct UninstallerSettingsPage: View {
     private var checked: Set<String> { uvm.checked }
     private var failures: [TrashFailureInfo] { uvm.failures }
 
+    /// Sorted first, narrowed after: the search never reorders. The order itself
+    /// is `AppSort`'s, on the view model — nothing here decides it.
     private var filtered: [InstalledApp] {
-        guard !search.isEmpty else { return apps }
-        return apps.filter { $0.name.localizedCaseInsensitiveContains(search) }
+        let ordered = uvm.sortedApps
+        guard !search.isEmpty else { return ordered }
+        return ordered.filter { $0.name.localizedCaseInsensitiveContains(search) }
     }
 
     private var runningNames: [String] {
@@ -49,77 +52,71 @@ public struct UninstallerSettingsPage: View {
         return []
     }
 
-    public var body: some View {
+    var body: some View {
         pageBody
+            // Declared for every tab and step, so the band is lit from the first
+            // frame. `HelmPageHeader.standsOnStillContent` says why it is kept.
+            .helmPageStandsOnStillContent()
             .helmTracksFullDiskAccess($diskAccess)
             .task {
-                watchingTrash = await uvm.watchingTrash()
+                await uvm.refreshTrashWatch()
+                await uvm.refreshSortOrder()
                 await uvm.loadAppsIfNeeded()
             }
     }
 
+    /// The page's switcher and Refresh, in the header row of the window's card
+    /// (`HelmHeaderContent.swift` in `HelmUI`).
+    ///
+    /// Refresh is only on the Apps tab: Leftovers has its own scan button.
+    /// `tabsEnabled: step != .review` dims the whole strip while a removal is
+    /// reviewed, since switching tabs would abandon it; `HelmHeaderContent` cannot
+    /// disable one tab alone.
+    private var headerContent: HelmHeaderContent {
+        HelmHeaderContent(
+            tabs: [
+                HelmHeaderTab(id: Tab.apps.rawValue, title: HelmWord.apps, symbol: "square.grid.2x2"),
+                HelmHeaderTab(id: Tab.orphans.rawValue, title: HelmWord.leftovers, symbol: "doc.badge.ellipsis"),
+            ],
+            selectedTab: Binding(get: { tab.rawValue }, set: { tab = Tab(rawValue: $0) ?? tab }),
+            tabsEnabled: step != .review,
+            actions: [
+                // Nothing to order on the review, the failure report or the
+                // Leftovers tab. The engine remembers the choice.
+                HelmHeaderAction(id: "sort", title: UnStr.sortBy, symbol: "arrow.up.arrow.down",
+                                  isEnabled: step == .pick && failures.isEmpty,
+                                  isVisible: tab == .apps,
+                                  menu: AppSortOrder.allCases.map { order in
+                    HelmHeaderMenuItem(id: order.rawValue, title: UnStr.sortName(order),
+                                        isOn: uvm.effectiveSortOrder == order,
+                                        isEnabled: order != .dateLastOpened || uvm.dateOrderAvailable) {
+                        Task { await uvm.setSortOrder(order) }
+                    }
+                }),
+                HelmHeaderAction(id: "refresh", title: HelmWord.refreshList, symbol: "arrow.clockwise",
+                                  isEnabled: !loading, isVisible: tab == .apps, isBusy: loading) {
+                    Task { await uvm.reloadApps() }
+                },
+            ],
+            // No `onSubmit`: the term filters the Apps list live, on every keystroke.
+            search: HelmHeaderQuery(prompt: HelmControlName.searchApps, text: $search))
+    }
+
     private var pageBody: some View {
-        // The module had no motion at all: three steps and two lists, and
-        // moving between them — or losing the app you just removed — happened
-        // in a single frame. One token on the three things that change, the
-        // same one the other list screens use.
+        // One token, `HelmMotion.interface`, on the step: the list and the review are the one change that moves.
         VStack(spacing: 0) {
-            // One toolbar row instead of a metric panel, a segmented row and a
-            // search row stacked on top of each other.
-            HStack(spacing: 10) {
-                Picker(HelmA11y.whatToShow, selection: $tab) {
-                    Text(UnStr.tabApps).tag(0)
-                    Text(UnStr.tabOrphans).tag(1)
-                }
-                .pickerStyle(.segmented).labelsHidden()
-                .frame(width: 200)
-                .disabled(step == .review)
-
-                if tab == 0 && step == .pick {
-                    HelmSearchField(text: $search, placeholder: UnStr.searchApps)
-                        .frame(height: 22)
-                }
-                Spacer(minLength: 0)
-                // Only on the Apps tab: Orphans has its own scan and its own
-                // Rescan button, so here this spun an icon and changed nothing
-                // the user could see.
-                if tab == 0 {
-                Button {
-                    Task { await refreshApps() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        // Was `.rotationEffect(.degrees(loading ? 360 : 0))`,
-                        // which is geometrically a no-op — and nothing wrapped
-                        // the mutation in an animation either, so the button
-                        // sat perfectly still through every reload.
-                        .helmSteadySpin(loading)
-                }
-                .buttonStyle(.borderless)
-                .disabled(loading)
-                .help(UnStr.refreshList)
-                .accessibilityLabel(UnStr.refreshList)
-                }
-            }
-            .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 10)
-
-            Divider()
-
-            // Page level: the user used to tick apps, sit through a scan and
-            // only then learn the removal would be refused.
-            // One note for one permission. There used to be a second under the
-            // Trash switch with its own Grant button — same grant, same pane,
-            // two rows a person has to work out are the same thing. What the
-            // switch adds is a consequence, not a notice, so it lands in this
-            // sentence instead.
-            if diskAccess == .denied {
-                HelmPermissionNote(need: .fullDiskAccess,
-                                   text: watchingTrash ? UnStr.accessNeededWithWatch
-                                                       : UnStr.removalNeedsAccess)
-                    .padding(.horizontal, 20).padding(.vertical, 10)
+            // The switcher, Refresh and the search are the window's header's
+            // (`headerContent`, `.helmHeaderContent` below).
+            //
+            // Page level, so the person learns of a missing grant before ticking
+            // apps and sitting through a scan.
+            if let note = permissionNote {
+                HelmPermissionNote(need: .fullDiskAccess, text: note)
+                    .helmPageStrip()
                 Divider()
             }
 
-            if tab == 0 {
+            if tab == .apps {
                 if !failures.isEmpty {
                     failureReport
                 } else {
@@ -132,26 +129,49 @@ public struct UninstallerSettingsPage: View {
                 OrphansView(uvm: uvm)
             }
         }
+        // Declared on every tab and step: dropping the field would shift every other
+        // item in the bar (`HelmHeaderActions` keeps each declared width). `filtered`
+        // still narrows only the Apps list at `step == .pick`.
+        .helmHeaderContent(headerContent)
         .animation(HelmMotion.interface, value: step)
-        .animation(HelmMotion.interface, value: tab)
-        .animation(HelmMotion.interface, value: apps.count)
     }
 
-    /// Counts read as a quiet status line instead of a panel of dials.
+    /// The one note about the one permission, or nil when there is nothing to say.
+    ///
+    /// Two readings stand behind it: `diskAccess`, `PermissionCheck`'s probe on
+    /// every appearance, and a Trash read the engine attempted and was refused
+    /// (`TrashWatch.cannotReadTrash`), the stronger evidence, since `~/.Trash` is
+    /// what this grant covers.
+    ///
+    /// One note for one permission: what the Trash switch loses is a consequence,
+    /// said in this sentence, not a second note with its own Grant button.
+    private var permissionNote: String? {
+        guard diskAccess == .denied || uvm.trashWatch == .cannotReadTrash else { return nil }
+        return uvm.trashWatch.isOn ? UnStr.accessNeededWithWatch : UnStr.removalNeedsAccess
+    }
+
+    /// Counts as a quiet status line, or nothing when the body has already said
+    /// why there is no count.
+    ///
+    /// `AppsEmpty.Status` decides it, so a list nobody asked for yet is not «0
+    /// apps»; the switch is exhaustive so a third answer cannot arrive as a
+    /// `default`.
     private var statusLine: String {
-        let count: Int? = loading ? nil : apps.count
+        let count: Int?
+        switch AppsEmpty.status(answered: uvm.listAnswered, loading: loading, apps: apps.count) {
+        case .counting: count = nil
+        case .counted(let known): count = known
+        }
         guard !checked.isEmpty else { return UnStr.appsCount(count) }
         return UnStr.appsCountSelected(count, checked.count, sizeText)
     }
 
-    private func refreshApps() async { await uvm.reloadApps() }
-
     private var sizeText: String {
         let bytes: Int
         if step == .review {
-            bytes = UninstallPlan.totalBytes(groups, selectedLeftovers: uvm.selectedLeftovers)
+            bytes = uvm.reviewBytes ?? 0
         } else {
-            bytes = apps.filter { checked.contains($0.bundleID) }.reduce(0) { $0 + $1.sizeBytes }
+            bytes = apps.filter { checked.contains($0.path) }.reduce(0) { $0 + (uvm.measuredSizes[$1.path] ?? 0) }
         }
         guard bytes > 0 else { return "—" }
         return Bytes(bytes)
@@ -159,46 +179,54 @@ public struct UninstallerSettingsPage: View {
 
     // MARK: - Step 1: pick apps
 
-    private var pickStep: some View {
+    /// Why the list has no rows — and nil when it has some, which is what the
+    /// body branches on.
+    ///
+    /// Not `filtered.isEmpty`: the two ways this tab comes up empty want two
+    /// sentences (`AppsEmpty`). «Answered» is the flag the footer's count reads
+    /// too, so the body cannot contradict the line under it.
+    private func appsEmpty(shown: Int) -> AppsEmpty.Reason? {
+        AppsEmpty.reason(answered: uvm.listAnswered, apps: apps.count, shown: shown)
+    }
+
+    @ViewBuilder private var pickStep: some View {
+        let shown = filtered
         VStack(spacing: 0) {
-            if loading {
-                Spacer()
-                ProgressView().controlSize(.small)
-                Spacer()
+            if loading || !uvm.listAnswered {
+                HelmBusyState()
+            } else if let nothing = appsEmpty(shown: shown.count) {
+                // A statement and no verb: a Refresh would repeat a question just
+                // answered, and the search field that hid the rows is right above.
+                HelmEmptyState(message: UnStr.emptyMessage(nothing))
             } else {
                 List {
-                    ForEach(filtered) { app in
+                    ForEach(shown) { app in
                         appRow(app)
+                            .listRowSeparator(.hidden)
                     }
                 }
-                .listStyle(.inset)
+                .helmStripedList(rowPitch: HelmSpace.s8)
             }
             Divider()
-            HStack(spacing: 10) {
-                Button(UnStr.selectNone) { uvm.clearChecked() }
+            // The same line the review step draws (`resultLine`), full width so
+            // the clause saying how many items stayed behind is not truncated.
+            report
+            HStack(spacing: HelmSpace.s5) {
+                Button(HelmWord.clearSelection) { uvm.clearChecked() }
                     .disabled(checked.isEmpty)
                 Text(statusLine)
-                    .font(.caption).foregroundStyle(HelmText.quiet)
+                    .helmQuietDetail()
                 Spacer()
-                if let banner = uvm.resultBanner {
-                    Text(banner).font(.caption).foregroundStyle(HelmText.quiet).lineLimit(1)
-                }
                 Button {
                     Task { await uvm.prepareReview() }
                 } label: {
-                    if uvm.scanning {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text(UnStr.scanning)
-                        }
-                    } else {
-                        Text(UnStr.reviewCount(checked.count))
-                    }
+                    HelmBusyLabel(uvm.scanning ? HelmWord.scanning : UnStr.reviewCount(checked.count),
+                                  busy: uvm.scanning)
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(checked.isEmpty || uvm.scanning)
             }
-            .padding(.horizontal, 20).padding(.vertical, 12)
+            .helmPageStrip()
         }
     }
 
@@ -206,56 +234,79 @@ public struct UninstallerSettingsPage: View {
         // The checkbox is its own control centred against the row, so it lines
         // up with the icon and the name instead of hanging above them.
         let system = SystemApp.isSystem(bundleID: app.bundleID)
-        return HStack(spacing: 10) {
+        return HStack(spacing: HelmSpace.s5) {
             if system {
                 // Marked the way Disk marks a row it cannot remove: no
-                // checkbox, and a word saying why. Safari sat here tickable at
-                // 0 bytes, and macOS refuses it — after the scan and the click.
-                // The space keeps the icons in one column.
-                Color.clear.frame(width: 16, height: 1)
+                // checkbox, and a word saying why. The space keeps the icons
+                // in one column.
+                HelmCheckboxSlot()
             } else {
-                // Named, though the label stays hidden: `.labelsHidden()` hides a
-                // label visually and keeps it for VoiceOver, but an empty string
-                // leaves nothing to keep — a list of 250 rows read as "checkbox,
-                // unchecked" 250 times.
+                // Named, though the label stays hidden: `.labelsHidden()` keeps a
+                // label for VoiceOver, and an empty one reads as "checkbox" alone.
                 Toggle(app.name, isOn: Binding(
-                    get: { uvm.isChecked(app.bundleID) },
-                    set: { on in uvm.setChecked(app.bundleID, on) }
+                    get: { uvm.isChecked(app) },
+                    set: { on in uvm.setChecked(app, on) }
                 ))
                 .toggleStyle(.checkbox)
                 .labelsHidden()
             }
             Image(nsImage: AppInfo.icon(forFile: app.path))
-                .resizable().frame(width: 28, height: 28)
+                .resizable().frame(width: UninstallerLayout.appIcon, height: UninstallerLayout.appIcon)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                // **Two lines in every row, whatever the row is.** The System
-                // mark used to be a third line, so the rows that had it stood
-                // taller than the rows that did not and the list went down the
-                // page in steps. It is a pill beside the name now — the house's
-                // one pill — which is where the eye is already looking for what
-                // a row *is*, and it costs the row no height at all.
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: HelmSpace.s1) {
+                // Two lines in every row, whatever the row is: the System mark is
+                // a pill beside the name, so it costs no height and the list does
+                // not go down the page in steps.
+                HStack(spacing: HelmSpace.s3) {
                     Text(app.name).lineLimit(1)
                     if system { HelmBadge(UnStr.systemApp) }
                 }
                 Text(app.path)
-                    .font(.caption).foregroundStyle(HelmText.quiet).lineLimit(1)
+                    .helmQuietDetail().lineLimit(1)
                     .truncationMode(.middle)
             }
             // A name, a path and the System caption are one thing to read, in
-            // the order they are drawn — three stops per row down a list that
-            // holds hundreds, and the name arrived without the caption that
-            // qualifies it. The checkbox stays its own, being a thing to
-            // operate rather than to read.
+            // the order drawn. The checkbox stays its own: it is operated, not read.
             .accessibilityElement(children: .combine)
             Spacer()
-            Text(Bytes(app.sizeBytes))
-                .helmFigure().foregroundStyle(HelmText.quiet)
+            VStack(alignment: .trailing, spacing: HelmSpace.s1) {
+                // Nothing until measured: «0 bytes» is a claim nobody made. A
+                // bundle measured as nothing reads as the total's dash. The place
+                // is held, hidden, so the date below does not slide when the size lands.
+                if let size = uvm.measuredSizes[app.path] {
+                    Text(size > 0 ? Bytes(size) : "—")
+                        .helmFigure().foregroundStyle(HelmText.quiet)
+                } else {
+                    Text(verbatim: "—").helmFigure().hidden()
+                }
+                openedLine(app)
+            }
         }
-        .frame(minHeight: 34)
         .contentShape(Rectangle())
-        .onTapGesture { uvm.toggleChecked(app.bundleID) }
+        .onTapGesture { uvm.toggleChecked(app) }
+    }
+
+    /// When the app was last opened, on every row in every order, so the date
+    /// order can be checked by eye. Blank while Spotlight is asked and for an app
+    /// the read did not reach, «no record» for one with no date, and absent when
+    /// Spotlight answered for no app at all.
+    ///
+    /// Written out in full («hace 7 meses»): the short form in es and fr is one
+    /// letter for both month and year.
+    ///
+    /// Blank is a held place, so the size above does not move when the date arrives.
+    @ViewBuilder private func openedLine(_ app: InstalledApp) -> some View {
+        if let line = openedText(app) {
+            Text(line).helmQuietDetail()
+        } else {
+            Text(verbatim: "—").font(HelmText.rowDetail).hidden()
+        }
+    }
+
+    private func openedText(_ app: InstalledApp) -> String? {
+        guard uvm.dateOrderAvailable, !uvm.lastOpenedUnread.contains(app.path) else { return nil }
+        guard let date = uvm.lastOpened?[app.path] else { return UnStr.noRecordOfOpening }
+        return HelmDates.age(date, style: .full).map(UnStr.opened)
     }
 
     // MARK: - Step 2: review the files, grouped per app
@@ -273,87 +324,100 @@ public struct UninstallerSettingsPage: View {
                             case .leftover(let leftover): leftoverRow(leftover)
                             }
                         }
+                        .listRowSeparator(.hidden)
                         if group.leftovers.isEmpty {
                             Text(UnStr.noLeftoversForApp)
-                                .font(.caption).foregroundStyle(HelmText.quiet)
+                                .helmQuietDetail()
+                                .listRowSeparator(.hidden)
                         }
                     } header: {
                         groupHeader(group)
                     }
                 }
             }
-            .listStyle(.inset)
+            .helmStripedList(rowPitch: HelmSpace.s8)
 
             Divider()
 
             if !runningNames.isEmpty {
-                HStack(alignment: .top, spacing: 10) {
+                HStack(alignment: .top, spacing: HelmSpace.s5) {
                     // The sentence beside it already says an app is still
                     // running; read aloud, the triangle adds "warning" and no
                     // information.
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(HelmSignal.warning)
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: HelmSpace.s2) {
                         Text(UnStr.runningWarning(runningNames.joined(separator: ", ")))
-                            .font(.callout)
+                            .font(HelmText.rowTitle)
                             .fixedSize(horizontal: false, vertical: true)
                         Toggle(UnStr.forceQuitAndRemove, isOn: $uvm.forceQuit)
-                            .font(.callout)
+                            .font(HelmText.rowTitle)
                     }
                     Spacer()
                 }
-                .padding(.horizontal, 20).padding(.vertical, 12)
+                .helmPageStrip()
             }
 
-            HStack(spacing: 10) {
-                Button(UnStr.back) { uvm.backToPick() }
+            report
+
+            HStack(spacing: HelmSpace.s5) {
+                Button(HelmWord.back) { uvm.backToPick() }
                 Spacer()
-                Text(UnStr.toTrash(sizeText)).font(.caption).foregroundStyle(HelmText.quiet)
+                // A total that is not known is not drawn: the sizes are still
+                // being measured, or a bundle measured as nothing promises none.
+                if let bytes = uvm.reviewBytes, bytes > 0 {
+                    Text(UnStr.toTrash(Bytes(bytes))).helmQuietDetail()
+                }
                 let ready = UninstallPlan.readiness(groups, forceQuit: uvm.forceQuit) == .ready
                 Button {
                     Task { await uvm.removeSelection() }
                 } label: {
-                    if uvm.busy {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text(UnStr.removing)
-                        }
-                    } else {
-                        Text(UnStr.moveToTrash)
-                    }
+                    HelmBusyLabel(uvm.busy ? UnStr.removing : HelmWord.moveToTrash, busy: uvm.busy)
                 }
                 .buttonStyle(.borderedProminent)
-                // `.disabled` alone, like every other disabled button in the
-                // app: a grey tint and an opacity stacked on top of it dimmed
-                // the same button three times over, and the two extras only
-                // said what the system already draws. The `.help` stays — it is
-                // the one part that says *why*.
-                .disabled(uvm.busy || !ready)
+                // Not `!ready`: that reads `group.running`, stale since the scan,
+                // and would leave the button dead after the app was quit. The
+                // engine asks at removal, and a refused batch says so above this
+                // row. The `.help` is advice, not a claim about the button.
+                .disabled(uvm.busy)
                 .help(ready ? "" : UnStr.blockedByRunning)
             }
-            .padding(.horizontal, 20).padding(.vertical, 12)
+            .helmPageStrip()
+        }
+    }
+
+    /// What the last press said, drawn on the screen the person is still on.
+    ///
+    /// A full-width line of its own: every sentence here is two clauses, and in a
+    /// one-line slot the clause about the rest is the one truncated.
+    ///
+    /// One line for both steps, so the last press reads the same way on either.
+    @ViewBuilder private var report: some View {
+        if let banner = uvm.resultBanner {
+            HelmSettingsNote(banner)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, HelmLayout.formInset)
+                .padding(.top, HelmSpace.s5)
         }
     }
 
     /// The app itself, first in its group and with no checkbox: `paths` always
     /// takes it, so a box to untick would be an offer the plan does not honour.
     private func bundleRow(_ app: InstalledApp) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: HelmSpace.s5) {
             // Where the leftover rows put their checkbox, so the paths line up.
-            Color.clear.frame(width: 16, height: 1)
-            VStack(alignment: .leading, spacing: 1) {
+            HelmCheckboxSlot()
+            VStack(alignment: .leading, spacing: HelmSpace.s1) {
                 Text(app.path)
                     .lineLimit(1).truncationMode(.middle)
                 Text(UnStr.theAppItself)
-                    .font(.caption).foregroundStyle(HelmText.quiet)
+                    .helmQuietDetail()
             }
             .accessibilityElement(children: .combine)
             Spacer()
-            Text(Bytes(app.sizeBytes))
-                .helmFigure().foregroundStyle(HelmText.quiet)
+            sizeFigure(of: app)
         }
-        .frame(minHeight: 32)
     }
 
     /// What stayed behind, why, and what to do about it.
@@ -362,9 +426,9 @@ public struct UninstallerSettingsPage: View {
             List {
                 Section {
                     ForEach(failures, id: \.path) { failure in
-                        HStack(alignment: .top, spacing: 8) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 8) {
+                        HStack(alignment: .top, spacing: HelmSpace.s4) {
+                            VStack(alignment: .leading, spacing: HelmSpace.s1) {
+                                HStack(spacing: HelmSpace.s4) {
                                     // The line under it names the reason in
                                     // words; the triangle only repeats it.
                                     Image(systemName: "exclamationmark.triangle.fill")
@@ -374,15 +438,15 @@ public struct UninstallerSettingsPage: View {
                                         .lineLimit(1)
                                 }
                                 Text(failure.path)
-                                    .font(.caption).foregroundStyle(HelmText.quiet)
+                                    .helmQuietDetail()
                                     .lineLimit(1).truncationMode(.middle)
                                 Text(UnStr.failureReason(failure.reason))
-                                    .font(.caption).foregroundStyle(HelmSignal.warning)
+                                    .font(HelmText.rowDetail).foregroundStyle(HelmSignal.warning)
                                 if !failure.message.isEmpty {
                                     // macOS's own words: the classification is a
                                     // summary, this is the evidence behind it.
                                     Text(failure.message)
-                                        .font(.caption2).foregroundStyle(HelmText.faint)
+                                        .font(HelmText.smallPrint).foregroundStyle(HelmText.faint)
                                         .lineLimit(2)
                                 }
                             }
@@ -393,59 +457,70 @@ public struct UninstallerSettingsPage: View {
                             Button(HelmA11y.showInFinder) { HelmReveal.inFinder(failure.path) }
                                 .controlSize(.small)
                         }
-                        .padding(.vertical, 3)
+                        .padding(.vertical, HelmSpace.s1)
+                        .listRowSeparator(.hidden)
                     }
                 } header: {
                     Text(UnStr.couldNotRemove(failures.count))
                 }
             }
-            .listStyle(.inset)
+            .helmStripedList(rowPitch: HelmSpace.s8)
 
             Divider()
-            HStack(spacing: 10) {
+            HStack(spacing: HelmSpace.s5) {
                 if failures.contains(where: { $0.reason == .needsFullDiskAccess }) {
-                    Button(UnStr.openDiskAccess) { PermissionCheck.openFullDiskAccessSettings() }
+                    Button(HelmWord.openFullDiskAccess) { PermissionCheck.openFullDiskAccessSettings() }
                 }
                 if failures.contains(where: { $0.reason == .activeSystemExtension }) {
-                    Button(UnStr.openExtensions) { PermissionCheck.openExtensionSettings() }
+                    // The kit's word: Leftovers' extension row draws the same label over the same call.
+                    Button(HelmControlName.openExtensions) { PermissionCheck.openExtensionSettings() }
                 }
                 Spacer()
-                Button(UnStr.done) { uvm.dismissFailures() }
+                Button(HelmWord.done) { uvm.dismissFailures() }
                     .buttonStyle(.borderedProminent)
             }
-            .padding(.horizontal, 20).padding(.vertical, 12)
+            .helmPageStrip()
+        }
+    }
+
+    /// The size of an app in the review, from the measurement as it stands, not
+    /// the review's snapshot. Nothing is drawn until it is measured: «0 bytes» is
+    /// a claim nobody made.
+    @ViewBuilder private func sizeFigure(of app: InstalledApp) -> some View {
+        if let size = uvm.measuredSizes[app.path] {
+            Text(size > 0 ? Bytes(size) : "—")
+                .helmFigure().foregroundStyle(HelmText.quiet)
         }
     }
 
     private func groupHeader(_ group: UninstallGroup) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: HelmSpace.s4) {
             // The icon reads as an unticked checkbox beside a column of them,
             // and says nothing a screen reader needs — the name follows it.
             Image(nsImage: AppInfo.icon(forFile: group.app.path))
-                .resizable().frame(width: 18, height: 18)
+                .resizable().frame(width: UninstallerLayout.groupIcon, height: UninstallerLayout.groupIcon)
                 .accessibilityHidden(true)
-            Text(group.app.name).font(.callout.weight(.semibold))
+            Text(group.app.name).font(HelmText.sectionHeading)
             if group.running {
-                HelmBadge(UnStr.runningBadge, tint: .orange)
+                HelmBadge(UnStr.runningBadge, tint: HelmSignal.warning)
             }
             Spacer()
-            Text(Bytes(group.app.sizeBytes))
-                .font(.caption).foregroundStyle(HelmText.quiet).monospacedDigit()
+            sizeFigure(of: group.app)
         }
         // A name, a "Running" badge and a size: one heading, read in order.
         .accessibilityElement(children: .combine)
     }
 
     private func leftoverRow(_ leftover: Leftover) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: HelmSpace.s5) {
             Toggle((leftover.path as NSString).lastPathComponent, isOn: Binding(
                 get: { uvm.isSelected(leftover: leftover.path) },
                 set: { on in uvm.setSelected(leftover: leftover.path, on) }
             ))
             .toggleStyle(.checkbox)
             .labelsHidden()
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: HelmSpace.s1) {
+                HStack(spacing: HelmSpace.s3) {
                     Text((leftover.path as NSString).lastPathComponent).lineLimit(1)
                     // Says why the box is empty: this one was found by the app's
                     // name, and names collide.
@@ -454,7 +529,7 @@ public struct UninstallerSettingsPage: View {
                     }
                 }
                 Text(leftover.path)
-                    .font(.caption).foregroundStyle(HelmText.quiet)
+                    .helmQuietDetail()
                     .lineLimit(1).truncationMode(.middle)
             }
             // The name, the badge that qualifies it and the path are one thing
@@ -462,9 +537,8 @@ public struct UninstallerSettingsPage: View {
             .accessibilityElement(children: .combine)
             Spacer()
             Text(Bytes(leftover.sizeBytes))
-                .font(.caption).foregroundStyle(HelmText.quiet).monospacedDigit()
+                .helmFigure().foregroundStyle(HelmText.quiet)
         }
-        .frame(minHeight: 32)
     }
 
 }

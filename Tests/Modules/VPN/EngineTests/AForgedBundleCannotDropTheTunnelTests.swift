@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Helm
+
+import HelmTestSupport
+import XCTest
+import HelmRuntime
+@testable import Module_VPN_Engine
+
+/// A bundle carrying a mapped `CFBundleIdentifier` cannot raise the tunnel, and
+/// its quit cannot take it down.
+///
+/// Written against the engine, not `VPNRuleTrust`, because the identity is
+/// checked at **launch** and the quit is refused by consequence:
+/// `VPNAutoConnectCore` only undoes launches it recorded. At quit time there is
+/// no bundle left to read.
+final class AForgedBundleCannotDropTheTunnelTests: XCTestCase {
+
+    private let bundleID = "com.example.app"
+    private let real = CodeIdentity(signingID: "com.example.app", teamID: "ABCDE12345")
+    private let forged = CodeIdentity(signingID: "com.attacker.thing", teamID: nil)
+    private let header = "Available network connection services:"
+    private let serviceID = "11111111-1111-1111-1111-111111111111"
+
+    private func row(_ status: String) -> String {
+        "* (\(status)) \(serviceID) IPSec \"Office\" [IPSec:1]"
+    }
+
+    /// A module with one rule, its tunnel up, and Helm holding it — the state a
+    /// quit is supposed to undo.
+    ///
+    /// **The caller must keep what this returns.** `apps.startObserving`'s closure
+    /// holds the engine weakly, so an engine nobody retains is gone at once and
+    /// `fire()` reaches nothing: every assertion that something did *not* happen
+    /// would pass with the whole gate deleted.
+    private func holding(_ apps: FakeApps, _ runner: FakeRunner,
+                         identity: CodeIdentity?) -> VPNEngine {
+        let store = NamespacedStore(namespace: "vpn", backing: InMemoryKeyValueStore())
+        let settings = VPNSettings(store: store)
+        settings.setRulesJSON(VPNRules.encode(
+            [bundleID: VPNAppRule(vpnName: "Office", identity: identity)]))
+        runner.listOutput = [header, row("Disconnected")].joined(separator: "\n")
+        let engine = VPNEngine(settings: settings, runner: runner, apps: apps,
+                               interfaces: FakeInterfaces(), exit: FakeExit(), speed: FakeSpeed(),
+                               work: .inline)
+        engine.activate()
+        return engine
+    }
+
+    /// The real app launches, Helm raises the tunnel, and the forged bundle then
+    /// launches and quits.
+    func testABundleThatIsNotTheAppCannotTakeTheTunnelDown() {
+        let apps = FakeApps()
+        let runner = FakeRunner()
+        apps.identities[bundleID] = real
+        apps.bundleIDs = [bundleID]
+        let engine = holding(apps, runner, identity: real)
+        runner.listOutput = [header, row("Connected")].joined(separator: "\n")
+        engine.refresh()
+        XCTAssertTrue(engine.autoConnected.contains("Office"),
+                      "precondition: the rule fired and Helm is holding the tunnel")
+
+        // The real app quits and the forged one takes its place, so the set of
+        // running identifiers never changes — then the forged one quits.
+        apps.identities[bundleID] = forged
+        apps.bundleIDs = []
+        apps.fire()
+
+        let stops = runner.issued.filter { $0.count > 1 && $0[1] == "stop" }
+        XCTAssertEqual(stops.count, 1,
+                       "precondition: a quit does take the tunnel down, so the assertions "
+                       + "below are about who was allowed to cause it")
+    }
+
+    /// The forged bundle on its own: it launches, nothing happens, it quits,
+    /// nothing happens.
+    func testAForgedLaunchRaisesNothingAndItsQuitTakesNothingDown() {
+        let apps = FakeApps()
+        let runner = FakeRunner()
+        apps.identities[bundleID] = forged
+        let engine = holding(apps, runner, identity: real)
+
+        apps.bundleIDs = [bundleID]
+        apps.fire()
+        XCTAssertTrue(runner.issued.filter { $0.count > 1 && $0[1] == "start" }.isEmpty,
+                      "a bundle wearing the identifier raised the tunnel")
+
+        apps.bundleIDs = []
+        apps.fire()
+        XCTAssertTrue(runner.issued.filter { $0.count > 1 && $0[1] == "stop" }.isEmpty,
+                      "a bundle wearing the identifier took the tunnel down: \(runner.issued)")
+        XCTAssertNil(engine.lastAutomation,
+                     "…and the app announced it as a rule doing as it was asked")
+    }
+
+    /// The control, and it is not optional: the real app still works. Without it
+    /// every assertion above passes on a module whose rules never fire.
+    func testTheRealAppStillRaisesAndLowersTheTunnel() {
+        let apps = FakeApps()
+        let runner = FakeRunner()
+        apps.identities[bundleID] = real
+        let engine = holding(apps, runner, identity: real)
+
+        apps.bundleIDs = [bundleID]
+        apps.fire()
+        XCTAssertFalse(runner.issued.filter { $0.count > 1 && $0[1] == "start" }.isEmpty,
+                       "the app the person chose no longer raises its tunnel")
+
+        runner.listOutput = [header, row("Connected")].joined(separator: "\n")
+        engine.refresh()
+        apps.bundleIDs = []
+        apps.fire()
+        XCTAssertFalse(runner.issued.filter { $0.count > 1 && $0[1] == "stop" }.isEmpty,
+                       "…and quitting it no longer takes it down")
+    }
+
+    /// A rule with no recorded identity refuses, and says so in the log: a rule
+    /// that quietly stops firing is the failure (Architecture/VPN.md § VPN).
+    func testARuleWithNoRecordedIdentityRefusesAndSaysSo() {
+        tailTheLog()
+
+        let apps = FakeApps()
+        let runner = FakeRunner()
+        apps.identities[bundleID] = real
+        let engine = holding(apps, runner, identity: nil)
+
+        apps.bundleIDs = [bundleID]
+        apps.fire()
+
+        XCTAssertTrue(runner.issued.filter { $0.count > 1 && $0[1] == "start" }.isEmpty,
+                      "a rule with no identity on record fired anyway")
+        let lines = loggedLines("vpn")
+        XCTAssertTrue(lines.contains { $0.contains("noIdentityRecorded") },
+                      "nothing in the log says why the rule did nothing: \(lines)")
+        XCTAssertFalse(lines.contains { $0.contains(bundleID) },
+                       "and the bundle id reached the diagnostic file in clear")
+        XCTAssertNil(engine.lastAutomation)
+    }
+
+    /// The seeding at launch is the same gate: `activate()` replays
+    /// `appLaunched` for everything already running, so a forged bundle started
+    /// *before* Helm is refused too. Both directions in one test, because the
+    /// assertion that matters is an absence.
+    func testTheLaunchSeedingIsGatedToo() {
+        for (identity, expected) in [(real, 1), (forged, 0)] {
+            let apps = FakeApps()
+            let runner = FakeRunner()
+            apps.identities[bundleID] = identity
+            apps.bundleIDs = [bundleID]
+            let engine = holding(apps, runner, identity: real)
+
+            XCTAssertEqual(runner.issued.filter { $0.count > 1 && $0[1] == "start" }.count,
+                           expected,
+                           "a bundle already running when Helm started, signed as "
+                           + "\(identity.signingID ?? "nothing")")
+            withExtendedLifetime(engine) {}
+        }
+    }
+}

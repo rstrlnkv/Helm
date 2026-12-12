@@ -5,6 +5,7 @@ import XCTest
 import HelmRuntime
 @testable import Module_VPN_Engine
 
+/// How loudly a firing is announced, and what a refused banner falls back to.
 final class VPNNoticeTests: XCTestCase {
     private func settings() -> VPNSettings {
         VPNSettings(store: NamespacedStore(namespace: "vpn-test-\(UUID().uuidString)",
@@ -19,9 +20,9 @@ final class VPNNoticeTests: XCTestCase {
 
     func testTheChoiceRoundTrips() {
         let s = settings()
-        s.setNotice(.system)
+        s.store.set(VPNNotice.system.rawValue, for: VPNSettings.automationNoticeKey)
         XCTAssertEqual(s.notice, .system)
-        s.setNotice(.silent)
+        s.store.set(VPNNotice.silent.rawValue, for: VPNSettings.automationNoticeKey)
         XCTAssertEqual(s.notice, .silent)
     }
 
@@ -52,15 +53,51 @@ final class VPNNoticeTests: XCTestCase {
         XCTAssertFalse(settings().bannerAuthorized)
     }
 
-    /// Remembered across launches on purpose — macOS is asked once, and a
-    /// mirror that resets at every launch would demote `.system` to the label
-    /// for a person who granted the permission months ago.
+    /// Remembered across launches on purpose: macOS is asked once, and a mirror
+    /// reset at every launch would demote `.system` to the label for a person
+    /// who granted the permission long ago.
     func testTheAuthorizationMirrorRoundTrips() {
         let s = settings()
         s.setBannerAuthorized(true)
         XCTAssertTrue(s.bannerAuthorized)
         s.setBannerAuthorized(false)
         XCTAssertFalse(s.bannerAuthorized)
+    }
+
+    // MARK: - A teardown nobody asked for at that moment
+
+    /// **An automatic disconnect is not quieter than a drop.**
+    ///
+    /// `.disconnected` is Helm taking a tunnel down because a mapped app quit.
+    /// Answering to the *rules'* setting alone, a person who asked to be told
+    /// loudly about losing a tunnel and quietly about rules would hear a teardown
+    /// they did not ask for at that instant on the quiet channel. Both events end
+    /// with traffic in clear after the last thing said was that it was not, so the
+    /// teardown is announced at least as loudly as the fall would have been.
+    ///
+    /// It matters more than a volume: a quit can be provoked. Anything running as
+    /// this user can launch and quit a bundle carrying a mapped identifier.
+    func testAnAutomaticTeardownTakesTheLouderOfTheTwoSettings() {
+        XCTAssertEqual(VPNNotice.mode(for: .disconnected, rules: .silent, drop: .system), .system)
+        XCTAssertEqual(VPNNotice.mode(for: .disconnected, rules: .system, drop: .silent), .system)
+        XCTAssertEqual(VPNNotice.mode(for: .disconnected, rules: .silent, drop: .menuBar), .menuBar)
+    }
+
+    /// The controls: the other two kinds each answer to one setting, and only
+    /// one, so «the louder of the two» is not applied to everything.
+    func testTheOtherTwoKindsEachAnswerToTheirOwnSetting() {
+        XCTAssertEqual(VPNNotice.mode(for: .connected, rules: .silent, drop: .system), .silent)
+        XCTAssertEqual(VPNNotice.mode(for: .dropped, rules: .system, drop: .silent), .silent)
+    }
+
+    /// The store reads the same rule, so nothing decides this twice.
+    func testTheSettingsAgreeWithTheRule() {
+        let s = settings()
+        s.store.set(VPNNotice.silent.rawValue, for: VPNSettings.automationNoticeKey)
+        s.store.set(VPNNotice.system.rawValue, for: VPNSettings.dropNoticeKey)
+        XCTAssertEqual(s.notice(for: .disconnected), .system)
+        XCTAssertEqual(s.notice(for: .connected), .silent)
+        XCTAssertEqual(s.notice(for: .dropped), .system)
     }
 
     /// Authorization refused: the loud mode becomes the quiet one, never

@@ -6,112 +6,131 @@ import Module_Disk_Engine
 enum DkStr {
     /// The display name only — the module id stays `disk`, or every stored
     /// setting keyed to it would be orphaned.
-    static var moduleName: String { L("Disk") }
-    static var summary: String { L("What is taking up space") }
-    static var scanFolder: String { L("Scan a folder…") }
-    static var scanning: String { L("Scanning") }
-    static var stop: String { L("Stop scan") }
-    static var cancel: String { L("Cancel") }
-    /// Leaves the scan on screen and goes back to the picker — and forgets the
-    /// saved one, which is the only way out of a scan that should not have been
-    /// there. Without it the app opened on whatever it measured last, for ever.
-    static var chooseAnother: String { L("Choose another…") }
-    static var scanAgain: String { L("Scan again") }
-    static var free: String { L("free") }
-    static var moveToTrash: String { L("Move to Trash") }
-    /// "Basket" was the only place the English UI used the word: no visible
-    /// label says it — the bar itself is headed "To remove".
-    static var basketContents: String { L("Show what is marked for removal") }
-    /// `HelmBasket` in HelmUI — the same bar Duplicates draws, and both had
-    /// these two lines built inside the view with a Latin middle dot and an
-    /// ASCII colon whatever the language.
+    static var moduleName: String { L(.disk) }
+    static var summary: String { L(.summary) }
+    static var scanFolder: String { L(.scanAFolder) }
+    static var scanning: String { L(.scanning) }
+    /// Drops the scan from the screen and goes back to the picker, and forgets the
+    /// saved one: the module otherwise reopens on its last scan at every launch.
+    static var chooseAnother: String { L(.chooseAnother) }
+    /// The tile's own door into the page. A verb and the module's name, because
+    /// VoiceOver reads it out of context: «Open» alone answers nothing in a
+    /// panel holding ten tiles.
+    static var openTheModule: String { L(.openDisk) }
+
+    static var free: String { L(.free) }
+    /// «X free» as one sentence, so a language puts the figure where it belongs.
+    static func freeAmount(_ bytes: Int) -> String { L(.freeAmount(Bytes(bytes))) }
+    static func usedOfTotal(_ volume: VolumeInfo) -> String {
+        Bytes(volume.usedBytes) + " / " + Bytes(volume.totalBytes)
+    }
+    /// `HelmBasket` in HelmUI, the same bar Duplicates draws, so the punctuation
+    /// follows the language.
     static func basketLine(_ count: Int, _ size: String) -> String {
         HelmBasket.line(count: count, size: size)
     }
     static func basketItem(_ name: String, _ size: String) -> String {
         HelmBasket.item(name: name, size: size)
     }
-    static var emptyBasket: String { L("Nothing selected") }
-    /// The name of the action, not of the gesture: "Add" has no object, and a
-    /// screen reader says it once per row down a list of two hundred.
-    static var markForRemoval: String { L("Mark for removal") }
-    /// What the same button does when the item is already marked — which is
-    /// what it was announcing as "Add".
-    static var unmarkForRemoval: String { L("Unmark for removal") }
-    /// One button, two meanings. Kept here rather than at the two call sites so
-    /// the pair cannot drift apart — they already had, in the direction where
-    /// the label described neither state.
-    static func basketAction(basketed: Bool) -> String {
-        basketed ? unmarkForRemoval : markForRemoval
+    /// The name of the action **and its object**, from the kit's `HelmBasket`,
+    /// which Duplicates' rows read too. The row's own name is the only part of
+    /// this button that differs between rows, and it is what a screen-reader
+    /// user is listening for.
+    static func basketAction(name: String, basketed: Bool,
+                             language: AppLanguage = AppLanguage.current) -> String {
+        basketed ? HelmBasket.unmark(name: name, language: language)
+                 : HelmBasket.mark(name: name, language: language)
     }
-    static var systemItem: String { L("System") }
-    static var emptyFolder: String { L("Nothing in this folder.") }
-    static var noAccess: String { L("No access") }
-    static var scanNeedsAccess: String { L("Without Full Disk Access some folders scan as empty.") }
-    static var startHint: String { L("Pick a volume, or scan any folder.") }
-    static func scannedIn(_ files: Int, _ seconds: String) -> String { L("\(files) files in \(seconds) s", [.ru: "Файлов: \(files) за \(seconds) с", .es: "\(files) archivos en \(seconds) s", .fr: "\(files) fichiers en \(seconds) s", .de: "\(files) Dateien in \(seconds) s", .ja: "\(files) ファイル / \(seconds) 秒", .zh: "\(files) 个文件，\(seconds) 秒", .pt: "\(files) arquivos em \(seconds) s"]) }
-    /// Where the files went, not what the disk gained: the Trash is a folder on
-    /// the same volume, so nothing is free until it is emptied. Same wording as
-    /// the button that started it (Finder's `AL13`), in the past tense.
-    static func movedToTrash(_ size: String) -> String { L("Moved to the Trash — \(size)", [.ru: "Перемещено в Корзину — \(size)", .es: "Trasladado a la papelera — \(size)", .fr: "Placé dans la corbeille — \(size)", .de: "In den Papierkorb gelegt — \(size)", .ja: "ゴミ箱に入れました — \(size)", .zh: "已移到废纸篓 — \(size)", .pt: "Movido para o Lixo — \(size)"]) }
-    static func confirmTrash(_ count: Int, _ size: String) -> String {
-        HelmConfirm.trash(Plural.items(count, language: AppLanguage.current.rawValue), size)
+    static var systemItem: String { L(.systemItem) }
+    static var emptyFolder: String { L(.nothingInThisFolder) }
+    static var noAccess: String { L(.noAccess) }
+    static var scanNeedsAccess: String { L(.scanNeedsFullDiskAccess) }
+    static var startHint: String { L(.pickAVolumeOrScanAnyFolder) }
+    /// The count goes through `Count`: a scan of `/` reports seven digits, and
+    /// seven ungrouped digits are read by counting them. Same in the two
+    /// statements below.
+    static func scannedIn(_ files: Int, _ seconds: String,
+                          language: AppLanguage = AppLanguage.current) -> String {
+        let n = Count(files, language: language)
+        return L(.scannedIn(n, seconds), language: language)
     }
-    static func measured(_ ago: String) -> String { L("Measured \(ago)", [.ru: "Измерено \(ago)", .es: "Medido \(ago)", .fr: "Mesuré \(ago)", .de: "Gemessen \(ago)", .ja: "計測 \(ago)", .zh: "测量于 \(ago)", .pt: "Medido \(ago)"]) }
+    /// `HelmBasket.movedToTrash`: Disk, Duplicates and the Uninstaller end a removal on one sentence; Leftovers counts the rows as well (`LfStr.movedToTrash`).
+    static func movedToTrash(_ size: String) -> String {
+        HelmBasket.movedToTrash(size)
+    }
+    /// Takes the plan, not a count and a size the caller worked out for itself:
+    /// the basket's figures describe a cache row as one entry, and a sentence
+    /// handed only the plan cannot name something other than what the button does.
+    static func confirmTrash(_ question: DiskRemovalPlan.Question) -> String {
+        HelmConfirm.trash(Plural.items(question.count, language: AppLanguage.current.rawValue),
+                          Bytes(question.bytes))
+    }
+    static func measured(_ ago: String) -> String {
+        L(.measured(ago))
+    }
     /// The third thing the ring can be showing, beside a fresh measurement and a
     /// memory of one: a walk that was stopped.
     ///
-    /// One word, and deliberately without the file count its siblings carry.
-    /// Measured against the widest existing statement at `.caption`, "Остановлено
-    /// — файлов: 263144" is 161 pt against a 122 pt budget — and the width the
-    /// `showsScanStatement` threshold was measured for is that budget, so at
-    /// windows just above it the line would arrive truncated. A warning with an
-    /// ellipsis in it is a poor warning; the count moved to the hint, which has no
-    /// width to answer to. `StoppedStatementWidthTests` holds the budget.
-    static var stopped: String { L("Stopped") }
+    /// One word, without the file count its siblings carry: with the count the
+    /// Russian line overruns the width the `showsScanStatement` threshold was
+    /// measured for, and a warning should not be truncated. The count is in the
+    /// hint, which has no width to answer to.
+    static var stopped: String { HelmWord.stopped }
     /// Why that line matters, and how far the walk got. `TreeBuilder` charges a
     /// directory as its files are found, so every folder in a stopped tree shows a
     /// floor and not a total — which is the number somebody would be deciding to
-    /// delete on. Interpolated, so it keeps an inline table: the lookup would
-    /// otherwise be asked for a key with the count already in it.
-    static func stoppedHint(_ files: Int) -> String { L("The walk was stopped after \(files) files, so a folder may hold more than it shows.", [.ru: "Обход прерван, измерено файлов: \(files). Папка может содержать больше, чем показано.", .es: "El recorrido se detuvo tras \(files) archivos, así que una carpeta puede contener más de lo que muestra.", .fr: "L’analyse a été arrêtée après \(files) fichiers : un dossier peut contenir plus que ce qu’il affiche.", .de: "Der Durchlauf wurde nach \(files) Dateien gestoppt, daher kann ein Ordner mehr enthalten als angezeigt.", .ja: "\(files) ファイルで走査を停止したため、フォルダの実際の容量は表示より大きい場合があります。", .zh: "扫描在 \(files) 个文件后停止，文件夹的实际大小可能大于显示值。", .pt: "A varredura parou após \(files) arquivos, então uma pasta pode conter mais do que mostra."]) }
-    static var advice: String { L("Recommendations") }
-    static var adviceHint: String { L("What could be deleted") }
-    static var adviceKindCache: String { L("Cache — apps rebuild it") }
-    static var adviceKindOldDownload: String { L("Old download") }
+    /// delete on. Interpolated, so it is a catalog key with the count as its argument:
+    /// the lookup would otherwise be asked for a key with the count already in it.
+    static func stoppedHint(_ files: Int,
+                            language: AppLanguage = AppLanguage.current) -> String {
+        let n = Count(files, language: language)
+        return L(.stoppedHint(n), language: language)
+    }
+    static var advice: String { L(.recommendations) }
+    static var adviceHint: String { L(.whatCouldBeDeleted) }
+    static var adviceKindCache: String { L(.cacheAppsRebuildIt) }
+    static var adviceKindOldDownload: String { L(.oldDownload) }
     /// What the attribute actually says. The scanner reads `ATTR_CMN_MODTIME`,
-    /// which is when the file was last *written*; the row used to claim
-    /// "Untouched for months", which is a statement about use. A Parallels
-    /// image opened every morning and a film watched monthly are both written
-    /// to by nobody, and both were listed as untouched. Nothing macOS hands a
-    /// bulk directory read reports use, so the row says the date instead —
-    /// which is also the reason it was previously missing.
-    static func notModifiedSince(_ date: String) -> String { L("Not modified since \(date)", [.ru: "Не изменялся с \(date)", .es: "Sin modificar desde el \(date)", .fr: "Non modifié depuis le \(date)", .de: "Nicht geändert seit \(date)", .ja: "\(date) 以降変更なし", .zh: "自 \(date) 起未修改", .pt: "Sem modificações desde \(date)"]) }
-    /// The same claim with no date to hang it on: advice restored from a scan
-    /// an earlier build cached, which carried the verdict and not the date.
-    static var notModifiedInMonths: String { L("Not modified in months") }
-    /// Why a row is in the Advice list — and, for the size-and-age verdict, the
-    /// date it was reached from. Here rather than in the view because it is a
-    /// decision with three branches and one of them turns on whether there is a
-    /// date at all, which is exactly the kind of thing a test should be able to
-    /// ask about without rendering anything.
+    /// when the file was last *written*, which says nothing about use: a film
+    /// watched monthly is written by nobody. Nothing a bulk directory read
+    /// returns reports use, so the row says the date.
+    static func notModifiedSince(_ date: String) -> String {
+        L(.notModifiedSince(date))
+    }
+    /// The same claim with no date to hang it on: advice restored from a saved
+    /// scan that holds the verdict and not the date.
+    static var notModifiedInMonths: String { L(.notModifiedInMonths) }
+    /// Why a row is in the Advice list, and for the size-and-age verdict the
+    /// date it was reached from. Here rather than in the view, so a test can ask
+    /// about its three branches without rendering anything.
     static func adviceReason(_ advice: DiskAdvice) -> String {
         switch advice.kind {
+        // A folder, whose own mtime says when something was last added to it
+        // and nothing about what is inside. No date to offer, so no date.
         case .cache: adviceKindCache
-        case .oldDownload: adviceKindOldDownload
-        case .largeOld:
-            // The day, not the minute: this line explains an advice measured in
-            // months, and "19:00" is noise on a file nobody has touched since
-            // March.
-            advice.modified.map {
-                notModifiedSince(HelmDates.day(Date(timeIntervalSince1970: $0)))
-            } ?? notModifiedInMonths
+        // Both file verdicts are dates (thirty days for a download, half a year
+        // for a large file), so each shows its date. Each keeps a fallback for
+        // saved advice that carries no date.
+        case .oldDownload: dated(advice.modified) ?? adviceKindOldDownload
+        case .largeOld: dated(advice.modified) ?? notModifiedInMonths
         }
     }
-    static var otherItems: String { L("Smaller items") }
-    static var ringMap: String { L("Disk map") }
-    static var openFolder: String { L("Look inside") }
-    static func ringShare(_ name: String, _ size: String, _ percent: Int) -> String { L("\(name), \(size), \(percent)% of this folder", [.ru: "\(name), \(size), \(percent) % этой папки", .es: "\(name), \(size), \(percent) % de esta carpeta", .fr: "\(name), \(size), \(percent) % de ce dossier", .de: "\(name), \(size), \(percent) % dieses Ordners", .ja: "\(name)、\(size)、このフォルダの \(percent)%", .zh: "\(name)，\(size)，占此文件夹 \(percent)%", .pt: "\(name), \(size), \(percent)% desta pasta"]) }
-    static var back: String { L("Back") }
-    static func liveCount(_ files: Int) -> String { L("\(files) files", [.ru: "Файлов: \(files)", .es: "\(files) archivos", .fr: "\(files) fichiers", .de: "\(files) Dateien", .ja: "\(files) ファイル", .zh: "\(files) 个文件", .pt: "\(files) arquivos"]) }
+
+    /// The day, not the minute: these judgements are measured in months, and
+    /// "19:00" is noise on a file nobody has touched since March. nil where
+    /// there is no date to say anything about.
+    private static func dated(_ modified: TimeInterval?) -> String? {
+        modified.map { notModifiedSince(HelmDates.day(Date(timeIntervalSince1970: $0))) }
+    }
+    static var otherItems: String { L(.smallerItems) }
+    static var ringMap: String { L(.diskMap) }
+    static var openFolder: String { L(.lookInside) }
+    static func ringShare(_ name: String, _ size: String, _ percent: Int) -> String {
+        L(.ringShare(name, size, "\(percent)"))
+    }
+    static func liveCount(_ files: Int,
+                          language: AppLanguage = AppLanguage.current) -> String {
+        let n = Count(files, language: language)
+        return L(.liveCount(n), language: language)
+    }
 }

@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Helm
+
+import Foundation
+
+/// What each configuration was told about how loudly to speak — and nothing
+/// about the ones nobody has told.
+///
+/// **Absence means inherit.** The three settings this sits over — the rules'
+/// notice, a drop's notice, the ring — are single values an installed build
+/// already holds, and every card reads them until somebody changes that card
+/// (a card's choice writes only its own book entry, see
+/// `VPNSettings.noticeBook`). Per-connection records would need a one-time
+/// migration, and one-time writes run twice or never; this needs none.
+///
+/// **Keyed by the configuration's id, never its name.** A name is what somebody
+/// types in System Settings and can retype (`VPNTenants.orphaned`);
+/// `VPNConnection.id` carries the service's UUID, so a rename costs nothing here.
+///
+/// **Nothing prunes it** (Architecture/VPN.md): one short or empty read would
+/// throw away a person's choices.
+public struct VPNNoticeBook: Equatable, Codable {
+
+    /// One configuration's overrides. Every field is optional, and `nil` is the
+    /// whole mechanism: it means «this one was never set, use what the app
+    /// says».
+    struct Entry: Equatable, Codable {
+        var notice: VPNNotice?
+        var drop: VPNNotice?
+        var spin: Bool?
+        /// The colour the ring turns for a tunnel going **up**, and for one
+        /// going down. Two fields for three kinds, the same arithmetic
+        /// `VPNSettings.spinTint` does with its two keys: the ring says which
+        /// way the tunnel went, and there are two ways.
+        var tintUp: String?
+        var tintDown: String?
+
+        /// **Every field optional is the mechanism, and it is also what lets a
+        /// document missing a field decode**, with that field `nil` — inherit.
+        /// A non-optional field would throw, and `JSONDecoder` gives up on the
+        /// whole document (Architecture/StateAndLifetime.md § A value read back whole).
+        var isEmpty: Bool {
+            notice == nil && drop == nil && spin == nil
+                && tintUp == nil && tintDown == nil
+        }
+    }
+
+    private var entries: [String: Entry]
+
+    init(entries: [String: Entry] = [:]) { self.entries = entries }
+
+    // MARK: - Reading
+
+    /// How loudly this configuration announces a firing of `kind`.
+    ///
+    /// The kind→setting question stays `VPNNotice.mode`'s, so a teardown Helm
+    /// performed and a tunnel that fell over cannot come to mean different
+    /// things here than they do everywhere else.
+    func notice(for id: String, kind: VPNAutomation.Kind,
+                       rules: VPNNotice, drop: VPNNotice) -> VPNNotice {
+        let entry = entries[id]
+        return VPNNotice.mode(for: kind,
+                              rules: entry?.notice ?? rules,
+                              drop: entry?.drop ?? drop)
+    }
+
+    /// What the page draws in the two picture questions: the override if there
+    /// is one, otherwise what is inherited.
+    public func shown(for id: String, rules: VPNNotice, drop: VPNNotice)
+        -> (rules: VPNNotice, drop: VPNNotice) {
+        (entries[id]?.notice ?? rules, entries[id]?.drop ?? drop)
+    }
+
+    public func spin(for id: String, fallback: Bool) -> Bool {
+        entries[id]?.spin ?? fallback
+    }
+
+    /// What colour this configuration turns the ring for a firing of `kind`.
+    ///
+    /// The kind→field question is `VPNAutomation.Kind.goingUp`'s, so a tunnel
+    /// that fell over and one Helm took down cannot come to mean different
+    /// colours here than they do in the store.
+    public func tint(for id: String, kind: VPNAutomation.Kind, fallback: String) -> String {
+        let entry = entries[id]
+        return (kind.goingUp ? entry?.tintUp : entry?.tintDown) ?? fallback
+    }
+
+    // MARK: - Writing
+
+    /// Sets one field and leaves the rest inherited. Immutable, so a caller
+    /// cannot half-apply a change.
+    public func setting(_ id: String,
+                        notice: VPNNotice? = nil,
+                        drop: VPNNotice? = nil,
+                        spin: Bool? = nil,
+                        tintUp: String? = nil,
+                        tintDown: String? = nil) -> VPNNoticeBook {
+        var copy = self
+        var entry = copy.entries[id] ?? Entry()
+        if let notice { entry.notice = notice }
+        if let drop { entry.drop = drop }
+        if let spin { entry.spin = spin }
+        if let tintUp { entry.tintUp = tintUp }
+        if let tintDown { entry.tintDown = tintDown }
+        copy.entries[id] = entry
+        return copy
+    }
+
+    /// One call for the colour, so no caller has to know which of the two
+    /// fields a kind writes.
+    public func setting(_ id: String, tint token: String,
+                        for kind: VPNAutomation.Kind) -> VPNNoticeBook {
+        kind.goingUp ? setting(id, tintUp: token) : setting(id, tintDown: token)
+    }
+
+    // MARK: - The store
+
+    static func encode(_ book: VPNNoticeBook) -> String {
+        guard let data = try? JSONEncoder().encode(book.entries.filter { !$0.value.isEmpty }),
+              let text = String(data: data, encoding: .utf8)
+        else { return "{}" }
+        return text
+    }
+
+    /// Anything that is not a book reads as an empty one, which **inherits**.
+    /// The dangerous failure would be reading rubbish as silence: a person whose
+    /// store was hand-edited would stop being told their tunnel fell over.
+    static func decode(_ text: String) -> VPNNoticeBook {
+        guard let data = text.data(using: .utf8),
+              let entries = try? JSONDecoder().decode([String: Entry].self, from: data)
+        else { return VPNNoticeBook() }
+        return VPNNoticeBook(entries: entries.filter { !$0.value.isEmpty })
+    }
+}

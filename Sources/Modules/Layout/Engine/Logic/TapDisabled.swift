@@ -10,18 +10,16 @@ import CoreGraphics
 /// there will be, arriving through the same callback as ordinary keys and
 /// looking like nothing unless it is read for.
 ///
-/// It was not read for. Both types fell through `deliver`'s switch into the
-/// keycode default, produced no characters, and returned — so Layout stopped
-/// converting words with nothing said anywhere and its own switch still
-/// reading "on". A timeout needs no permission change to happen: the callback
-/// asks the accessibility server for the frontmost app, and one slow app in
-/// front is enough.
+/// Unread, the module stops converting with nothing said and its switch still
+/// reading "on". A timeout needs no permission change: when a word is judged
+/// the callback asks the accessibility server whether the field is secure, and
+/// one slow app in front is enough.
 ///
 /// Here rather than in the port because it is a decision, and decisions in this
 /// module are checkable without a keyboard.
-public enum TapDisabled {
+enum TapDisabled {
 
-    public enum Response: Equatable {
+    enum Response: Equatable {
         /// The grant is intact and the tap was disabled for being slow. Turning
         /// it back on is the documented repair.
         case enableItAgain
@@ -33,11 +31,11 @@ public enum TapDisabled {
 
     /// The two event types that mean "this tap is no longer live". They arrive
     /// whatever the tap asked to be sent, so neither is in the event mask.
-    public static func disables(_ type: CGEventType) -> Bool {
+    static func disables(_ type: CGEventType) -> Bool {
         type == .tapDisabledByTimeout || type == .tapDisabledByUserInput
     }
 
-    public static func response(stillTrusted: Bool) -> Response {
+    static func response(stillTrusted: Bool) -> Response {
         stillTrusted ? .enableItAgain : .standDown
     }
 }

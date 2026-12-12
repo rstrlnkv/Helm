@@ -1,4 +1,4 @@
-import AppKit
+import HelmRuntime
 import HelmUI
 import Module_Autopilot_Engine
 import SwiftUI
@@ -12,14 +12,28 @@ import SwiftUI
 /// duplicate basket, one level earlier.
 struct RuleEditor: View {
     @ObservedObject var rvm: AutopilotViewModel
-    let folder: WatchedFolder
+    /// State and not a constant, because a preset's editor can be pointed at
+    /// another folder (`chooseFolder`); every other editor never changes it.
+    @State private var folder: WatchedFolder
     @State private var rule: Rule
+    /// The preset this draft is, or nil for a rule somebody wrote or opened. Only
+    /// a preset's folder is a default the person may replace: any other rule is
+    /// already in the folder it belongs to.
+    private let preset: RulePreset?
+    /// A folder was chosen and `WatchScope` refused it. Cleared by the next
+    /// choice; nothing else changed, so the sentence is about the choice alone.
+    @State private var outOfReach = false
+    /// The notes under the folder line are always mounted and measured, so they grow and shrink instead of popping.
+    @State private var outOfReachHeight: CGFloat?
+    @State private var sweepNoteHeight: CGFloat?
     @Environment(\.dismiss) private var dismiss
 
-    init(rvm: AutopilotViewModel, folder: WatchedFolder, rule: Rule) {
+    init(rvm: AutopilotViewModel, folder: WatchedFolder, rule: Rule,
+         preset: RulePreset? = nil) {
         self.rvm = rvm
-        self.folder = folder
+        _folder = State(initialValue: folder)
         _rule = State(initialValue: rule)
+        self.preset = preset
     }
 
     var body: some View {
@@ -27,42 +41,134 @@ struct RuleEditor: View {
             header
             Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: HelmSpace.s6) {
+                    folderLine
                     conditions
                     action
                     dryRun
                 }
-                .padding(20)
+                .padding(HelmLayout.formInset)
             }
             Divider()
             footer
         }
-        .frame(width: 640, height: 620)
-        .task { await rvm.runPreview(for: folder, rule: rule) }
+        .frame(width: AutopilotLayout.editorSize.width, height: AutopilotLayout.editorSize.height)
+        // No bare `.task` here: the dry-run section's `.task(id: previewKey)`
+        // fires on appearance too, so a second one would read the whole watched
+        // folder twice on every opening.
         .onDisappear { rvm.clearPreview() }
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            HelmIconPlate(symbol: "location.north.circle",
-                          tint: ModuleCategory.files.tint, size: 26)
+        HStack(spacing: HelmSpace.s5) {
+            HelmIconPlate(symbol: AutopilotDescriptor.symbol,
+                          tint: AutopilotDescriptor.tint.colour, size: AutopilotLayout.editorPlate)
             TextField(ApStr.ruleName, text: $rule.name)
                 .textFieldStyle(.plain)
-                .font(.system(size: 15, weight: .semibold))
+                .font(HelmText.plateTitle)
             Spacer()
         }
-        .padding(.horizontal, 20).padding(.vertical, 14)
+        .helmPageStrip()
+    }
+
+    // MARK: - Where
+
+    /// **The folder this rule acts in, named where it is decided.** A preset's
+    /// folder came from `FileManager` and Done starts watching it, so the sheet
+    /// says which folder and, while Done is followed by a sweep, that it acts
+    /// straight away. The sentence is gated on `sweepsAfterSaving`, the
+    /// expression the sweep reads, so the two cannot disagree.
+    private var folderLine: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: HelmSpace.s3) {
+                Image(systemName: "folder").foregroundStyle(HelmText.quiet)
+                    .accessibilityHidden(true)
+                Text(folderName).font(HelmText.sectionHeading)
+                Text(Redact.path(folder.path))
+                    .font(HelmText.rowDetail).foregroundStyle(HelmText.faint)
+                    .lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: HelmSpace.s5)
+                if preset != nil {
+                    Button(HelmWord.choose) { chooseFolder() }
+                        .controlSize(.small)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            HelmBanner(ApStr.folderOutOfReach)
+                .padding(.top, HelmSpace.s2)
+                .helmAccordion(open: outOfReach, height: $outOfReachHeight)
+            Text(ApStr.savingStartsTheWatch)
+                .font(HelmText.rowDetail).foregroundStyle(HelmText.faint)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, HelmSpace.s2)
+                .helmAccordion(open: rvm.sweepsAfterSaving(rule, in: folder), height: $sweepNoteHeight)
+        }
+        .helmAnnounces(outOfReach ? ApStr.folderOutOfReach : nil)
+    }
+
+    /// What this folder is called: macOS's own name for it, and the last path
+    /// component for one macOS does not name.
+    private var folderName: String {
+        SystemFolderNames.displayOrOwn(path: folder.path, home: NSHomeDirectory(),
+                                       language: AppLanguage.current.rawValue)
+    }
+
+    /// The panel is the only way another folder gets in, as everywhere in this
+    /// module. A cancelled panel changes nothing and says nothing.
+    private func chooseFolder() {
+        guard let url = FolderPicker.choose(prompt: HelmWord.choose,
+                                            startingAt: URL(fileURLWithPath: folder.path),
+                                            canCreate: false, activate: false) else { return }
+        let next = Self.pointing(rule, at: url.path, from: folder, preset: preset, rvm: rvm)
+        withAnimation(HelmMotion.disclosure) {
+            outOfReach = next == nil
+            if let next {
+                folder = next.folder
+                rule = next.rule
+            }
+        }
+    }
+
+    /// The editor's state once a folder was chosen, or nil when the gate refuses
+    /// it, so a refusal cannot leave a half-pointed editor behind.
+    ///
+    /// **The preset's name goes with the folder, unless it was edited**: over
+    /// Invoices a rule called «Downloads sorted by kind» is a name that lies.
+    /// «Unedited» is the name the view model builds for the folder being left
+    /// (`presetName`), so a typed name is never rebuilt, and choosing the
+    /// preset's own folder again restores the name it began with.
+    ///
+    /// **So does the preset's action, unless it was edited.** A preset that
+    /// moves into `Screenshots` names an absolute path inside its own folder, so
+    /// leaving it would move files into another folder's subfolder. «Unedited»
+    /// is the preset's action in the old folder, compared as the engine's
+    /// `Equatable` value rather than as text.
+    static func pointing(_ rule: Rule, at path: String, from folder: WatchedFolder,
+                         preset: RulePreset?, rvm: AutopilotViewModel)
+        -> (folder: WatchedFolder, rule: Rule)? {
+        guard let chosen = rvm.draftFolder(at: path) else { return nil }
+        var pointed = rule
+        if let preset, rule.action == preset.action.action(in: folder.path) {
+            pointed.action = preset.action.action(in: chosen.path)
+        }
+        if let preset, rule.name == rvm.presetName(preset, at: folder.path) {
+            pointed.name = rvm.presetName(preset, at: chosen.path)
+        }
+        return (chosen, pointed)
     }
 
     // MARK: - When
 
     private var conditions: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(ApStr.whenLabel).font(.headline)
+        VStack(alignment: .leading, spacing: HelmSpace.s5) {
+            HStack(spacing: HelmSpace.s4) {
+                Text(ApStr.whenLabel).font(HelmText.sectionHeading)
+                    // A heading, so the rotor moves between the sheet's three
+                    // sections instead of through every condition row.
+                    .accessibilityAddTraits(.isHeader)
                 // "When" is a heading beside it, not this control's name:
-                // headings are not read as labels, so the segmented control
-                // announced only "all"/"any" with nothing to attach them to.
+                // headings are not read as labels, so without this the control
+                // announces only "all"/"any".
                 Picker(ApStr.a11yMatch, selection: $rule.match) {
                     Text(ApStr.matchAll).tag(RuleMatch.all)
                     Text(ApStr.matchAny).tag(RuleMatch.any)
@@ -84,11 +190,10 @@ struct RuleEditor: View {
                     }
             }
             if rule.conditions.isEmpty {
-                // Stated rather than left to be discovered: an empty rule
-                // matching nothing is a deliberate choice, and the screen that
-                // lets someone make one has to say so.
+                // Stated, not left to be discovered: a rule with no
+                // conditions matches nothing.
                 Text(ApStr.nothingWouldHappen)
-                    .font(.caption).foregroundStyle(HelmText.faint)
+                    .font(HelmText.rowDetail).foregroundStyle(HelmText.faint)
             }
         }
     }
@@ -96,8 +201,9 @@ struct RuleEditor: View {
     // MARK: - Then
 
     private var action: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(ApStr.thenLabel).font(.headline)
+        VStack(alignment: .leading, spacing: HelmSpace.s5) {
+            Text(ApStr.thenLabel).font(HelmText.sectionHeading)
+                .accessibilityAddTraits(.isHeader)
             ActionRow(action: $rule.action)
         }
     }
@@ -105,102 +211,140 @@ struct RuleEditor: View {
     // MARK: - What would happen
 
     private var dryRun: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: HelmSpace.s4) {
             HStack {
-                Text(ApStr.dryRun).font(.headline)
+                Text(ApStr.dryRun).font(HelmText.sectionHeading)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
-                if rvm.previewingRuleID == rule.id, !rvm.preview.isEmpty {
-                    Text("\(rvm.preview.count)")
-                        .font(.caption).foregroundStyle(HelmText.faint)
+                // This rule's own count, not the folder's: the list below also
+                // holds the rows another rule takes, which this rule never gets.
+                if rvm.previewingRuleID == rule.id, !rvm.previewByThisRule.isEmpty {
+                    Text("\(rvm.previewByThisRule.count)")
+                        .font(HelmText.rowDetail).foregroundStyle(HelmText.faint)
                         .contentTransition(.numericText())
-                        // A `contentTransition` outside a transaction is a
-                        // decoration that cannot fire: measured on a digit
-                        // changing, the bare modifier draws one value and the
-                        // same view with this line draws twelve. Every other
-                        // rolling figure in the app already carries it.
-                        .animation(HelmMotion.interface, value: rvm.preview.count)
+                        // A `contentTransition` outside a transaction does not
+                        // fire, so the count carries its own animation.
+                        .animation(HelmMotion.interface, value: rvm.previewByThisRule.count)
                 }
             }
             Text(ApStr.dryRunNote)
-                .font(.caption).foregroundStyle(HelmText.faint)
+                .font(HelmText.rowDetail).foregroundStyle(HelmText.faint)
                 .fixedSize(horizontal: false, vertical: true)
-            if rvm.preview.isEmpty {
+            // **The one thing about this rule that is not on this screen.** How
+            // deep a folder is watched belongs to the folder, and neither a
+            // preset nor this editor changes it, yet it decides how much of
+            // somebody's tree the rule reaches. Said where the consequence is read.
+            if folder.depth > 1 {
+                HelmSettingsNote(ApStr.folderIncludesSubfolders)
+            }
+            if rvm.previewByThisRule.isEmpty {
                 Text(ApStr.nothingWouldHappen)
-                    .font(.callout).foregroundStyle(HelmText.quiet)
-                    .padding(.vertical, 6)
+                    .font(HelmText.rowTitle).foregroundStyle(HelmText.quiet)
+                    .padding(.vertical, HelmSpace.s3)
             } else {
-                VStack(spacing: 0) {
-                    ForEach(rvm.preview) { row in
-                        HStack(spacing: 8) {
-                            Text(row.name).lineLimit(1).truncationMode(.middle)
-                            Spacer()
-                            // The action, and where it lands. Naming only the
-                            // action left the reader to work out which
-                            // subfolder "sort by kind" meant — the one thing
-                            // the rule they just wrote does not tell them.
-                            if let destination = row.destination {
-                                Text(destination)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(HelmText.quiet)
-                                    .lineLimit(1).truncationMode(.middle)
-                                Text("←").font(.caption).foregroundStyle(HelmText.separator)
-                            }
-                            Text(RuleSummary.describe(row.action))
-                                .font(.caption).foregroundStyle(HelmText.faint)
-                                .lineLimit(1)
-                        }
-                        .padding(.vertical, 5)
-                        // One stop per file, not four. This is the list whose
-                        // whole purpose is making the consequence audible before
-                        // the switch is reachable, and read as loose fragments —
-                        // name, destination, arrow, action — it says least to
-                        // the reader who most depends on it.
-                        .accessibilityElement(children: .combine)
-                        if row.id != rvm.preview.last?.id { Divider() }
-                    }
-                }
-                .helmCard()
+                rows(rvm.previewByThisRule, takenByAnother: false)
+            }
+            // **The files this rule will never get**: they match, and a rule
+            // above takes them first. Drawn under a line naming them as another
+            // rule's, so a person writing a narrower rule below a broad one sees
+            // where the files really go; the rule that takes each is on the row.
+            if !rvm.previewByOtherRules.isEmpty {
+                Text(ApStr.takenByAnotherRule)
+                    .font(HelmText.rowDetail).foregroundStyle(HelmText.faint)
+                    .padding(.top, HelmSpace.s2)
+                rows(rvm.previewByOtherRules, takenByAnother: true)
             }
         }
-        // Re-asked as the rule is written, so the list answers the rule on
-        // screen rather than the one before the last keystroke.
+        // Re-asked as the rule is written, so the list answers the rule on screen.
+
         .task(id: previewKey) { await rvm.runPreview(for: folder, rule: rule) }
     }
 
+    /// One card of dry-run rows. Written once for both lists, so the row another
+    /// rule takes is the same row with its rule named beside it rather than a
+    /// second shape that can drift from this one.
+    private func rows(_ list: [PreviewRow], takenByAnother: Bool) -> some View {
+        VStack(spacing: 0) {
+            ForEach(list) { row in
+                HStack(spacing: HelmSpace.s4) {
+                    Text(row.name).lineLimit(1).truncationMode(.middle)
+                        // Recessed, not hidden: these files are in the folder
+                        // and something is going to happen to them.
+                        .foregroundStyle(takenByAnother ? HelmText.quiet : Color.primary)
+                    if takenByAnother {
+                        Text(row.ruleName)
+                            .font(HelmText.rowDetail).foregroundStyle(HelmText.faint)
+                            .lineLimit(1).truncationMode(.tail)
+                    }
+                    Spacer()
+                    // The action, and where it lands: the action alone does not
+                    // say which subfolder "sort by kind" means.
+                    if let reason = row.refusal {
+                        Text(ApStr.historyRefusal(reason))
+                            .font(HelmText.rowDetail).foregroundStyle(HelmText.faint)
+                            .lineLimit(1).truncationMode(.tail)
+                        Text("←").font(HelmText.rowDetail).foregroundStyle(HelmText.separator)
+                    } else if let destination = row.destination {
+                        Text(destination)
+                            .font(HelmText.code)
+                            .foregroundStyle(HelmText.quiet)
+                            .lineLimit(1).truncationMode(.middle)
+                        Text("←").font(HelmText.rowDetail).foregroundStyle(HelmText.separator)
+                    }
+                    Text(RuleSummary.describe(row.action))
+                        .font(HelmText.rowDetail).foregroundStyle(HelmText.faint)
+                        .lineLimit(1)
+                }
+                .padding(.vertical, HelmSpace.s2)
+                // One stop per file, not four: read as loose fragments
+                // (name, destination, arrow, action) this list says least
+                // to the reader who most depends on it.
+                .accessibilityElement(children: .combine)
+                if row.id != list.last?.id { Divider() }
+            }
+        }
+        .helmCard()
+    }
+
+    private var previewKey: String { Self.previewKey(folder: folder, rule: rule) }
+
     /// What a change to the rule means for the preview. The name is not in it:
-    /// renaming a rule cannot change what it would do.
-    private var previewKey: String {
-        var key = rule.match.rawValue
+    /// renaming a rule cannot change what it would do; the folder is, since the
+    /// list is of what is in it.
+    static func previewKey(folder: WatchedFolder, rule: Rule) -> String {
+        var key = folder.path + rule.match.rawValue
         for condition in rule.conditions { key += RuleSummary.describe(condition) }
         return key + RuleSummary.describe(rule.action)
     }
 
     private var footer: some View {
         HStack {
-            Toggle(ApStr.enableRule, isOn: $rule.enabled)
+            Toggle(ApStr.enableRule, isOn: Binding(
+                get: { rule.enabled },
+                // Switching a rule on can open the "Once saved…" note, which reads `rule.enabled`.
+                set: { on in withAnimation(HelmMotion.disclosure) { rule.enabled = on } }))
                 .toggleStyle(.switch)
                 // A rule with no conditions matches nothing, and one whose
-                // action names nothing — a move with no destination, which is
-                // where "Move to" starts — refuses everything. Switching either
-                // on would be switching on a rule that cannot work. The
-                // predicate is the engine's, so this and `storable` cannot
-                // drift apart.
+                // action names nothing (a move with no destination, where
+                // "Move to" starts) refuses everything. The predicate is the
+                // engine's, so this and `storable` cannot drift apart.
                 .disabled(!rule.canBeEnabled)
             Spacer()
-            // The two keys every sheet on this system answers to, and this is
-            // the sheet a keyboard has furthest to travel across: conditions,
-            // pickers, fields, the dry run. Escape did not close it at all.
-            // Nothing here claims Return — none of `ConditionRow`'s fields calls
-            // `.onSubmit` — so the default button is free to take it.
-            Button(ApStr.cancel) { dismiss() }
+            // The two keys every sheet answers to. Nothing here claims Return
+            // (no `ConditionRow` field calls `.onSubmit`), so the default
+            // button is free to take it.
+            Button(HelmWord.cancel) { dismiss() }
                 .keyboardShortcut(.cancelAction)
-            Button(ApStr.done) {
-                rvm.save(rule, in: folder)
+            Button(HelmWord.done) {
+                // The task outlives the sheet on purpose: a preset's folder is
+                // written and then swept, and the report belongs on the page
+                // this dismisses back to.
+                Task { await rvm.save(rule, in: folder) }
                 dismiss()
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
         }
-        .padding(.horizontal, 20).padding(.vertical, 14)
+        .helmPageStrip()
     }
 }

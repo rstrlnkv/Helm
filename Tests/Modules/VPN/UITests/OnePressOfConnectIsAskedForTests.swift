@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Helm
+
+import XCTest
+import SwiftUI
+import AppKit
+import HelmRuntime
+import HelmTestSupport
+@testable import Module_VPN_Engine
+@testable import Module_VPN_UI
+
+/// **The state Helm declined to ask about, said on the screen.**
+///
+/// An automatic connect may not open the System keychain, so an empty
+/// credential cache means a rule cannot raise its tunnel at all. The engine
+/// knows (`VPNSecretBook`), and the page says so: a line in `helm.log` alone
+/// would be the app silently not doing what it was asked.
+///
+/// **One surface**: the rules live behind a door on their card, so a row
+/// under a rule would be invisible until somebody opens a popover. Measured
+/// here as «the page grows a news card, once per locked configuration».
+@MainActor
+final class OnePressOfConnectIsAskedForTests: XCTestCase {
+
+    private var renders: [MountedRender] = []
+
+    override func tearDown() async throws {
+        renders.forEach { $0.drop() }
+        renders = []
+        try await super.tearDown()
+    }
+
+    // MARK: - The stream reaches the model
+
+    func testTheModelPublishesWhatTheEngineCouldNotRead() async {
+        let work = FakeVPNWork()
+        let vm = VPNViewModel(work: work, settings: seededVPNSettings())
+        var payload = VPNEngine.StatePayload(
+            connections: [VPNConnection(id: "1", name: "Office", status: .disconnected,
+                                        kind: "IPSec")],
+            autoConnected: [], lastAutomation: nil)
+        payload.secretsBehindAPrompt = ["Office"]
+        work.say(payload)
+        await waitUntil("the payload handled") { !vm.connections.isEmpty }
+
+        XCTAssertEqual(vm.secretsBehindAPrompt, ["Office"],
+                       "the engine published it and the page could not see it")
+    }
+
+    // MARK: - The page says it
+
+    /// **The news card appears, and it is what the sentence is drawn in.**
+    ///
+    /// **The page's one section is its news, so with nothing to say it draws no
+    /// card at all** — every setting is on a card or behind its doors. Counted in
+    /// AppKit frames rather than pixels, so «the page grew a card» is a number and
+    /// not an inference from colour, and the quiet page is the control: a page that
+    /// had stopped drawing the sentence fails here.
+    func testALockedConfigurationPutsANewsCardOnThePage() async {
+        let quiet = await page([])
+        let locked = await page(["One"])
+        XCTAssertEqual(sectionCards(mount(quiet)).count, 0,
+                       "with nothing to say the page draws no section card")
+        XCTAssertEqual(sectionCards(mount(locked)).count, 1,
+                       "a locked configuration drew no news card")
+    }
+
+    /// **And it says it however many rules point at that configuration**: a
+    /// rule's row is inside a popover. Both fixtures have a rule; one points at
+    /// the locked configuration and one somewhere else, and the sentence has to
+    /// survive both.
+    func testTheRuleBehindTheDoorDoesNotSilenceThePage() async {
+        for pointedAt in ["One", "Other"] {
+            let quiet = await newsCardHeight(locked: [], ruleFor: pointedAt)
+            let stuck = await newsCardHeight(locked: ["One"], ruleFor: pointedAt)
+            XCTAssertGreaterThan(stuck, quiet,
+                                 "with the rule pointing at «\(pointedAt)» the page grew "
+                                 + "\(stuck) against \(quiet): the sentence is nowhere")
+        }
+    }
+
+    /// One sentence per configuration, and the increment says so: a second locked
+    /// configuration adds exactly the height of the first sentence.
+    ///
+    /// **Both fixtures keep the rule pointing at «One».** A rule pointing anywhere
+    /// else points at a configuration this Mac does not have, which is its own
+    /// sentence in the same card and would read as the locked one said twice.
+    func testEachLockedConfigurationIsNamedOnce() async {
+        let one = await newsCardHeight(locked: ["One"], ruleFor: "One")
+        let two = await newsCardHeight(locked: ["One", "Two"], ruleFor: "One")
+        XCTAssertLessThan(one, 80,
+                          "one locked configuration drew \(one) pt, which is two rows: the same "
+                          + "sentence twice")
+        XCTAssertEqual(two - one, one, accuracy: 6,
+                       "a second locked configuration added \(two - one) pt where one sentence "
+                       + "is \(one): it is not named, or it is named more than once")
+    }
+
+    // MARK: - The page, and its instrument
+
+    private func page(_ locked: [String], ruleFor vpn: String = "One") async -> VPNSettingsPage {
+        let work = FakeVPNWork()
+        // In memory, never `UserDefaults.standard`: this page writes its settings
+        // through on every change.
+        let store = NamespacedStore(namespace: "vpn", backing: InMemoryKeyValueStore())
+        let settings = VPNSettings(store: store)
+        // One rule, pointing at the one connection, so the section under the header
+        // has a row drawn at its natural height.
+        settings.setRulesJSON(VPNRules.encode([
+            "com.apple.Safari": VPNAppRule(vpnName: vpn,
+                                           identity: CodeIdentity(signingID: "com.apple.Safari",
+                                                                  teamID: "APPLE"))]))
+        let vm = VPNViewModel(work: work, settings: settings)
+        var payload = VPNEngine.StatePayload(
+            connections: [VPNConnection(id: "id-One", name: "One", status: .disconnected,
+                                        kind: "IPSec")],
+            autoConnected: [], lastAutomation: nil)
+        payload.secretsBehindAPrompt = locked
+        work.say(payload)
+        await waitUntil("the payload handled") { !vm.connections.isEmpty }
+        XCTAssertEqual(vm.connections.count, 1,
+                       "the stream did not deliver: nothing below measures anything")
+        XCTAssertEqual(vm.secretsBehindAPrompt, locked, "…nor the state under test")
+        return VPNSettingsPage(vm: vm, store: store)
+    }
+
+    private static let width: CGFloat = 845
+
+    private func mount(_ page: VPNSettingsPage) -> MountedRender {
+        // Pinned light, like every other reading in this house: `NSApp`'s
+        // appearance in a test process is whatever this Mac is set to this hour.
+        let render = MountedRender(page, width: Self.width, height: 1500, appearance: .aqua)
+        renders.append(render)
+        render.settle(60)
+        return render
+    }
+
+    private func sectionCards(_ render: MountedRender) -> [NSRect] {
+        Set(render.host.everyView(named: "_NSGraphicsView").map(\.frame))
+            .sorted { $0.minY < $1.minY }
+    }
+
+    /// The height of everything the page has to say. **Zero is a real answer**:
+    /// the news is the page's only section, so a page with nothing to say draws no
+    /// card — which is what makes «it grew» a reading rather than a comparison of
+    /// two heights that might both be of the wrong card.
+    private func newsCardHeight(locked: [String], ruleFor vpn: String) async -> CGFloat {
+        sectionCards(mount(await page(locked, ruleFor: vpn))).first?.height ?? 0
+    }
+}

@@ -2,15 +2,15 @@ import Foundation
 
 /// The flat view of a layout, and the arithmetic of a drop into it.
 ///
-/// `NSTableView` speaks in row indices and knows nothing about sections;
+/// The sidebar's `List` (`SidebarComposerList`) speaks in row indices, through
+/// `.onMove`, and knows nothing about sections;
 /// `SidebarLayout` speaks in sections and knows nothing about rows. Everything
-/// that translates between the two lives here, so a drop landing in the wrong
-/// section is a failing test rather than something noticed later — the table
-/// itself only reports *which row* and *which index*.
-public extension SidebarLayout {
+/// that translates between the two lives here — the list itself only reports
+/// *which row* and *which index*.
+extension SidebarLayout {
 
-    /// One line of the table: a section's heading, or a module inside one.
-    enum Row: Equatable, Identifiable, Sendable {
+    /// One line of the list: a section's heading, or a module inside one.
+    public enum Row: Equatable, Identifiable, Sendable {
         case section(String)
         case module(String, in: String)
 
@@ -27,7 +27,7 @@ public extension SidebarLayout {
     /// An empty section is still one row. It has to be: without a heading there
     /// is nothing to drop the first module onto, and a section somebody just
     /// made is empty by definition.
-    var flattened: [Row] {
+    public var flattened: [Row] {
         sections.flatMap { section in
             [Row.section(section.id)] + section.modules.map { Row.module($0, in: section.id) }
         }
@@ -35,7 +35,7 @@ public extension SidebarLayout {
 
     /// The layout after `row` is dropped with the insertion indicator above
     /// `flatIndex`. `flatIndex == flattened.count` is a drop past the last row.
-    func applyingDrag(of row: Row, toFlatIndex flatIndex: Int) -> SidebarLayout {
+    public func applyingDrag(of row: Row, toFlatIndex flatIndex: Int) -> SidebarLayout {
         switch row {
         case .module(let module, _): return droppingModule(module, at: flatIndex)
         case .section(let section): return droppingSection(section, at: flatIndex)
@@ -47,24 +47,21 @@ public extension SidebarLayout {
     private func droppingModule(_ module: String, at flatIndex: Int) -> SidebarLayout {
         let rows = flattened
         // Above the first heading there is no section. Clamping into the first
-        // one beats refusing: the indicator was already drawn there, and a drop
-        // that does nothing where the table promised something is the table
-        // lying about itself.
+        // one beats refusing: the indicator was drawn there, and a drop that
+        // does nothing where the list promised something is the list lying.
         let owner = sectionOwning(flatIndex, in: rows)
         guard let sectionID = owner ?? sections.first?.id else { return self }
 
         var before: String?
         if owner == nil {
-            // Clamped from above the first heading. The indicator was at the
-            // very top of the table, so the module goes to the front of the
-            // first section — appending it would drop it as far as possible
-            // from where the person aimed.
+            // Clamped from above the first heading, so the module goes to the
+            // front of the first section, where the person aimed.
             before = sections.first?.modules.first { $0 != module }
         } else if flatIndex < rows.count,
                   case .module(let next, let itsSection) = rows[flatIndex],
                   itsSection == sectionID, next != module {
             // What it lands in front of, but only when that row is a module of
-            // the same section. A heading or the end of the table both mean the
+            // the same section. A heading or the end of the list both mean the
             // end of this section.
             before = next
         }
@@ -73,11 +70,8 @@ public extension SidebarLayout {
 
     /// The section a drop at `flatIndex` belongs to.
     ///
-    /// The row immediately above the indicator always names one — a heading
-    /// names its own section and a module names the section holding it — so
-    /// this looks one row up and no further. It was written as a search
-    /// backwards, which was a loop that could never take a second turn and read
-    /// as if it might.
+    /// The row immediately above the indicator always names one: a heading
+    /// names its own section and a module the section holding it.
     private func sectionOwning(_ flatIndex: Int, in rows: [Row]) -> String? {
         let above = min(flatIndex, rows.count) - 1
         guard above >= 0 else { return nil }
@@ -91,11 +85,10 @@ public extension SidebarLayout {
 
     private func droppingSection(_ section: String, at flatIndex: Int) -> SidebarLayout {
         let rows = flattened
-        // A heading dropped among another section's modules lands *before* that
-        // section rather than splitting it in half: a section inside a section
-        // is not a thing this layout can hold, and the person dragged a group.
-        // The modules travel with it, because leaving them behind would file
-        // them under a heading that no longer describes them.
+        // A heading dropped among another section's modules lands before that
+        // section rather than splitting it: a section cannot hold a section.
+        // Its modules travel with it, or they would be filed under a heading
+        // that no longer describes them.
         guard flatIndex < rows.count else { return movingSection(section, before: nil) }
         let target: String?
         switch rows[flatIndex] {

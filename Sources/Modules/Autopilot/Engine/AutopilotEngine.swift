@@ -2,97 +2,103 @@ import Foundation
 import HelmContract
 import HelmRuntime
 
-/// The module's engine: folders, their rules, and the three things that make
-/// rules run.
+/// The module's engine: folders, their rules, and three triggers, none of
+/// which covers the others:
 ///
-/// Three triggers, because none of them covers the others:
-///
-/// - **FSEvents**, so a file that appears is sorted a moment later. This is the
-///   behaviour the module exists for.
-/// - **A sweep on a timer**, because a rule that says "older than 30 days"
-///   becomes true with nothing happening, and no event will ever fire for it.
-/// - **Run now**, because someone who has just written a rule wants to see it
-///   work rather than wait an hour to find out it does not.
+/// - **FSEvents**, so a file that appears is sorted a moment later.
+/// - **An hourly sweep**, because "older than 30 days" comes true with no event.
+/// - **Run now**, so someone who has just written a rule sees it work.
 public final class AutopilotEngine: ModuleEngine, @unchecked Sendable {
-    private let localTransport: LocalTransport
-    public let transport: EngineTransport
+    /// This module's id, the settings prefix and log category, written down
+    /// only here. **It never changes**: it names settings already on people's
+    /// machines. The keychain service and the stamp attribute are separate
+    /// `com.helm.autopilot*` literals that must not follow a rename
+    /// (`RuleKeychain`, `RuleStamp`).
+    public static let moduleID = "autopilot"
+
     private let store: NamespacedStore
-    private let reader = FolderReader()
+    /// The only thing here that touches the keychain.
+    private let rules: SealedRules
+    /// Internal rather than private so a test can put a reader with a seam in it
+    /// in the engine's hand; nothing else assigns it after `init`.
+    var reader: FolderReader
     private let runner: RuleRunner
+    /// `WatchScope`'s reference point for a folder's root; the runner and
+    /// `undoer` hold the same one for the files.
+    private let home: String
+    /// The other direction, through the same gate.
+    private let undoer: UndoRunner
     private let queue = DispatchQueue(label: "helm.rules", qos: .utility)
-    /// Behind `queue`, like everything else here. It is written on the main
-    /// actor (`activate`/`deactivate` — `ModuleHost` is `@MainActor`) and read
-    /// from `refreshWatch`, which the `folders` setter reaches from the
-    /// transport handler on whatever thread called it. This class is
-    /// `@unchecked Sendable`; that has to mean something.
+    /// Behind `queue`: `activate`/`deactivate` run on main and `refreshWatch`
+    /// wherever the model's `save` ran.
     private var watcher: FolderWatcher?
     private var sweepTimer: DispatchSourceTimer?
 
-    /// The rule set is read from the timer, from FSEvents and from the
-    /// transport — three threads, none of them `queue`, because the read has to
-    /// answer before the work is dispatched onto it. So the key and the verdict
-    /// carry their own lock rather than borrowing one that is held elsewhere.
-    private let keys: RuleKeyPort
-    private let trustLock = NSLock()
-    /// Held only around `keys.key()` — see `resolvedKey`. Never held with
-    /// `trustLock`, in either order.
-    private let keyLock = NSLock()
-    /// One decision about the stored rules at a time: reading the plist,
-    /// judging it against its seal, and recording that judgement are one
-    /// indivisible act, and so is saving a rule set.
-    ///
-    /// The four callers that read the rule set — the sweep timer, FSEvents, the
-    /// transport and the watch refresh — each record what they decided in
-    /// `refusal`. Unordered, that write says what was true of the file at the
-    /// moment *that* read snapshotted it: a read which began before something
-    /// edited the plist could finish after the read that saw the edit and put
-    /// "these are Helm's own rules" back over "something else wrote these".
-    /// Which of the two verdicts a person is shown then depends on which thread
-    /// the scheduler ran last, and the verdict is the only signal they get.
-    /// `AutopilotSealRaceTests` holds one read open and asserts on the other.
-    ///
-    /// Taken before `keyLock`, never after, and never with `trustLock` held —
-    /// `trustLock` answers `rulesRefused`, which must not wait behind a keychain
-    /// prompt. Everything that waits on this lock is already a caller that wants
-    /// the rule set, which is what `keyLock` makes them queue for in any case.
-    private let decisionLock = NSLock()
-    private var key: RuleKey?
-    private var refusal: Refusal?
-    /// Whether the one trust-on-first-use adoption is still unspent. See
-    /// `takeTheOneAdoption`.
-    private var adoptable = false
+    /// Where an unattended pass's one banner goes; nil in tests not about it.
+    /// It owns the task waiting on macOS too, so `deactivate` cancels one thing.
+    private let sweepNotice: SweepNotifier?
+
+    /// "A pass went into the history": said after the write landed, never with
+    /// it. Carries nothing — the model re-asks, so the read that fills the page
+    /// stays the one that judges the seal and the window.
+    private let historyChanged: @Sendable () -> Void
 
     /// Hourly. The events cover anything that happens; this only exists for
     /// conditions that come true by themselves, which is a scale of hours.
     private static let sweepInterval: TimeInterval = 3600
 
-    /// `home` is `WatchScope`'s reference point, injected so a test can point a
-    /// whole engine at a temporary directory without being exempted from the
-    /// gate the module's safety rests on. `keys` is injected for the same
-    /// reason and one more: the production key lives in the user's login
-    /// keychain, and a test suite must leave nothing there.
-    public init(store: NamespacedStore, transport: LocalTransport = LocalTransport(),
+    /// `home`, `keys` and `sequence` are injected so a test can point a whole
+    /// engine at a temporary directory without being exempted from the gate,
+    /// and leave nothing in the user's login keychain.
+    public init(store: NamespacedStore,
                 home: String = NSHomeDirectory(),
-                keys: RuleKeyPort = KeychainRuleKey()) {
+                keys: RuleKeyPort = KeychainRuleKey(),
+                sequence: RuleSequencePort = KeychainRuleSequence(),
+                sweepNotice: SweepNotifier? = nil,
+                historyChanged: @escaping @Sendable () -> Void = {}) {
+        self.sweepNotice = sweepNotice
+        self.historyChanged = historyChanged
+        self.home = home
+        self.reader = FolderReader(home: home)
         self.runner = RuleRunner(home: home)
+        self.undoer = UndoRunner(home: home)
         self.store = store
-        self.keys = keys
-        self.localTransport = transport
-        self.transport = transport
-        wireTransport()
-        // **Nothing here reads the key.** `ModuleHost.bootstrap()` builds every
-        // enabled module's engine on the main thread inside
-        // `applicationDidFinishLaunching`, before the status item exists, and
-        // reading the key can take as long as a person takes to answer a modal
-        // keychain prompt — which an ad-hoc build raises on every rebuild,
-        // because its designated requirement is its cdhash and a rebuilt binary
-        // is a different application to the keychain. Measured on an installed
-        // build: two prompts per launch, 20.7 s and 31.1 s with no menu bar.
-        //
-        // The key must still start existing at the first launch of this build —
-        // its absence is the whole migration policy below — and `activate` is
-        // what makes that true: it reads the rule set, and the first read
-        // resolves the key. See `AutopilotLaunchTests`.
+        self.rules = SealedRules(store: store, keys: keys, sequence: sequence)
+        // **Nothing here reads the keychain** (`SealedRules.init` says why).
+    }
+
+    // MARK: - The folders
+
+    public var folders: [WatchedFolder] {
+        get { rules.folders }
+        set {
+            // Outside the decision the setter takes: it only enqueues, but what
+            // it enqueues is another decision.
+            if rules.save(newValue) { refreshWatch() }
+        }
+    }
+
+    /// Throw away a rule set that was not written by Helm, so the page can be
+    /// used again. The one thing the card above the folder list may send.
+    func discardRefusedRules() { rules.discardRefused() }
+
+    /// What the page asks for beside the folder list. The reason is a side
+    /// effect of judging the rules, so the two are asked together.
+    var status: AutopilotStatus {
+        let (watched, reason, unapplied) = rules.decision()
+        // One question per folder, asked outside that decision: a page opening
+        // is not a reason to hold every other reader of the rule set behind a
+        // filesystem call, and `state(of:)` never touches the rules.
+        var states: [String: FolderState] = [:]
+        for folder in watched {
+            // The sweep's own root question first: told `.read` for a folder
+            // the gate refuses, the page draws no notice over a row that does nothing.
+            states[folder.id] = WatchScope.allows(folder.path, home: home)
+                ? reader.state(of: folder.path) : .refused
+        }
+        return AutopilotStatus(refusal: reason, folders: states,
+                               watching: watchLock.withLock { watching },
+                               historyRefused: historyRefused, unapplied: unapplied)
     }
 
     public func activate() {
@@ -109,230 +115,50 @@ public final class AutopilotEngine: ModuleEngine, @unchecked Sendable {
         }
         sweepTimer?.cancel()
         sweepTimer = nil
+        sweepNotice?.cancel()
     }
 
-    // MARK: - The folders
-
-    public var folders: [WatchedFolder] {
-        get { decisionLock.withLock { decided() } }
-        set {
-            let saved = decisionLock.withLock { save(newValue) }
-            // Outside the lock. It only enqueues, but what it enqueues is
-            // another decision, which takes this lock.
-            if saved { refreshWatch() }
-        }
+    /// An engine dropped without `deactivate` still stops its timer and its
+    /// pending banner. Not dispatched onto `queue`: `FolderWatcher` stops in its
+    /// own `deinit`.
+    deinit {
+        sweepTimer?.cancel()
+        sweepNotice?.cancel()
     }
 
-    /// Whose rules the plist holds, and the ones that may run. Behind
-    /// `decisionLock`, with the `refusing` calls it makes.
-    private func decided() -> [WatchedFolder] {
-        // Unverifiable is refused, not assumed. Without a key there is no
-        // way to tell the person's rules from anyone else's, and this
-        // module moves files with nobody watching.
-        guard let resolved = resolvedKey() else { refusing(.noKey); return [] }
-        // Spent here, before the rules are even looked at, so that a machine
-        // whose plist held nothing on the first run of this build cannot be
-        // handed a rule set a month later and read it as one that predates
-        // the seal.
-        let key = RuleKey(material: resolved.material, firstUse: takeTheOneAdoption())
-        guard let data = store.data("folders"), !data.isEmpty else { return [] }
-        switch RuleSeal.verdict(payload: data, mac: storedMAC, key: key) {
-        case .sealed:
-            break
-        case .adopt:
-            store.set(RuleSeal.mac(for: data, key: key.material), for: RuleSeal.storeKey)
-            HelmLog.shared.info("autopilot", "sealed the rules that were already here")
-        case .broken:
-            refusing(.tampered)
-            return []
-        }
-        refusing(nil)
-        guard let list = try? JSONDecoder().decode([WatchedFolder].self, from: data)
-        else { return [] }
-        // On the way out as well as in. The setter has always brought
-        // numbers into range, and a plist somebody edited by hand — or one
-        // written by an older build — never went through the setter. It
-        // reaches the engine here.
-        return list.map(\.storable)
-    }
-
-    /// The rule set on its way to the plist, sealed. Behind `decisionLock` for
-    /// the reason above and one more: the payload and its seal are two writes,
-    /// and a read landing between them judges a rule set against the seal of the
-    /// one before it — which is the same "something else wrote these" the module
-    /// exists to report, said about Helm's own save.
-    ///
-    /// True when something was written, which is when the watch has to catch up.
-    private func save(_ folders: [WatchedFolder]) -> Bool {
-        // No key, no save. Writing the rules unsealed would be worse than
-        // refusing: the next launch would read them as somebody else's and
-        // throw away work the person had just done.
-        guard let key = resolvedKey() else {
-            HelmLog.shared.error("autopilot",
-                                 "could not seal \(folders.count) folders, so they were not saved")
-            return false
-        }
-        // Encoding a rule list can genuinely fail — `JSONEncoder` refuses a
-        // non-finite `Double`, which a condition can hold — and returning
-        // quietly discarded every folder and every rule while the screen
-        // went on showing the new state. The old list survives instead, and
-        // the failure is in the log.
-        // Clamped first: a condition holding ±∞ makes `JSONEncoder` throw,
-        // and the rules are one JSON value — so one unencodable number in
-        // one rule discarded every folder and every rule the person had,
-        // silently, while the screen went on showing the new state.
-        do {
-            let data = try JSONEncoder().encode(folders.map(\.storable))
-            // Rules first, seal second. Interrupted between the two, the
-            // plist holds a rule set whose seal does not fit it — which is
-            // refused, and refusing rules the person did save is the
-            // survivable half of this pair.
-            store.set(data, for: "folders")
-            store.set(RuleSeal.mac(for: data, key: key.material), for: RuleSeal.storeKey)
-            // Whatever was in the file before, these are Helm's now.
-            refusing(nil)
-            return true
-        } catch {
-            HelmLog.shared.failure("autopilot", "could not save \(folders.count) folders", error)
-            return false
-        }
-    }
-
-    private var storedMAC: String? {
-        let mac = store.string(RuleSeal.storeKey, default: "")
-        return mac.isEmpty ? nil : mac
-    }
-
-    // MARK: - Whose rules these are
-
-    /// True while the stored rule set is not being run — it does not match its
-    /// seal, or there is no key to check it against.
-    ///
-    /// **This has no reader yet, and that is a known gap rather than an
-    /// oversight.** A refused rule set makes `folders` empty, so the settings
-    /// page draws its "no folders yet" empty state: a person whose rules were
-    /// tampered with is told they never had any. The log says what happened and
-    /// nothing on screen does.
-    ///
-    /// What closing it takes, precisely:
-    ///
-    /// 1. a `rulesRefused` command in `wireTransport`, beside `history`;
-    /// 2. `@Published var rulesRefused` on `AutopilotViewModel`, read in
-    ///    `load()` — not the existing `banner`, which is a dismissible report
-    ///    of a sweep and this must not be dismissible;
-    /// 3. a card above the folder list in `AutopilotSettingsPage`, with an
-    ///    `ApStr` string in all eight languages saying the rules on disk were
-    ///    not written by Helm and none of them are running.
-    ///
-    /// It is left undone deliberately. The affordance beside that message is a
-    /// real decision — the obvious one, "discard them and start again", throws
-    /// away the person's own rules on the reading of a machine that has just
-    /// been told it cannot trust what it is reading — and the house rule is
-    /// that UI is verified in the running app through the env-gated screenshot
-    /// harness, which lives in a target this work may not touch. A card that
-    /// compiles is not a card that was seen.
-    public var rulesRefused: Bool { trustLock.withLock { refusal != nil } }
-
-    private enum Refusal { case tampered, noKey }
-
-    /// Logged on the way in, once per transition. The rules are read on every
-    /// sweep, every filesystem event and every settings request, and a line per
-    /// read would bury the log in the state it is warning about.
-    private func refusing(_ next: Refusal?) {
-        trustLock.lock()
-        defer { trustLock.unlock() }
-        guard next != refusal else { return }
-        refusal = next
-        switch next {
-        case .tampered:
-            // No path, no folder, no rule name: the log ships to strangers, and
-            // this line is about the rule set as a whole in any case.
-            HelmLog.shared.error("autopilot",
-                                 "the stored rules do not match their seal — something other " +
-                                 "than Helm wrote them; none of them will run")
-        case .noKey:
-            HelmLog.shared.error("autopilot",
-                                 "the key the rules are sealed with is unavailable; " +
-                                 "no rules will run until it can be read")
-        case .none:
-            break
-        }
-    }
-
-    /// The key, resolved once per run and held. The `firstUse` it carries out
-    /// of the keychain is not the one the verdict sees — that one comes from
-    /// `takeTheOneAdoption`, which is stricter.
-    ///
-    /// **`trustLock` is not held across the port call.** The port can sit inside
-    /// a modal keychain prompt for as long as a person ignores it, and
-    /// `trustLock` is also what answers `rulesRefused` — so holding it there put
-    /// a dialog between the UI and the engine's own state. `keyLock` is held
-    /// instead: it serialises the port, so the three threads that read the rule
-    /// set cannot each raise a prompt of their own, and it guards nothing any
-    /// other caller wants.
-    private func resolvedKey() -> RuleKey? {
-        if let held = trustLock.withLock({ key }) { return held }
-
-        keyLock.lock()
-        defer { keyLock.unlock() }
-        // Another thread may have resolved it while this one waited.
-        if let held = trustLock.withLock({ key }) { return held }
-        guard let resolved = keys.key() else { return nil }
-
-        return trustLock.withLock {
-            key = RuleKey(material: resolved.material, firstUse: false)
-            // Armed by the keychain having had to create the item, and by
-            // nothing else. This is the entire migration policy: the key's
-            // absence is the only evidence available that this installation
-            // predates sealing, and it is evidence kept somewhere the plist's
-            // author cannot reach.
-            adoptable = resolved.firstUse
-            return key
-        }
-    }
-
-    /// **The migration, and the judgement behind it.** People upgrading to this
-    /// build have rules and no seal. Refusing them would delete real
-    /// configuration — a worse defect than the one the seal closes, and one the
-    /// person has no way to diagnose. So the run that *creates* the key accepts
-    /// the rule set it finds and seals it: trust on first use.
-    ///
-    /// The weakness is real and worth stating plainly: an attacker who plants
-    /// rules before the first run of this build has them adopted, and wins. It
-    /// is accepted because it is a race they must win once, on one machine,
-    /// against an update they cannot schedule — against a door that today
-    /// stands open at any hour on every machine.
-    ///
-    /// What is not left open is re-arming it, which would give that back:
-    ///
-    /// - The latch is the keychain item, not a flag in the plist. Writing rules
-    ///   *and deleting `foldersMAC`* is the obvious attack on trust-on-first-use
-    ///   and it buys nothing, because the seal's absence is not what says a
-    ///   migration is due. Deleting the keychain item would say so, and that is
-    ///   an item whose access list names only Helm — another process removing it
-    ///   has to get past the user.
-    /// - One adoption per run of the process, spent at the first read of the
-    ///   rule set whether or not there was one to read. Helm stays running for
-    ///   days; without this, an attacker who wrote rules at any point during the
-    ///   launch that created the key would be adopted too.
-    private func takeTheOneAdoption() -> Bool {
-        trustLock.lock()
-        defer { trustLock.unlock() }
-        defer { adoptable = false }
-        return adoptable
-    }
-
-    /// On the engine's queue, including the *read*.
-    ///
-    /// Reading `folders` resolves the key, and both callers arrive on a thread
-    /// that must not wait for a keychain prompt: `activate` on the main thread
-    /// during launch, the setter on whatever thread the transport handed it.
-    /// Only the `watcher?.watch` used to be dispatched here, which left the
-    /// blocking half on the caller.
+    /// On the engine's queue, including the *read*: reading `folders` resolves
+    /// the key, and neither caller may wait on a keychain prompt (`activate` on
+    /// main during launch, the setter wherever the model's `save` ran).
     private func refreshWatch() {
         queue.async { [self] in
             let paths = folders.filter(\.enabled).map(\.path)
-            watcher?.watch(paths)
+            // The watcher's answer is recorded, so the log never says a folder
+            // is watched while no stream is running.
+            watcher?.watch(paths) { [weak self] started in
+                self?.record(watching: started, over: paths.count)
+            }
+        }
+    }
+
+    /// Whether a stream is running, as the watcher last answered. `nil` until it
+    /// has been asked — an engine nobody activated does not know, and "does not
+    /// know" is not "no".
+    private let watchLock = NSLock()
+    private var watching: Bool?
+
+    private func record(watching started: Bool, over count: Int) {
+        let changed: Bool = watchLock.withLock {
+            guard watching != started else { return false }
+            watching = started
+            return true
+        }
+        guard changed else { return }
+        if started {
+            HelmLog.shared.info(Self.moduleID, "watching \(count) folder(s)")
+        } else if count > 0 {
+            HelmLog.shared.error(Self.moduleID,
+                                 "nothing is watching \(count) folder(s); "
+                                 + "only the hourly sweep will act")
         }
     }
 
@@ -346,164 +172,282 @@ public final class AutopilotEngine: ModuleEngine, @unchecked Sendable {
 
     // MARK: - What it did
 
-    /// What Autopilot did, newest first, over the last thirty days.
-    ///
-    /// Read through the window on the way out as well as on the way in, so a
-    /// store left behind by a machine that was asleep for a month shows nothing
-    /// rather than a page of history that is no longer true.
-    public var history: [ActionRecord] {
-        ActionHistory.within(ActionHistory.decode(store.data(Self.historyKey)))
+    /// What Autopilot did, newest first, over the last thirty days. Windowed on
+    /// the way out too, so a machine asleep for a month shows nothing stale.
+    var history: [ActionRecord] {
+        ActionHistory.within(ActionHistory.decode(store.data(ActionHistory.storeKey)))
     }
 
-    /// On the engine's own queue, like every write to this key.
+    /// Whether the stored history is not Helm's: then nothing in it is put back
+    /// or added to. It is shown all the same, since a rewritten history is
+    /// itself something that happened.
     ///
-    /// `remember` is a read-modify-write and reaches the store from the timer,
-    /// from `offQueue` and from the FSEvents path — all on `queue`. This
-    /// arrived on whatever thread the transport handed it, so a clear landing
-    /// between a `remember`'s read and its write was simply undone, and a row
-    /// survived "Clear".
-    public func clearHistory() {
-        // `sync`, not `async`: the caller's next line reads the history back,
-        // and a clear that has not landed yet reads as a clear that did not
-        // happen. Safe from the transport, which arrives on the concurrency
-        // pool and never on this queue.
-        queue.sync { store.set(nil, for: Self.historyKey) }
+    /// **The whole verdict is on the queue.** The history and its seal are two
+    /// store reads (two writes in `write`); a reader between them could hold
+    /// Helm's new seal over the old history and call it rewritten. `remember`
+    /// and `putBack` judge the pair on this queue too
+    /// (`TheHistorysVerdictIsOneReadingTests`). Safe to `sync`: `readStatus`
+    /// runs off the cooperative pool, never on this queue.
+    public var historyRefused: Bool {
+        !queue.sync { rules.historyIsHelms(store.data(ActionHistory.storeKey)) }
     }
 
-    private static let historyKey = "history"
+    /// On the engine's queue: a clear landing inside `remember`'s
+    /// read-modify-write would be undone.
+    func clearHistory() {
+        // `sync`: the caller reads the history back next. Safe from
+        // `dropHistory`, which never runs on this queue.
+        queue.sync { rules.clearHistory() }
+    }
 
-    /// Written once for a whole pass rather than once per file: a sweep of a
-    /// full Downloads folder is one write, not two hundred.
+    /// Written once per pass, not once per file.
+    ///
+    /// **Nothing is folded into a history that does not verify**: sealing the
+    /// result would sign records something else wrote, and a return would act
+    /// on them. Deleting it would take the warning off the page unread. So it
+    /// is frozen, with the way out on the page, and the run's work is in the log.
     private func remember(_ records: [ActionRecord]) {
         guard !records.isEmpty else { return }
-        var kept = ActionHistory.decode(store.data(Self.historyKey))
+        let stored = store.data(ActionHistory.storeKey)
+        guard rules.historyIsHelms(stored) else {
+            HelmLog.shared.error(Self.moduleID,
+                                 "the stored history was not written by Helm, so \(records.count) "
+                                 + "records were not added to it and none of it can be put back")
+            return
+        }
+        var kept = ActionHistory.decode(stored)
         // Oldest first, so the newest ends up at the head after the last insert.
         for record in records.sorted(by: { $0.at < $1.at }) {
             kept = ActionHistory.recording(record, into: kept)
         }
-        store.set(ActionHistory.encode(kept), for: Self.historyKey)
+        guard write(kept) else { return }
+        // Only once the write landed. A return is not announced: the page's
+        // own gesture made it, and it reloads.
+        historyChanged()
     }
 
-    /// What a folder's rules would do to what is in it right now.
-    ///
-    /// The same value the runner executes, so what someone was shown on the dry
-    /// run and what happens afterwards cannot drift apart. That is the module's
-    /// fourth guarantee — a rule must not run before it has been seen — and the
-    /// sentence had come loose from the function that keeps it.
-    public func preview(_ folder: WatchedFolder) -> [RulePlan] {
-        let files = reader.facts(in: folder.path, depth: folder.depth)
-        return RulePlan.decide(files, rules: folder.rules.filter(\.enabled))
-    }
-
+    /// The seal first, then the history it signs. A death between the writes
+    /// leaves a mismatched pair either way, which refuses; this order means a
+    /// keychain that will not answer leaves the old history still signed.
+    /// Answers whether it wrote, so `remember` announces no refused seal.
     @discardableResult
-    public func sweep(_ folder: WatchedFolder) -> SweepReport {
-        let files = reader.facts(in: folder.path, depth: folder.depth)
+    private func write(_ history: [ActionRecord]) -> Bool {
+        guard let data = ActionHistory.encode(history), rules.seal(history: data) else { return false }
+        store.set(data, for: ActionHistory.storeKey)
+        return true
+    }
+
+    // MARK: - Putting it back
+
+    /// Put one action back. A one-line report, so the page reads a single
+    /// return and a whole pass the same way.
+    @discardableResult
+    public func undo(_ recordID: String) -> UndoReport {
+        putBack { $0.id == recordID }
+    }
+
+    /// Put a whole pass back, newest first: a pass can have moved two files
+    /// onto one name, and undoing the numbered second arrival first gives each
+    /// its own name back.
+    @discardableResult
+    func undoRun(_ run: String) -> UndoReport {
+        putBack { $0.run == run }
+    }
+
+    /// On `queue`, like every read-modify-write of this key.
+    ///
+    /// **The seal is asked once, for the whole gesture**: every field a return
+    /// acts on comes from the history, so one something else wrote is refused
+    /// entire. The refusal is reported per line, the only place it can be said.
+    private func putBack(_ matching: (ActionRecord) -> Bool) -> UndoReport {
+        let stored = store.data(ActionHistory.storeKey)
+        var history = ActionHistory.within(ActionHistory.decode(stored))
+        let chosen = history.filter(matching)
+        guard rules.historyIsHelms(stored) else {
+            return UndoReport(lines: chosen.map {
+                UndoReport.Line(id: $0.id, file: $0.file, outcome: .refused(.historyRefused))
+            })
+        }
+        let key = rules.keyMaterial
+        let now = Date()
+        var lines: [UndoReport.Line] = []
+        // Newest first, which `within` already sorts them into.
+        for record in chosen {
+            let outcome = undoer.undo(record, key: key)
+            lines.append(UndoReport.Line(id: record.id, file: record.file, outcome: outcome))
+            // Only what really went back is marked. A row marked after a
+            // refusal is a row that can never be tried again.
+            guard case .restored = outcome,
+                  let index = history.firstIndex(where: { $0.id == record.id })
+            else { continue }
+            history[index] = history[index].undone(at: now)
+        }
+        let report = UndoReport(lines: lines)
+        if !report.restored.isEmpty {
+            write(history)
+            HelmLog.shared.info(Self.moduleID, "put back \(report.restored.count) of \(lines.count)")
+        }
+        if !report.notPutBack.isEmpty {
+            HelmLog.shared.warn(Self.moduleID, "could not put back \(report.notPutBack.count)")
+        }
+        return report
+    }
+
+    /// What a folder's rules would do to it right now: the value the runner
+    /// executes, so the dry run and what happens cannot drift apart.
+    func preview(_ folder: WatchedFolder) -> [RulePlan] {
+        // A full folder read per keystroke is bulk work, so it names itself
+        // like `runNow`, with the reading inside the phase: a phase that has
+        // ended cannot be excluded from its own line.
+        HelmActivity.phase("autopilot.preview") {
+            defer { HelmLog.shared.memory("autopilot.preview") }
+            // A refused root previews as nothing (`readGated`).
+            return RulePlan.decide(readGated(folder).files, rules: folder.rules.filter(\.enabled))
+        }
+    }
+
+    /// A folder read, with the gate asked on both sides of it.
+    ///
+    /// Before: the root, because by the time the runner's per-file gate
+    /// refuses, every name in the folder is in hand. After: every file, because
+    /// a link put in place of an ancestor meanwhile leads the walk somewhere
+    /// the first question never judged, and the walk answers in the resolved
+    /// spelling. Dropped here, those are never planned, counted, logged or
+    /// recorded. A refused root reads as `.refused`.
+    private func readGated(_ folder: WatchedFolder) -> FolderReading {
+        guard WatchScope.allows(folder.path, home: home) else { return .refused }
+        let reading = reader.reading(in: folder.path, depth: folder.depth)
+        return FolderReading(state: reading.state,
+                             files: reading.files.filter { WatchScope.allows($0.path, home: home) })
+    }
+
+    /// `manual` (only `runNow`) decides the sweep's voice (`SweepAnnouncement`)
+    /// and reaches no banner: the person is looking at the page.
+    @discardableResult
+    func sweep(_ folder: WatchedFolder, manual: Bool = false) -> SweepReport {
+        swept(folder, manual: manual).report
+    }
+
+    /// The sweep with the records it wrote: the banner is decided from those,
+    /// the log line from the report, so three folders make one banner.
+    private func swept(_ folder: WatchedFolder,
+                       manual: Bool) -> (report: SweepReport, records: [ActionRecord]) {
+        // The root is asked before it is read (`readGated`): what the sweep
+        // reads goes into a history any process can read.
+        let reading = readGated(folder)
+        let files = reading.files
         let plans = RulePlan.decide(files, rules: folder.activeRules)
+        let key = rules.keyMaterial
+        // One value for the whole pass, so the page can offer to put a sweep
+        // back rather than five hundred separate rows.
+        let pass = UUID().uuidString
         var acted = 0, refused = 0, failed = 0
         var records: [ActionRecord] = []
+        let counters = CounterBook()
         for plan in plans {
             let path = plan.facts.path
-            let outcome = runner.run(plan, at: path)
-            if let record = ActionRecord.of(plan, outcome) { records.append(record) }
+            let outcome = runner.run(plan, at: path, key: key, counters: counters)
+            if let record = ActionRecord.of(plan, outcome, run: pass) { records.append(record) }
             switch outcome {
             case .moved, .renamed, .tagged, .trashed:
                 acted += 1
             case .alreadyDone:
                 break
-            case let .refused(reason):
+            case .refused, .targetOutOfScope:
                 refused += 1
-                HelmLog.shared.warn("autopilot", "refused \(Redact.path(path)): \(reason.rawValue)")
-            case let .failed(description):
+                warnUnlessDone(outcome, plan: plan, at: path)
+            case .failed:
                 failed += 1
-                HelmLog.shared.warn("autopilot", "failed \(Redact.path(path)): \(description)")
+                warnUnlessDone(outcome, plan: plan, at: path)
             }
         }
         remember(records)
         let report = SweepReport(folderID: folder.id, examined: files.count,
-                                 acted: acted, refused: refused, failed: failed)
-        if acted + refused + failed > 0 {
-            HelmLog.shared.info("autopilot", "swept \(files.count), acted \(acted), " +
-                                         "refused \(refused), failed \(failed)")
+                                 acted: acted, refused: refused, failed: failed,
+                                 folder: reading.state)
+        if let line = SweepAnnouncement.line(for: report, manual: manual) {
+            HelmLog.shared.info(Self.moduleID, line)
         }
-        return report
+        // A folder that could not be read at all is the one thing a sweep of
+        // nothing has to say out loud: unattended, hourly, and otherwise
+        // indistinguishable from a folder where there was nothing to do.
+        if reading.state != .read {
+            HelmLog.shared.warn(Self.moduleID,
+                                "\(Redact.path(folder.path)) could not be swept: \(reading.state.rawValue)")
+        }
+        return (report, records)
     }
 
-    /// Every enabled folder, which is what the sweep timer runs.
-    ///
-    /// Labelled because it is unattended. `HelmLog.memory` is a delta against the
-    /// last reading for the same label and is silent below 8 MB, so a sweep that
-    /// costs nothing says nothing — but the app's memory trail had a hole exactly
-    /// the shape of this method: growth appearing between two `idle` readings with
-    /// no command in between, because a timer is not a command. A reading here
-    /// turns "something happened" into "the sweep happened", and the reclaim hands
-    /// the emptied regions back to macOS at the moment the work ends rather than
-    /// leaving them resident until the next labelled operation
-    /// (docs/superpowers/plans/2026-07-29-third-pass.md has the trail).
+    /// One folder, because a person asked, and always answered out loud: with
+    /// `sweep`'s conditional line, a run that found nothing and one that never
+    /// started would be the same silence. The memory reading is inside the phase.
     @discardableResult
-    public func sweepAll() -> [SweepReport] {
-        let reports = HelmActivity.phase("autopilot.sweep") {
-            folders.filter(\.enabled).map { sweep($0) }
+    func runNow(_ folder: WatchedFolder) -> SweepReport {
+        HelmActivity.phase("autopilot.runNow") {
+            defer { HelmLog.shared.memory("autopilot.runNow") }
+            return sweep(folder, manual: true)
         }
-        guard !reports.isEmpty else { return reports }
-        HelmLog.shared.memory("autopilot.sweep")
-        return reports
     }
 
-    /// One event's worth of work. The paths FSEvents reports are files, and the
-    /// folder they belong to decides which rules they meet.
+    /// Every enabled folder: the sweep timer's pass. Labelled because a timer
+    /// is not a command, and growth between two `idle` readings needs something
+    /// to blame (Architecture/DiagnosticsLog.md § The memory trail).
+    @discardableResult
+    func sweepAll() -> [SweepReport] {
+        let passes = HelmActivity.phase("autopilot.sweep") {
+            folders.filter(\.enabled).map { swept($0, manual: false) }
+        }
+        guard !passes.isEmpty else { return [] }
+        HelmLog.shared.memory("autopilot.sweep")
+        // One banner for the whole hour, never one per watched folder: «what did
+        // Helm do while I was away» is a question about the pass. `runNow` does
+        // not come through here, which is how it stays silent.
+        sweepNotice?.tell(passes.flatMap(\.records))
+        return passes.map(\.report)
+    }
+
+    /// One batch of FSEvents paths; the folder each belongs to decides its rules.
     ///
-    /// An FSEvents stream is recursive whether or not anyone asked, so the depth
-    /// has to be applied here — without it, the folder's own "include
-    /// subfolders" setting did not reach the module's primary trigger and a
-    /// depth-1 watch on Downloads acted on every file in every project unzipped
-    /// into it.
-    /// The unattended path: a file arrived and a rule acted on it with nobody
-    /// looking. Which is exactly why it is logged — this used to record only
-    /// refusals and failures, so a rule that worked left no trace at all, and
-    /// the answer to "what moved my file" was nowhere. `sweep` has always
-    /// logged its totals; this had `default: break`.
-    private func handle(_ changed: [String]) {
-        let watched = folders.filter(\.enabled)
-        guard !watched.isEmpty else { return }
+    /// The stream is recursive regardless, so `plan(for:among:)` asks the
+    /// sweep walk's question, or a depth-1 watch on Downloads would act inside
+    /// every unzipped project and bundle. Internal so a test can drive the leg:
+    /// `kFSEventStreamCreateFlagIgnoreSelf` gives a test's file no event.
+    func handle(_ changed: [String]) {
         queue.async { [self] in
-            var acted = 0
-            var records: [ActionRecord] = []
-            for path in Set(changed) {
-                guard let folder = self.folder(for: path, among: watched),
-                      FileManager.default.fileExists(atPath: path),
-                      let facts = reader.facts(of: URL(fileURLWithPath: path)),
-                      let plan = RulePlan.decide(facts, rules: folder.activeRules)
-                else { continue }
-                let outcome = runner.run(plan, at: path)
-                if let record = ActionRecord.of(plan, outcome) { records.append(record) }
-                switch outcome {
-                case let .moved(destination):
-                    acted += 1
-                    HelmLog.shared.info("autopilot",
-                                        "moved \(Redact.path(path)) → \(Redact.path(destination))")
-                case let .renamed(name):
-                    acted += 1
-                    HelmLog.shared.info("autopilot",
-                                        "renamed \(Redact.path(path)) → \(Redact.path(name))")
-                case let .tagged(tag):
-                    acted += 1
-                    HelmLog.shared.info("autopilot", "tagged \(Redact.path(path)): \(tag)")
-                case .trashed:
-                    acted += 1
-                    HelmLog.shared.info("autopilot", "trashed \(Redact.path(path))")
-                case .alreadyDone:
-                    break
-                case let .refused(reason):
-                    HelmLog.shared.warn("autopilot",
-                                        "refused \(Redact.path(path)): \(reason.rawValue)")
-                case let .failed(description):
-                    HelmLog.shared.warn("autopilot",
-                                        "failed \(Redact.path(path)): \(description)")
+            // Read on the engine's queue, never on `FolderWatcher`'s: reading
+            // the rule set resolves the seal's key, which can sit behind a modal
+            // keychain prompt (`AWatcherEventNeverAwaitsTheKeychainTests`).
+            let watched = folders.filter(\.enabled)
+            guard !watched.isEmpty else { return }
+            // Named while it runs, like the sweep, so the memory trail can
+            // blame it. The phase writes no log line of its own.
+            HelmActivity.phase("autopilot.watch") {
+                var acted = 0
+                var records: [ActionRecord] = []
+                let key = rules.keyMaterial
+                // One batch of events is one pass, the way one sweep is.
+                let pass = UUID().uuidString
+                let counters = CounterBook()
+                for path in Set(changed) {
+                    guard let plan = self.plan(for: path, among: watched) else { continue }
+                    let outcome = runner.run(plan, at: path, key: key, counters: counters)
+                    if let record = ActionRecord.of(plan, outcome, run: pass) {
+                        records.append(record)
+                    }
+                    if self.note(outcome, plan: plan, at: path) { acted += 1 }
                 }
-            }
-            self.remember(records)
-            if acted > 0 {
-                HelmLog.shared.info("autopilot", "watcher acted on \(acted) of \(Set(changed).count)")
+                self.remember(records)
+                if acted > 0 {
+                    HelmLog.shared.info(Self.moduleID,
+                                        "watcher acted on \(acted) of \(Set(changed).count)")
+                }
+                // The other unattended leg, same rule: a file binned a moment
+                // after it arrived is the same loss as one the sweep takes.
+                self.sweepNotice?.tell(records)
+                // Only a batch that did something is read: events arrive about
+                // once a second while files are written.
+                guard !records.isEmpty else { return }
+                HelmLog.shared.memory("autopilot.watch")
             }
         }
     }
@@ -517,87 +461,137 @@ public final class AutopilotEngine: ModuleEngine, @unchecked Sendable {
         }
     }
 
-    /// The watched folder a changed path belongs to, at that folder's depth.
+    /// The log's line for a refusal about a file.
     ///
-    /// Longest match, not first: with a folder and a subfolder of it both
-    /// watched, the inner one's rules are the ones that were written about
-    /// these files. And the prefix carries its separator — without it
-    /// `~/Downloads` claimed the files in `~/Downloads Old`.
-    private func folder(for path: String, among watched: [WatchedFolder]) -> WatchedFolder? {
-        let candidates = watched.filter { path.hasPrefix($0.path + "/") }
-        guard let folder = candidates.max(by: { $0.path.count < $1.path.count })
-        else { return nil }
-        let below = path.dropFirst(folder.path.count + 1).filter { $0 == "/" }.count
-        return below < folder.depth ? folder : nil
+    /// **A scope refusal names the rule, not the file**: the file is somewhere
+    /// no rule may reach, often a protected folder behind a link, and
+    /// `helm.log` is readable by any process running as the user. The rule's id
+    /// is enough to find it. Every other reason keeps its path.
+    static func refusalLine(_ reason: RuleOutcome.Refusal, plan: RulePlan, path: String) -> String {
+        reason == .outOfScope
+            ? "refused (rule \(plan.rule.id)): \(reason.rawValue)"
+            : "refused \(Redact.path(path)): \(reason.rawValue)"
     }
 
-    // MARK: - Transport
+    /// One file's outcome in the log, and whether it counts as work. Every case
+    /// is logged: "what moved my file" must have an answer.
+    private func note(_ outcome: RuleOutcome, plan: RulePlan, at path: String) -> Bool {
+        switch outcome {
+        case let .moved(destination):
+            HelmLog.shared.info(Self.moduleID,
+                                "moved \(Redact.path(path)) → \(Redact.path(destination))")
+        case let .renamed(name):
+            HelmLog.shared.info(Self.moduleID,
+                                "renamed \(Redact.path(path)) → \(Redact.path(name))")
+        case let .tagged(tag):
+            HelmLog.shared.info(Self.moduleID, "tagged \(Redact.path(path)): \(tag)")
+        case .trashed:
+            HelmLog.shared.info(Self.moduleID, "trashed \(Redact.path(path))")
+        case .alreadyDone:
+            return false
+        case .refused, .targetOutOfScope, .failed:
+            warnUnlessDone(outcome, plan: plan, at: path)
+            return false
+        }
+        return true
+    }
 
-    private func wireTransport() {
-        localTransport.setHandler { [weak self] command in
-            guard let self else { return Data() }
-            guard let name = AutopilotCommand(rawValue: command.name) else { return Data() }
-            switch name {
-            case .folders:
-                return EngineReply.encode(self.folders, for: command)
-            case .history:
-                return EngineReply.encode(self.history, for: command)
-            case .clearHistory:
-                self.clearHistory()
-                return Data()
-            case .setFolders:
-                guard let list = EngineReply.decode([WatchedFolder].self, from: command)
-                else { return Data() }
-                self.folders = list
-                return Data()
-            case .previewDraft:
-                // The folder arrives as a draft rather than by id: a rule being
-                // written has not been saved, and a preview of the saved
-                // version would answer a question nobody asked.
-                guard let draft = EngineReply.decode(WatchedFolder.self, from: command)
-                else { return Data() }
-                // Runs on every keystroke in the rule editor.
-                let rows = await self.offQueue { self.preview(draft).map(PreviewRow.init) }
-                return EngineReply.encode(rows, for: command)
-            case .runNow:
-                guard let payload = EngineReply.decode(WatchedFolderRef.self, from: command),
-                      let folder = self.folders.first(where: { $0.id == payload.id })
-                else { return Data() }
-                // A walk plus N moves, off the cooperative pool — and serialised
-                // with the hourly sweep, which is reachable at the same moment.
-                let report = await self.offQueue { self.sweep(folder) }
-                return EngineReply.encode(report, for: command)
-            }
+    /// The log's warning for the three outcomes that did not happen, which the
+    /// sweep and the unattended path word the same.
+    private func warnUnlessDone(_ outcome: RuleOutcome, plan: RulePlan, at path: String) {
+        switch outcome {
+        case let .refused(reason):
+            HelmLog.shared.warn(Self.moduleID, Self.refusalLine(reason, plan: plan, path: path))
+        case .targetOutOfScope:
+            HelmLog.shared.warn(Self.moduleID,
+                                "refused \(Redact.path(path)): \(RuleOutcome.Refusal.outOfScope.rawValue)")
+        case let .failed(description):
+            HelmLog.shared.warn(Self.moduleID, "failed \(Redact.path(path)): \(description)")
+        case .moved, .renamed, .tagged, .trashed, .alreadyDone:
+            break
         }
     }
-}
 
-/// One line of a dry run: the file, and the one thing that would happen to it.
-public struct PreviewRow: Codable, Equatable, Identifiable, Sendable {
-    /// The path, not the name. `ForEach` draws one row per identity, and two
-    /// files called `report.pdf` in two folders were two plans and one row — so
-    /// the screen a person reads before letting a rule loose hid a file the
-    /// rule was about to touch. Ordinary at any depth above one.
-    public var id: String { path }
-    /// Shown as the name; carried as the path for exactly the reason above.
-    public var name: String { (path as NSString).lastPathComponent }
-    public let path: String
-    public let ruleName: String
-    public let action: RuleAction
-    /// Where it lands, when the action has a where. The preview named the
-    /// action — "sort into subfolders by kind" — and left the person to work
-    /// out which subfolder, which is the only part they could not have known
-    /// from the rule they had just written.
-    ///
-    /// The folder, not the final filename: a name already taken gets numbered
-    /// at the moment of the move, and touching the disk to find out on every
-    /// keystroke of the editor is not worth knowing it a second early.
-    public let destination: String?
-
-    public init(_ plan: RulePlan) {
-        path = plan.facts.path
-        ruleName = plan.rule.name
-        action = plan.action
-        destination = PlannedDestination.describe(plan)
+    /// What a changed path has coming to it, or nothing: every question the
+    /// FSEvents leg asks before acting, in one place.
+    private func plan(for path: String, among watched: [WatchedFolder]) -> RulePlan? {
+        let url = URL(fileURLWithPath: path)
+        // The gate before any read of the path: `admits` and `facts(of:)` stat
+        // it, and a path behind a link into a protected folder is not one whose
+        // metadata this module may take — the runner's gate stays behind this.
+        guard WatchScope.allows(path, home: home),
+              let folder = folder(for: path, among: watched),
+              // The same question the sweep's reader asks, so a rule means one
+              // thing whichever trigger fires it.
+              reader.admits(url, under: folder),
+              FileManager.default.fileExists(atPath: path),
+              let facts = reader.facts(of: url)
+        else { return nil }
+        return RulePlan.decide(facts, rules: folder.activeRules)
     }
+
+    /// The watched folder a changed path belongs to: the longest match, so a
+    /// watched subfolder's rules win, and the prefix carries its separator, or
+    /// `~/Downloads` would claim `~/Downloads Old`.
+    ///
+    /// **By spelling first, by where both lead if that finds nothing**: FSEvents
+    /// reports real paths, so a folder saved as a link is spelled under no
+    /// event's path. The second question (`WatchScope.isWithin`) costs stats.
+    private func folder(for path: String, among watched: [WatchedFolder]) -> WatchedFolder? {
+        let spelled = watched.filter { path.hasPrefix($0.path + "/") }
+        let inside = spelled.isEmpty
+            ? watched.filter { path != $0.path && WatchScope.isWithin(path, $0.path) }
+            : spelled
+        return inside.max(by: { $0.path.count < $1.path.count })
+    }
+
+    // MARK: - The model's door
+
+    // Architecture/Autopilot.md § How Autopilot's model reaches its engine.
+    // The cheap ones go **never onto `queue`**: `status` and `dropHistory` take
+    // `queue.sync`, and a sync onto the running queue kills the process
+    // (`TheModelsDoorNeverWaitsOnTheEnginesQueueTests`).
+
+    public func readFolders() async -> [WatchedFolder] { await offTheCooperativePool { self.folders } }
+    public func readStatus() async -> AutopilotStatus { await offTheCooperativePool { self.status } }
+    public func readHistory() async -> [ActionRecord] { await offTheCooperativePool { self.history } }
+
+    /// Answers nothing, whether it saved or refused: the setter is what turns
+    /// down a rule set it may not overwrite, and the model re-reads.
+    public func save(_ list: [WatchedFolder]) async {
+        await offTheCooperativePool { self.folders = list }
+    }
+
+    public func dropRefusedRules() async { await offTheCooperativePool { self.discardRefusedRules() } }
+    public func dropHistory() async { await offTheCooperativePool { self.clearHistory() } }
+
+    /// The folder arrives as a draft rather than by id: a rule being written has
+    /// not been saved, and a preview of the saved version would answer a question
+    /// nobody asked. Runs on every keystroke in the rule editor.
+    public func dryRun(_ draft: WatchedFolder) async -> [PreviewRow] {
+        await offQueue {
+            let counters = CounterBook()
+            return self.preview(draft).map { PreviewRow($0, counters: counters) }
+        }
+    }
+
+    /// Nil for a folder the engine does not hold, or one that is switched off.
+    public func sweepNow(folderID: String) async -> SweepReport? {
+        guard let folder = await readFolders().first(where: { $0.id == folderID }) else { return nil }
+        // **A switched-off folder is not swept, by hand either**: checked here,
+        // not only at the button, because this is a second door. No report
+        // rather than an empty one, which would blur read, missing and refused.
+        guard folder.enabled else {
+            HelmLog.shared.info(Self.moduleID, "run now refused: the folder is switched off")
+            return nil
+        }
+        // A walk plus N moves, serialised with the hourly sweep, which is
+        // reachable at the same moment.
+        return await offQueue { self.runNow(folder) }
+    }
+
+    /// Both returns, on `queue`: a pass is N moves, and must not run while the
+    /// sweep walks the same folder.
+    public func putBack(record id: String) async -> UndoReport { await offQueue { self.undo(id) } }
+    public func putBack(run id: String) async -> UndoReport { await offQueue { self.undoRun(id) } }
 }

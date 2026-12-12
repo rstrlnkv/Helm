@@ -1,8 +1,12 @@
 import XCTest
+import HelmTestSupport
 import HelmRuntime
 @testable import Module_KeepAwake_Engine
 
-final class KeepAwakeEngineTests: XCTestCase {
+/// The engine under test and every fake it takes, built fresh for each test.
+/// It has no tests of its own: `KeepAwakeEngineTests` and `KeepAwakeToggleTests`
+/// inherit it.
+class KeepAwakeEngineRig: XCTestCase {
     var backing: InMemoryKeyValueStore!
     var store: NamespacedStore!
     var settings: KeepAwakeSettings!
@@ -29,11 +33,14 @@ final class KeepAwakeEngineTests: XCTestCase {
         pointer = FakePointer()
         clamshell = FakeClamshell()
         clock = FakeClock()
-        engine = KeepAwakeEngine(settings: settings, store: store, assertions: assertions,
-                                  displayInfo: displayInfo, displayObserver: displayObserver,
-                                  power: power, apps: apps, pointer: pointer,
-                                  clamshell: clamshell, clock: clock)
+        engine = fakeEngine(settings: settings, store: store, assertions: assertions,
+                            displayInfo: displayInfo, displayObserver: displayObserver,
+                            power: power, apps: apps, pointer: pointer, clamshell: clamshell,
+                            clock: clock)
     }
+}
+
+final class KeepAwakeEngineTests: KeepAwakeEngineRig {
 
     func test_startSession_indefinite_activates_and_prevents_sleep() {
         engine.startSession(minutes: 0)
@@ -91,11 +98,15 @@ final class KeepAwakeEngineTests: XCTestCase {
         XCTAssertTrue(engine.isActive) // suppression was cleared, so auto re-activates
     }
 
-    func test_clamshell_engage_and_disengage() {
-        store.set(true, for: "clamshellEnabled")
+    @MainActor
+    func test_clamshell_engage_and_disengage() async {
+        KeepAwakeSettings(store: store).setClamshellEnabled(true)
         clamshell.sudoersInstalled = true
 
         engine.startSession(minutes: 0)
+        // The grant is asked for off the drawing thread, so the engage lands
+        // a hop later — see `waitForTheLid`.
+        await waitUntil("the lid disabled sleep") { engine.clamshellActive }
         XCTAssertEqual(clamshell.disableSleepCalls, [true])
         XCTAssertTrue(engine.clamshellActive)
         XCTAssertEqual(backing.raw["module.keep-awake.clamshellGuard"] as? Bool, true)
@@ -106,12 +117,15 @@ final class KeepAwakeEngineTests: XCTestCase {
         XCTAssertEqual(backing.raw["module.keep-awake.clamshellGuard"] as? Bool, false)
     }
 
-    func test_clamshell_async_install_completing_after_stop_does_not_disable_sleep() {
-        store.set(true, for: "clamshellEnabled")
+    @MainActor
+    func test_clamshell_async_install_completing_after_stop_does_not_disable_sleep() async {
+        KeepAwakeSettings(store: store).setClamshellEnabled(false)
         clamshell.sudoersInstalled = false // forces the async installSudoers path
 
         engine.activate()
         engine.startSession(minutes: 0)
+        engine.lidSwitchTurned(true) // only the person's gesture on the switch asks
+        await waitUntil("the lid asked for the rule") { clamshell.installCompletion != nil }
         XCTAssertNotNil(clamshell.installCompletion, "install should have been requested")
         XCTAssertTrue(clamshell.disableSleepCalls.isEmpty, "must not disable sleep before install completes")
 
@@ -126,11 +140,21 @@ final class KeepAwakeEngineTests: XCTestCase {
         XCTAssertFalse(store.bool("clamshellGuard", default: false))
     }
 
-    func test_clamshell_recovery_on_activate() {
+    @MainActor
+    func test_clamshell_recovery_on_activate() async {
         store.set(true, for: "clamshellGuard")
         clamshell.pmset = "SleepDisabled 1"
+        // The grant, because the recovery is `sudo -n pmset disablesleep 0`:
+        // without a passwordless rule the call fails. A launch that finds this
+        // state and no grant keeps the note instead —
+        // `APmsetThatRefusedIsNotASuccessTests` is where that half lives.
+        clamshell.sudoersInstalled = true
 
         engine.activate()
+        // The launch recovery is two child processes on a queue of its own, and
+        // the note is cleared last — waiting on the call itself would judge the
+        // store one hop early.
+        await waitUntil("the lid put sleep back") { !store.bool("clamshellGuard", default: false) }
         XCTAssertEqual(clamshell.disableSleepCalls, [false])
         XCTAssertEqual(backing.raw["module.keep-awake.clamshellGuard"] as? Bool, false)
     }
@@ -155,11 +179,31 @@ final class KeepAwakeEngineTests: XCTestCase {
         XCTAssertFalse(engine.isActive)
     }
 
+    /// A recompute that changes nothing says nothing. Two identical recomputes
+    /// after a start are one emit; the stop behind them is the second, and ends
+    /// what is counted.
+    func test_a_recompute_that_changes_nothing_says_nothing() async {
+        let stream = engine.stream()
+        engine.startSession(minutes: 0)
+        engine.settingsChanged()
+        engine.settingsChanged()
+        engine.stopSession()
+        var said: [Bool] = []
+        for await payload in stream {
+            said.append(payload.isActive)
+            if !payload.isActive { break }
+        }
+        XCTAssertEqual(said, [true, false])
+    }
+}
+
+/// `toggleSession` starts the default duration, which no other caller reads.
+final class KeepAwakeToggleTests: KeepAwakeEngineRig {
+
     // MARK: - The one entrance the hotkey and the panel switch both use
 
-    /// `toggleSession` had no test at all, and it is what `KeepAwakeCommand
-    /// .toggle` runs — the global hotkey, and the switch at the top of the
-    /// panel tile. Everything under it was covered and the door itself was not.
+    /// `toggleSession` is what the model's `toggle()` calls — the global hotkey,
+    /// and the switch at the top of the panel tile.
     func test_toggle_starts_a_session_at_the_default_duration() {
         store.set(25, for: "defaultDurationMinutes")
 
@@ -194,10 +238,9 @@ final class KeepAwakeEngineTests: XCTestCase {
 /// Turning the module off has to take its observers with it.
 ///
 /// `IOPSPowerInfo` hands IOKit an unretained pointer to itself and adds a run
-/// loop source that nothing ever removed. `ModuleHost.disable` drops the
-/// engine, the engine owns the port, the port deallocates — and the main run
-/// loop still holds the source, so the next power event dereferences freed
-/// memory. Unplug the charger after switching Keep Awake off.
+/// loop source. `ModuleHost.disable` drops the engine, the engine owns the
+/// port, the port deallocates; a source left on the main run loop would make
+/// the next power event dereference freed memory.
 ///
 /// The crash itself is not unit-testable; what is testable is the one thing
 /// that prevents it, which is that the engine asks the port to stop.
@@ -207,13 +250,7 @@ final class PowerObserverTeardownTests: XCTestCase {
         let power = FakePower()
         let store = NamespacedStore(namespace: "keep-awake",
                                     backing: InMemoryKeyValueStore())
-        let engine = KeepAwakeEngine(settings: KeepAwakeSettings(store: store), store: store,
-                                     assertions: FakeAssertions(),
-                                     displayInfo: FakeDisplayInfo(),
-                                     displayObserver: FakeDisplayObserver(),
-                                     power: power, apps: FakeApps(),
-                                     pointer: FakePointer(), clamshell: FakeClamshell(),
-                                     clock: FakeClock())
+        let engine = fakeEngine(store: store, power: power)
         engine.activate()
         XCTAssertTrue(power.observing, "the engine watches the power source while it is on")
 
@@ -223,37 +260,50 @@ final class PowerObserverTeardownTests: XCTestCase {
                        "the run loop still holds a source pointing at a port that is about "
                        + "to be freed")
     }
+
+    func testDeactivateStopsWatchingRunningApps() {
+        let apps = FakeApps()
+        let assertions = FakeAssertions()
+        let store = NamespacedStore(namespace: "keep-awake",
+                                    backing: InMemoryKeyValueStore())
+        let settings = KeepAwakeSettings(store: store)
+        settings.setAppTriggers([AppTrigger(bundleID: "com.example.render")])
+        let engine = fakeEngine(settings: settings, store: store, assertions: assertions,
+                                apps: apps)
+        engine.activate()
+        XCTAssertTrue(apps.observing, "the engine watches launches while it is on")
+        let before = assertions.preventCount
+
+        engine.deactivate()
+        apps.ids = ["com.example.render"]
+        apps.fire()
+
+        XCTAssertFalse(apps.observing)
+        XCTAssertFalse(assertions.held, "a launch after deactivation took a hold")
+        XCTAssertEqual(assertions.preventCount, before)
+    }
 }
 
 /// An observer started twice is not two observers.
 ///
-/// `ScreenParamsObserver` kept no token and removed nothing, so every enable of
-/// the module left another `didChangeScreenParameters` block registered for the
-/// life of the process. `WorkspaceAppPort`, twenty lines below it in the same
-/// file, holds its tokens and says why — "switching the module off and on
-/// stacked another pair each time" — and the port protocol's comment claimed
-/// `NotificationCenter` observers needed no such thing.
+/// A port that keeps no token would leave another `didChangeScreenParameters`
+/// block registered for the life of the process on every enable of the module;
+/// `ScreenParamsObserver` holds its token as `WorkspaceAppPort` does.
 final class DisplayObserverStackingTests: XCTestCase {
 
-    func testStartingTwiceLeavesOneObserver() {
+    @MainActor
+    func testStartingTwiceLeavesOneObserver() async {
         let observer = ScreenParamsObserver()
-        let calls = Counter()
+        let calls = LockedCount()
         observer.startObserving { calls.bump() }
         observer.startObserving { calls.bump() }
 
         NotificationCenter.default.post(
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
         // The block runs on the main queue; drain it.
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        await drainMainQueue()
 
         XCTAssertEqual(calls.value, 1, "each enable of the module left another observer behind")
     }
 }
 
-/// A counter a `@Sendable` block may touch.
-private final class Counter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-    func bump() { lock.lock(); count += 1; lock.unlock() }
-    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
-}

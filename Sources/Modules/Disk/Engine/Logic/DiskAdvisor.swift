@@ -14,16 +14,28 @@ public struct DiskAdvice: Codable, Equatable, Sendable, Identifiable {
 
     /// One path this advice will really hand to the Trash, and what it weighs.
     ///
-    /// The weight travels with the path because a partial removal has to leave
-    /// an honest row behind: half the targets gone and the row still claiming
-    /// the whole folder is the same lie in a quieter place.
-    public struct Target: Codable, Equatable, Sendable {
+    /// The weight travels with the path so a partial removal leaves a row that
+    /// claims only what is still there.
+    struct Target: Codable, Equatable, Sendable {
         public let path: String
         public let bytes: Int
 
+        /// Every `Target` is built here, the decoder's current and older forms
+        /// included, so the figure is held to `0...DiskEntry.byteCeiling` in one
+        /// place. The file is one any process running as the user can write, and the
+        /// sum over targets in `DiskAdvice` and the deletion total read it: `Int.max`
+        /// must not pass the ceiling and a negative figure must not understate a
+        /// total. The sums saturate (`Sequence.saturatingSum()`), as the ceiling
+        /// bounds one figure and not thousands of them.
         public init(path: String, bytes: Int) {
             self.path = path
-            self.bytes = bytes
+            self.bytes = bytes.clamped(to: 0...DiskEntry.byteCeiling)
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(path: try c.decode(String.self, forKey: .path),
+                      bytes: try c.decode(Int.self, forKey: .bytes))
         }
     }
 
@@ -35,16 +47,15 @@ public struct DiskAdvice: Codable, Equatable, Sendable, Identifiable {
     /// What pressing + really removes. Usually `path` itself; for a cache it is
     /// the folder's contents, because the folder is not the app's to take away —
     /// see `DiskAdvisor.cacheFolders`. Never empty, and `bytes` is its total.
-    public let targets: [Target]
+    let targets: [Target]
     /// When the file was last **written**, as epoch seconds — the only date the
     /// scanner has (`ATTR_CMN_MODTIME`), and the one the age thresholds above
     /// are measured against. nil where there is none to give: a cache advice is
     /// a folder, whose own mtime says when something was last added to it and
     /// nothing about what is inside.
     ///
-    /// It travels with the advice because the row that asks somebody to bin a
-    /// gigabyte otherwise offers a category word as its whole reason — and the
-    /// category word claimed *use*, which no attribute here measures.
+    /// It travels with the advice so the row gives a date as its reason, not a
+    /// category word claiming *use*, which no attribute here measures.
     public let modified: TimeInterval?
 
     /// The thing itself: one path, weighing what the row says.
@@ -56,18 +67,17 @@ public struct DiskAdvice: Codable, Equatable, Sendable, Identifiable {
 
     /// The contents of a container. The row still names `path` — one row, one
     /// size, one button — and the size is the sum of what will be attempted.
-    public init(name: String, path: String, kind: Kind,
+    init(name: String, path: String, kind: Kind,
                 modified: TimeInterval? = nil, targets: [Target]) {
         self.name = name; self.path = path; self.kind = kind
         self.modified = modified
         self.targets = targets
-        self.bytes = targets.reduce(0) { $0 + $1.bytes }
+        self.bytes = targets.map(\.bytes).saturatingSum()
     }
 
-    /// A scan cached by a build that named only the container decodes as one
-    /// target: itself. Dropping the whole tree over a missing key would cost
-    /// somebody a minute of scanning on the first launch after an update, and
-    /// `modified` already earned that lesson.
+    /// A saved scan that names only the container decodes as one target:
+    /// itself. Dropping the whole tree over a missing key would cost a minute
+    /// of scanning on the first launch after an update.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let path = try c.decode(String.self, forKey: .path)
@@ -87,7 +97,7 @@ public struct DiskAdvice: Codable, Equatable, Sendable, Identifiable {
 /// Walks a finished scan tree and points at likely reclaimable space.
 /// Heuristics only — everything still goes through the basket and the user's
 /// confirmation; nothing here deletes.
-public enum DiskAdvisor {
+enum DiskAdvisor {
     private static let cacheFloor = 100_000_000          // 100 MB
     private static let downloadFloor = 50_000_000        // 50 MB
     private static let downloadAge: TimeInterval = 30 * 86_400
@@ -98,29 +108,21 @@ public enum DiskAdvisor {
     /// Cache folders whose whole **contents** are regenerable. Relative to home.
     ///
     /// The contents, and never the folder. `~/Library/Caches` carries an ACL
-    /// its children do not — `group:everyone deny delete`, which `ls -lde`
-    /// prints and which makes `trashItem` answer NSCocoaErrorDomain 513 — so a
-    /// row offering the folder recommended the one action macOS refuses.
+    /// its children do not, `group:everyone deny delete`, which makes
+    /// `trashItem` answer NSCocoaErrorDomain 513.
     ///
-    /// The other two carry no such ACL today and their containers really are
-    /// trashable, and they are still treated the same way. Two reasons, in
-    /// order: emptying is what the row already claims ("Cache — apps rebuild
-    /// it") whatever the folder's own permissions happen to be, and applications
-    /// expect their cache folder to exist; and which of the three wears the ACL
-    /// is a fact about this release of macOS, so a per-folder rule would pin
-    /// today's `ls` output into the advisor and go quietly wrong when it moves.
-    /// Uniform costs one empty folder left behind — the one Xcode would create
-    /// again on its next build.
+    /// The other two are treated the same way: emptying is what the row claims
+    /// ("Cache — apps rebuild it"), applications expect their cache folder to
+    /// exist, and which folder wears the ACL is a fact about one release of
+    /// macOS. Uniform costs one empty folder left behind.
     ///
-    /// There is no runtime "would macOS take this" probe here because there is
-    /// none to call: measured against the real folder,
+    /// There is no runtime "would macOS take this" probe:
     /// `FileManager.isDeletableFile` and `faccessat(_DELETE_OK)` both answer yes
-    /// for `~/Library/Caches`. Reading the ACL with `acl_get_file` would, and
-    /// nothing needs it while the rule is "a cache means its contents".
+    /// for `~/Library/Caches`. Only `acl_get_file` would tell, and nothing needs
+    /// it while the rule is "a cache means its contents".
     ///
-    /// `Library/Logs` was here and drew "Cache — safe to clear" over a folder
-    /// named Logs. Two different claims: a cache is rebuilt on demand, a log
-    /// is the record somebody may still need to read.
+    /// No `Library/Logs`: a cache is rebuilt on demand, a log is a record
+    /// somebody may still need to read.
     private static let cacheFolders = [
         "Library/Caches",
         "Library/Developer/Xcode/DerivedData",
@@ -128,11 +130,9 @@ public enum DiskAdvisor {
     ]
 
     /// `rootPath` is where `root` was scanned from, and it is not `home`: the
-    /// volume walk hands in `/` while home is somewhere inside it. The two were
-    /// one parameter for as long as `DiskNode` stored its own path, and the
-    /// tests never caught the conflation because they scan home itself.
-    public static func advise(root: DiskNode, rootPath: String, home: String,
-                              now: Date = Date()) -> [DiskAdvice] {
+    /// volume walk hands in `/` while home is somewhere inside it.
+    static func advise(root: DiskNode, rootPath: String, home: String,
+                       now: Date = Date()) -> [DiskAdvice] {
         var advice: [DiskAdvice] = []
 
         for relative in cacheFolders {
@@ -151,30 +151,40 @@ public enum DiskAdvisor {
         let cachePrefixes = advice.map { $0.path + "/" }
 
         let downloads = home + "/Downloads/"
-        // A depth-first descent, and deliberately not the breadth-first stack
-        // this used to be. The path is composed on the way down and released on
-        // the way up, so the strings alive at any moment number the depth of the
-        // tree — a stack of pending siblings would hold one per node still to
-        // visit, handing back as a transient spike exactly the ~345 MB that
-        // dropping the stored path saved.
+        // A depth-first descent: the path is composed on the way down and
+        // released on the way up, so the strings alive at any moment number the
+        // depth of the tree. A stack of pending siblings would hold one per
+        // node still to visit, which is what not storing paths avoids.
         func sweep(_ node: DiskNode, path: String) {
-            if !node.isDirectory, !node.isFolded, node.modified > 0,
-               UserFileScope.isRemovable(path),
-               !cachePrefixes.contains(where: { path.hasPrefix($0) }) {
+            // The pool goes **inside**, per node judged, not around the descent:
+            // `UserFileScope.isRemovable` is `standardizingPath`, a `fileExists`
+            // walk up the parent chain and `resolvingSymlinksInPath`, all of it
+            // Foundation handing back autoreleased objects, and this runs inside
+            // `offTheCooperativePool`, where the only pool that would ever drain
+            // is the one closing when the whole scan returns
+            // (`TheAdvisorKeepsOnlyItsAdviceTests`; Architecture/ModulePattern.md § Module pattern).
+            autoreleasepool {
+                // Size and age first: they cost a comparison, the gate costs
+                // filesystem calls, and most nodes of a volume fail them. The
+                // download floor and age are the weaker of the two verdicts'.
                 let age = now.timeIntervalSince1970 - node.modified
-                if path.hasPrefix(downloads), node.bytes >= downloadFloor, age > downloadAge {
-                    advice.append(DiskAdvice(name: node.name, path: path,
-                                             bytes: node.bytes, kind: .oldDownload,
-                                             modified: node.modified))
-                } else if node.bytes >= largeFloor, age > largeAge {
-                    advice.append(DiskAdvice(name: node.name, path: path,
-                                             bytes: node.bytes, kind: .largeOld,
-                                             modified: node.modified))
+                if !node.isDirectory, !node.isFolded, node.modified > 0,
+                   node.bytes >= downloadFloor, age > downloadAge,
+                   UserFileScope.isRemovable(path),
+                   !cachePrefixes.contains(where: { path.hasPrefix($0) }) {
+                    if path.hasPrefix(downloads) {
+                        advice.append(DiskAdvice(name: node.name, path: path,
+                                                 bytes: node.bytes, kind: .oldDownload,
+                                                 modified: node.modified))
+                    } else if node.bytes >= largeFloor, age > largeAge {
+                        advice.append(DiskAdvice(name: node.name, path: path,
+                                                 bytes: node.bytes, kind: .largeOld,
+                                                 modified: node.modified))
+                    }
                 }
             }
-            // A node is judged before its children, as it was when this popped a
-            // stack: `sorted` below is not stable, so a changed visit order would
-            // silently reshuffle advice of equal size.
+            // A node is judged before its children: `sorted` below is not
+            // stable, so a changed visit order would reshuffle advice of equal size.
             for child in node.children {
                 sweep(child, path: ScanPath.child(of: path, name: child.name))
             }
@@ -187,10 +197,9 @@ public enum DiskAdvisor {
     /// What clearing a cache folder really removes: everything directly inside
     /// it, each with its own weight.
     ///
-    /// The folded bucket is left out and it is not an oversight — it is an
-    /// aggregate of the small loose files, wearing the name `…`, and
-    /// `UserFileScope` refuses any path ending in one. Including it would
-    /// advertise bytes nothing would ever be asked to free.
+    /// The folded bucket is left out: it aggregates the small loose files under
+    /// the name `…`, its path names no file, and its bytes would never be asked
+    /// to free. By the flag only, since a person may give that name to a real file.
     private static func contents(of node: DiskNode,
                                  at path: String) -> [DiskAdvice.Target] {
         node.children.filter { !$0.isFolded }.map {

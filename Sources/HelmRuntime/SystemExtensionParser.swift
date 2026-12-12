@@ -1,29 +1,21 @@
 import Foundation
 
-public struct SystemExtensionInfo: Equatable, Sendable, Identifiable, Codable {
-    public var id: String { identifier }
+public struct SystemExtensionInfo: Equatable, Sendable {
     public let identifier: String
-    public let teamID: String
-    public let name: String
     public let version: String
-    public let state: String
     public let enabled: Bool
 
-    public init(identifier: String, teamID: String, name: String,
-                version: String, state: String, enabled: Bool) {
+    public init(identifier: String, version: String, enabled: Bool) {
         self.identifier = identifier
-        self.teamID = teamID
-        self.name = name
         self.version = version
-        self.state = state
         self.enabled = enabled
     }
 }
 
 /// Parses `systemextensionsctl list`. Columns are tab-separated:
 /// `enabled ⇥ active ⇥ teamID ⇥ bundleID (version) ⇥ name ⇥ [state]`
-public enum SystemExtensionParser {
-    public static func parse(_ output: String) -> [SystemExtensionInfo] {
+enum SystemExtensionParser {
+    static func parse(_ output: String) -> [SystemExtensionInfo] {
         output.split(separator: "\n").compactMap { line -> SystemExtensionInfo? in
             let columns = line.components(separatedBy: "\t")
             guard columns.count >= 6 else { return nil }
@@ -33,20 +25,14 @@ public enum SystemExtensionParser {
             let identifier = bundleField.components(separatedBy: " ").first ?? bundleField
             let version = bundleField
                 .drop(while: { $0 != "(" }).dropFirst().prefix(while: { $0 != ")" })
-            let state = columns[5].trimmingCharacters(in: .whitespaces)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-            return SystemExtensionInfo(identifier: identifier,
-                                       teamID: columns[2].trimmingCharacters(in: .whitespaces),
-                                       name: columns[4].trimmingCharacters(in: .whitespaces),
-                                       version: String(version),
-                                       state: state,
+            return SystemExtensionInfo(identifier: identifier, version: String(version),
                                        enabled: columns[0].contains("*"))
         }
     }
 
     /// The apps those extensions belong to: an extension id is the host app's
     /// id plus one component (com.acme.app.networkExtension → com.acme.app).
-    public static func hostIdentifiers(_ output: String) -> Set<String> {
+    static func hostIdentifiers(_ output: String) -> Set<String> {
         Set(parse(output).flatMap { info -> [String] in
             let parts = info.identifier.split(separator: ".")
             guard parts.count > 3 else { return [info.identifier] }
@@ -58,17 +44,32 @@ public enum SystemExtensionParser {
 /// The one place that shells out to `systemextensionsctl` — every consumer
 /// (uninstaller, leftovers scanner, the settings audit) parses the same list.
 public enum SystemExtensionCLI {
-    public static func listOutput() -> String {
-        // This used to wait before reading, which is the deadlock order, and
-        // paid 67 ms in the run-loop poll on every call.
-        HelmProcess.run("/usr/bin/systemextensionsctl", ["list"]).output
+    /// The tool's own answer, or `nil` when it did not give one.
+    ///
+    /// **An empty list and a tool that failed are two facts.** Read as «nothing
+    /// is loaded on this Mac», a tool that could not run would let a launch
+    /// agent whose label is a live system extension be called a leftover.
+    static func listing() -> String? {
+        let result = HelmProcess.run("/usr/bin/systemextensionsctl", ["list"])
+        return result.status == 0 ? result.output : nil
     }
 
-    public static func installed() -> [SystemExtensionInfo] {
-        SystemExtensionParser.parse(listOutput())
+    // Every reader below can say that the tool did not answer: a caller deciding
+    // whether something may be deleted, or drawing a control on the strength of
+    // what is loaded, has to tell that from «no extensions on this Mac».
+
+    /// The list, or `nil` when `systemextensionsctl` itself did not answer.
+    public static func installedIfAnswered() -> [SystemExtensionInfo]? {
+        listing().map(SystemExtensionParser.parse)
     }
 
-    public static func hostIdentifiers() -> Set<String> {
-        SystemExtensionParser.hostIdentifiers(listOutput())
+    /// The apps whose extensions are loaded, or `nil` when `systemextensionsctl`
+    /// itself did not answer.
+    ///
+    /// The uninstaller reads it to decide whether a live extension is why macOS
+    /// refused to move a bundle, which is a claim, so «no extensions» and «the
+    /// tool did not run» have to be different values.
+    public static func hostIdentifiersIfAnswered() -> Set<String>? {
+        listing().map(SystemExtensionParser.hostIdentifiers)
     }
 }

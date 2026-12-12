@@ -2,11 +2,9 @@ import Foundation
 
 /// Tells an engine that something happened in a watched folder.
 ///
-/// Shared plumbing, in `HelmRuntime` because two modules now need it: Autopilot
-/// watches the folders its rules name, and the Uninstaller watches `~/.Trash` so
-/// that dragging an app there is noticed while Helm is running. It lived inside
-/// Autopilot until the second caller appeared — which is the point at which the
-/// house rule says it moves rather than being written twice.
+/// Shared plumbing: Autopilot watches the folders its rules name, and the
+/// Uninstaller watches `~/.Trash` so that dragging an app there is noticed
+/// while Helm is running.
 ///
 /// FSEvents rather than a poll, because "a file appeared and was sorted a
 /// moment later" is the behaviour the module is for. It is not enough on its
@@ -16,7 +14,6 @@ import Foundation
 public final class FolderWatcher: @unchecked Sendable {
     private let queue = DispatchQueue(label: "helm.rules.watcher")
     private var stream: FSEventStreamRef?
-    private var paths: [String] = []
     private let onChange: @Sendable ([String]) -> Void
 
     public init(onChange: @escaping @Sendable ([String]) -> Void) {
@@ -28,18 +25,28 @@ public final class FolderWatcher: @unchecked Sendable {
     /// Replaces whatever was being watched. Called when the folder list
     /// changes, which is rare enough that rebuilding the stream is simpler than
     /// adding to it — and an FSEvents stream cannot have paths added anyway.
-    public func watch(_ folders: [String]) {
+    ///
+    /// **`started` is how a caller finds out that it is not watching anything**:
+    /// a nil from `FSEventStreamCreate` or a false from `FSEventStreamStart`, so
+    /// a switch does not say «on» over a folder nothing is looking at. Watching
+    /// *nothing* (an empty list) answers `false` too.
+    ///
+    /// A channel rather than a return value: the work runs on this instance's
+    /// serial queue, where change callbacks are delivered too, so a
+    /// `queue.sync` here would park whoever asked, the thread that draws
+    /// included, behind a callback whose length is the caller's decision.
+    public func watch(_ folders: [String], started: (@Sendable (Bool) -> Void)? = nil) {
         queue.async { [self] in
             stopStream()
-            paths = folders
-            guard !folders.isEmpty else { return }
-            start(folders)
+            guard !folders.isEmpty else { started?(false); return }
+            started?(start(folders))
         }
     }
 
     public func stop() { queue.async { [self] in stopStream() } }
 
-    private func start(_ folders: [String]) {
+    /// Whether a stream is running when this returns.
+    private func start(_ folders: [String]) -> Bool {
         var context = FSEventStreamContext(
             version: 0,
             info: Unmanaged.passUnretained(self).toOpaque(),
@@ -49,11 +56,7 @@ public final class FolderWatcher: @unchecked Sendable {
             guard let info, let paths = paths.assumingMemoryBound(to: UnsafePointer<CChar>?.self)
                 as UnsafeMutablePointer<UnsafePointer<CChar>?>? else { return }
             let watcher = Unmanaged<FolderWatcher>.fromOpaque(info).takeUnretainedValue()
-            var changed: [String] = []
-            for index in 0..<count {
-                if let raw = paths[index] { changed.append(String(cString: raw)) }
-            }
-            watcher.onChange(changed)
+            watcher.onChange((0..<count).compactMap { index in paths[index].map { String(cString: $0) } })
         }
 
         // A second of latency: a download in progress writes many times, and
@@ -65,9 +68,18 @@ public final class FolderWatcher: @unchecked Sendable {
             FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents |
                                      kFSEventStreamCreateFlagNoDefer |
                                      kFSEventStreamCreateFlagIgnoreSelf))
-        guard let stream else { return }
+        guard let stream else { return false }
         FSEventStreamSetDispatchQueue(stream, queue)
-        FSEventStreamStart(stream)
+        guard FSEventStreamStart(stream) else {
+            // A stream that never started must not be stopped, so it is not left
+            // in `self.stream` for `stopStream`. Released here, so the next
+            // `watch` builds a fresh one.
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            self.stream = nil
+            return false
+        }
+        return true
     }
 
     private func stopStream() {

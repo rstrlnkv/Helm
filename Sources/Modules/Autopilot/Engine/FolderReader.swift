@@ -2,60 +2,245 @@ import Foundation
 import HelmRuntime
 import UniformTypeIdentifiers
 
-/// The one place that turns files into `FileFacts`.
-///
-/// Everything above it is arithmetic on those facts; keeping the reading in one
-/// small type is what makes that true. It also means the answer to "what does a
-/// rule know about a file" is a single file to read.
-public struct FolderReader: Sendable {
+/// The one place that turns files into `FileFacts`; everything above it is
+/// arithmetic on those facts.
+struct FolderReader: Sendable {
 
-    public init() {}
+    /// How an entry's on-disk weight is read. A seam, because what a test has
+    /// to be able to assert is that the question is *never put* for a plain
+    /// folder — `FileWeight` walks one in full, and the only reader of the
+    /// answer refuses directories — which no timing or output can show.
+    var weigh: @Sendable (URL) -> Int = { FileWeight.allocated(of: $0) }
+
+    /// Which home `WatchScope` measures against, for the gate this reader asks
+    /// of every directory it opens. Injected for the reason the engine's is.
+    /// `nil` is a reader that asks no gate — the plain reading of a folder, which
+    /// is what a test of *what is offered* wants; the engine always names its home.
+    var home: String?
+
+    /// Whether the walk may descend past an entry at `level` of a read bounded
+    /// by `depth`.
+    ///
+    /// Pure, so the decision that keeps a depth-1 read of Downloads from
+    /// enumerating every file in every project tree inside it is one a test
+    /// can hold still. A directory *at* the limit is offered as a thing and
+    /// its contents can never be: descending into it pays for every entry
+    /// below the limit only to filter them out again one at a time.
+    static func prunes(atLevel level: Int, depth: Int, isDirectory: Bool) -> Bool {
+        isDirectory && level >= depth
+    }
+
+    /// The deepest a read goes whatever depth a folder asks for. The walk holds
+    /// one descriptor per level it is inside, and a depth is an `Int` read out of
+    /// a property list — a ceiling here is what keeps `Int.max` from being a
+    /// request to exhaust the descriptor table of a process that holds the
+    /// person's Full Disk Access.
+    static let deepest = 64
 
     /// The files a folder's rules will be offered, at the folder's depth.
     ///
     /// Depth 1 is the folder's own contents. Deeper is the folder's own
-    /// setting, and the enumerator is told to skip package contents at every
+    /// setting, and the walk does not descend into a package at any
     /// depth: an `.app` or an `.rtfd` is one thing to a person, and descending
     /// into it would offer a rule several hundred files that are not files as
     /// far as anybody is concerned.
-    public func facts(in folder: String, depth: Int, now: Date = Date()) -> [FileFacts] {
-        let root = URL(fileURLWithPath: folder)
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .fileSizeKey,
-                                      .addedToDirectoryDateKey, .contentModificationDateKey,
-                                      .creationDateKey, .tagNamesKey, .contentTypeKey]
-        guard let enumerator = FileManager.default.enumerator(
-            at: root, includingPropertiesForKeys: keys,
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
+    ///
+    /// The answer comes with "was there anything to read".
+    ///
+    /// **Three states, because the caller cannot tell them apart from a count.**
+    /// A walk that swallowed its open errors would fold a directory that is not
+    /// there and one this process may not open into the same empty list as a
+    /// folder with nothing in it — and `[]` is what the sweep, the banner and the
+    /// page then all say. A missing folder is a rename or a moved disk; a refused
+    /// one is the permission the module's own note is about.
+    ///
+    /// **Read through descriptors, not through paths.** A walk that opens each
+    /// subfolder by path would read a subfolder swapped for a link into
+    /// `~/Library` as the protected folder, and leave the names of what it held
+    /// in the history and the log. Here the root is opened once and every level is
+    /// opened *relative to its parent's descriptor* with `O_NOFOLLOW`, so what is
+    /// listed is the directory that was opened and nothing a path leads to later;
+    /// a link in its place is refused by the open (`ELOOP`) and the level is
+    /// skipped. The gate is asked about the path the descriptor itself reports
+    /// (`F_GETPATH`) — for the root as much as for any level — and, before a level
+    /// is opened at all, about its name: reading a directory to decide whether to
+    /// read it is the consent prompt the gate exists to keep away.
+    ///
+    /// The root *is* followed when it is itself a link: a folder saved as `~/DL`
+    /// for `~/Downloads` is where its link leads, as every other question the
+    /// module asks about a folder reads it, and the gate is asked about where.
+    ///
+    /// What is not closed: the facts of each entry are read by path, after the
+    /// directory they were listed in was verified. A swap there changes the size
+    /// or the tags a name is offered with, not which names are offered, and the
+    /// runner asks the gate again at the act.
+    func reading(in folder: String, depth: Int, now: Date = Date()) -> FolderReading {
+        switch state(of: folder) {
+        case .missing: return .missing
+        case .refused: return .refused
+        case .read: break
+        }
+        let root = open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard root >= 0 else { return .refused }
+        defer { close(root) }
+        guard let rootPath = Self.path(of: root), allows(rootPath) else { return .refused }
 
         var found: [FileFacts] = []
-        for case let url as URL in enumerator {
-            if enumerator.level > depth { enumerator.skipDescendants(); continue }
-            if let facts = facts(of: url, keys: keys, now: now) { found.append(facts) }
+        walk(root, at: rootPath, level: 1, depth: depth, now: now, into: &found)
+        return .read(found)
+    }
+
+    private static let keys: [URLResourceKey] = [
+        .isDirectoryKey, .isPackageKey, .isHiddenKey, .fileSizeKey,
+        .addedToDirectoryDateKey, .contentModificationDateKey,
+        .creationDateKey, .tagNamesKey, .contentTypeKey]
+
+    /// One directory's entries at `level`, then each subdirectory the depth
+    /// allows. Hidden entries are not there, a package is one thing, a directory
+    /// at the limit is offered and not entered.
+    private func walk(_ fd: Int32, at path: String, level: Int, depth: Int, now: Date,
+                      into found: inout [FileFacts]) {
+        // A depth below one reads nothing, and the ceiling is the descriptors'.
+        guard level <= depth, level <= Self.deepest else { return }
+        for name in Self.names(in: fd) {
+            // Cheap and first: a dotfile needs no facts read.
+            guard !name.hasPrefix(".") else { continue }
+            let url = URL(fileURLWithPath: path + "/" + name)
+            guard let values = try? url.resourceValues(forKeys: Set(Self.keys)),
+                  values.isHidden != true else { continue }
+            let facts = facts(from: values, of: url, now: now)
+            found.append(facts)
+            guard !Self.prunes(atLevel: level, depth: depth, isDirectory: facts.isDirectory),
+                  facts.isDirectory, level < Self.deepest else { continue }
+            // By name, then by descriptor: the name is judged without opening
+            // anything, and the open that follows is of what that name is *now*
+            // and refuses a link.
+            guard allows(url.path) else { continue }
+            let child = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard child >= 0 else { continue }
+            defer { close(child) }
+            guard let childPath = Self.path(of: child),
+                  allows(childPath) else { continue }
+            walk(child, at: childPath, level: level + 1, depth: depth, now: now, into: &found)
         }
-        return found
+    }
+
+    private func allows(_ path: String) -> Bool {
+        home.map { WatchScope.allows(path, home: $0) } ?? true
+    }
+
+    /// The names in a directory the descriptor holds open. A duplicate is listed
+    /// and closed, so the descriptor itself stays open for the `openat`s beneath
+    /// it and nothing is left half-read.
+    private static func names(in fd: Int32) -> [String] {
+        let copy = dup(fd)
+        guard copy >= 0, let stream = fdopendir(copy) else {
+            if copy >= 0 { close(copy) }
+            return []
+        }
+        defer { closedir(stream) }
+        var names: [String] = []
+        while let entry = readdir(stream) {
+            let name = withUnsafePointer(to: &entry.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+            }
+            if name != "." && name != ".." { names.append(name) }
+        }
+        return names
+    }
+
+    /// Where an open descriptor is, as the kernel says — which is the directory
+    /// that was opened, whatever the path it was opened by now leads to.
+    private static func path(of fd: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(fd, F_GETPATH, &buffer) != -1 else { return nil }
+        return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
+    /// Whether the folder is there and Helm may look inside it, without reading
+    /// it.
+    ///
+    /// **One question about the folder, not one per file in it.** The page asks
+    /// this for every watched folder every time it opens, and answering it by
+    /// walking the tree would put a full read of Downloads behind a screen that
+    /// only wants to know whether the path still exists.
+    ///
+    /// `opendir` rather than `access(R_OK | X_OK)`: the permission that stops
+    /// this module is Full Disk Access, which is not a POSIX mode — TCC answers
+    /// `access` with the mode bits, which say yes, and then refuses the open. The
+    /// case the module's own note is about is precisely the one `access` cannot
+    /// see.
+    func state(of folder: String) -> FolderState {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: folder, isDirectory: &isDirectory),
+              isDirectory.boolValue else { return .missing }
+        guard let handle = opendir(folder) else { return .refused }
+        closedir(handle)
+        return .read
+    }
+
+    /// Whether a rule may be offered this file at all.
+    ///
+    /// **The watcher asks what the sweep's walk asks**, so a rule means one
+    /// thing whichever trigger runs it. An FSEvents stream is recursive whether
+    /// or not anybody asked, and without this a resource inside an unarchived
+    /// application bundle would be a live target the dry run never shows.
+    ///
+    /// The three questions are the walk's three (depth, hidden, package) in the
+    /// same order; `TheWatcherAndTheSweepAskOneQuestionTests` pins the two
+    /// answers to each other. The depth is the folder's capped at `deepest`, as
+    /// the walk caps it.
+    func admits(_ url: URL, under folder: WatchedFolder) -> Bool {
+        let file = url.standardizedFileURL
+        var root = URL(fileURLWithPath: folder.path).standardizedFileURL
+        var components = file.pathComponents
+        if !components.starts(with: root.pathComponents) {
+            // Spelled two ways: an event carries the real path and the folder may
+            // have been saved as a link to it, or through `/var` for `/private/var`.
+            // Both read as where they lead — the file by its folder, so a file that
+            // is itself a link is judged as the link it is.
+            root = root.resolvingSymlinksInPath()
+            components = file.deletingLastPathComponent().resolvingSymlinksInPath()
+                .appendingPathComponent(file.lastPathComponent).pathComponents
+        }
+        let below = components.count - root.pathComponents.count
+        guard components.starts(with: root.pathComponents), below >= 1,
+              below <= min(folder.depth, Self.deepest) else { return false }
+        // Every step from the folder down, the file itself included: a file
+        // inside a hidden folder is one the walk never reaches either, and
+        // a package's descendants are refused at whichever level the package sits.
+        var step = root
+        for name in components.suffix(below) {
+            step.appendPathComponent(name)
+            guard let values = try? step.resourceValues(forKeys: [.isHiddenKey, .isPackageKey])
+            else { return false }
+            if values.isHidden == true { return false }
+            if values.isPackage == true { return step.pathComponents == components }
+        }
+        return true
     }
 
     /// One file. Used by the watcher, which is told about a path rather than a
     /// folder.
-    public func facts(of url: URL, now: Date = Date()) -> FileFacts? {
-        facts(of: url, keys: [.isDirectoryKey, .isPackageKey, .fileSizeKey,
-                              .addedToDirectoryDateKey, .contentModificationDateKey,
-                              .creationDateKey, .tagNamesKey, .contentTypeKey], now: now)
+    func facts(of url: URL, now: Date = Date()) -> FileFacts? {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .fileSizeKey,
+                                         .addedToDirectoryDateKey, .contentModificationDateKey,
+                                         .creationDateKey, .tagNamesKey, .contentTypeKey]
+        guard let values = try? url.resourceValues(forKeys: keys) else { return nil }
+        return facts(from: values, of: url, now: now)
     }
 
-    private func facts(of url: URL, keys: [URLResourceKey], now: Date) -> FileFacts? {
-        guard let values = try? url.resourceValues(forKeys: Set(keys)) else { return nil }
+    private func facts(from values: URLResourceValues, of url: URL, now: Date) -> FileFacts {
         let isDirectory = (values.isDirectory ?? false) && !(values.isPackage ?? false)
         return FileFacts(
             name: url.lastPathComponent,
             path: url.path,
             kind: isDirectory ? .folder : kind(of: values.contentType),
-            // Not `fileSize`: a package has none — `URLResourceValues` calls a
-            // `.app` a package rather than a directory, so it slipped past the
-            // size rule's directory guard and answered zero. "Smaller than 1 MB
-            // → Trash" then matched every application in the folder, hourly,
-            // unattended.
-            bytes: FileWeight.allocated(of: url),
+            // Not `fileSize`: a package has none, and a zero would let "smaller
+            // than 1 MB → Trash" match every application in the folder. A
+            // *plain* folder is never weighed: `FileWeight` walks it in full,
+            // and the only reader of `bytes` refuses a directory outright.
+            bytes: isDirectory ? 0 : weigh(url),
             // `addedToDirectoryDate` is what "date added" means in the Finder
             // and it is what a Downloads rule is asking about; a file copied in
             // from elsewhere keeps its old creation date, which would make

@@ -1,0 +1,69 @@
+import AppKit
+import QuartzCore
+
+/// **The sidebar fold's source of frames: one call per frame of the view's display, each with the link's own
+/// timestamp, from the display link AppKit makes for a view.** `ShellContentView` drives the width from these calls
+/// and from nothing else. The link's target is a small object of this file
+/// that holds the tick closure and nothing else: neither the view nor this wrapper is ever the target, because the
+/// system's link keeps its target and a view as target would never be freed. The chain is the view, this wrapper,
+/// the link, the target, the closure, and the closure holds the view weakly.
+///
+/// The wrapper stops the link in `stop()` and in `deinit`. What holds each way a link ends: a shell that leaves
+/// its window ends a fold in flight and stops the link (`ShellContentView.viewDidMoveToWindow`); the wrapper
+/// released while it runs invalidates in `deinit`; the closure holds the view weakly.
+/// The `CADisplayLink` is added to the main run loop in the common modes.
+///
+/// Assumed, read on no screen and by no row (no row ticks this link): that the system pauses the link while the
+/// view's window is not shown and resumes it; that the link calls its target at all once it is added to the run
+/// loop, once per frame; that `targetTimestamp` never goes backwards (`ShellContentView.tick` takes a step back as
+/// a landing, which a person sees as a cut); that the call arrives on the main thread; that `invalidate()` is legal
+/// from inside the link's own call, which every travel that arrives does (tick, then `didSet`, `endTravel`,
+/// `stop`).
+@MainActor
+final class DisplayFoldLink {
+    init() {}
+
+    /// What the system's link calls and keeps.
+    private var target: AnyObject?
+
+    /// Read in `deinit`, which Swift 6 treats as nonisolated even on a `@MainActor` class.
+    nonisolated(unsafe) private var link: CADisplayLink?
+
+    /// Starts the calls for the display `view` is on; a link already running is stopped first. `tick` gets the
+    /// link's timestamp in seconds; only differences between timestamps mean anything.
+    func start(on view: NSView, tick: @escaping @MainActor (CFTimeInterval) -> Void) {
+        stop()
+        let target = Target(tick)
+        let link = view.displayLink(target: target, selector: #selector(Target.fire(_:)))
+        link.add(to: .main, forMode: .common)
+        self.target = target
+        self.link = link
+    }
+
+    /// Ends the calls; safe when nothing runs. A tick already on its way may still arrive, and the caller takes it
+    /// as nothing.
+    func stop() {
+        (target as? Target)?.tick = nil
+        link?.invalidate()
+        link = nil
+        target = nil
+    }
+
+    deinit { link?.invalidate() }
+
+    /// What the system's link calls. A call that was already on its way when `stop()` ran finds no closure and does
+    /// nothing.
+    @MainActor
+    private final class Target: NSObject {
+        var tick: (@MainActor (CFTimeInterval) -> Void)?
+
+        init(_ tick: @escaping @MainActor (CFTimeInterval) -> Void) {
+            self.tick = tick
+        }
+
+        @objc func fire(_ link: CADisplayLink) {
+            guard let tick else { return }
+            tick(link.targetTimestamp)
+        }
+    }
+}

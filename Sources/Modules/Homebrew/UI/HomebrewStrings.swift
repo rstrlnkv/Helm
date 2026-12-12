@@ -1,77 +1,459 @@
+import Foundation
 import HelmUI
+import Module_Homebrew_Engine
 
 enum HbStr {
-    static var moduleName: String { L("Homebrew") }
-    static var summary: String { L("Manage Homebrew packages") }
+    static var moduleName: String { L(.moduleName) }
+    static var summary: String { L(.summary) }
 
-    static var notInstalledTitle: String { L("Homebrew isn’t installed") }
-    static var notInstalledBody: String { L("Helm downloads Homebrew’s own installer and runs it. macOS asks for an administrator password once, to create /opt/homebrew.") }
-    static var installBrew: String { L("Install Homebrew") }
+    static var notInstalledTitle: String { L(.notInstalledTitle) }
+    /// What the page says before the press. **It names no number of password
+    /// prompts**: «once» is untrue on a Mac
+    /// without Apple's tools, and whether Apple's own installer asks for a
+    /// password on the macOS a person runs was not measured. Interpolated with
+    /// Apple's own name for the tools (`appleTools`), the one argument of the catalog's sentence.
+    /// **The Spanish value carries a word joiner (U+2060) after each slash of
+    /// `/opt/homebrew`**, or the typesetter breaks the path at a slash. The
+    /// mark draws nothing, and `HelmEmptyState` draws its message without
+    /// `textSelection`, so the mark is never copied out.
+    static func notInstalledBody(language: AppLanguage = AppLanguage.current) -> String {
+        let tools = appleTools(language: language)
+        return L(.notInstalledBody(tools), language: language)
+    }
 
-    static var segInstalled: String { L("Installed") }
-    static var segUpdates: String { L("Updates") }
-    static var segSearch: String { L("Search") }
+    /// **Apple's own name for what it installs**, taken from its installer
+    /// alert (`ALERT_INFORMATIVE_STRING` in `Localizable.loctable` of `Install
+    /// Command Line Developer Tools.app`) and spelled exactly as Apple spells
+    /// it: a second name here would read as a second thing. Without the
+    /// article, which agrees with the sentence around it. The catalog's `zh`
+    /// and `pt` stand for Apple's `zh_CN` and `pt_BR`.
+    static func appleTools(language: AppLanguage = AppLanguage.current) -> String {
+        L(.appleTools, language: language)
+    }
+    static var installBrew: String { L(.installBrew) }
 
-    static var searchPlaceholder: String { L("Search packages") }
-    static var install: String { L("Install") }
-    static func confirmUninstall(_ name: String) -> String { L("Uninstall \(name)?", [.ru: "Удалить \(name)?", .es: "¿Desinstalar \(name)?", .fr: "Désinstaller \(name) ?", .de: "\(name) deinstallieren?", .ja: "\(name) をアンインストールしますか？", .zh: "卸载 \(name)？", .pt: "Desinstalar \(name)?"]) }
-    /// The only irreversible deletion in the app, and it had the mildest
-    /// confirmation: a bare "Uninstall ada-url?" beside five screens that spell
-    /// out "Move to Trash" for deletions the Finder can undo. `brew uninstall`
-    /// unlinks and removes the cellar directory, and there is nothing to put
-    /// back. The word for the Trash is macOS's own in each language, so this
-    /// reads against the Finder rather than past it.
+    static var segInstalled: String { L(.segInstalled) }
+    static var segUpdates: String { L(.segUpdates) }
+    static var updateBeforeChecking: String { L(.updateBeforeChecking) }
+    static var updateBeforeCheckingNote: String { L(.updateBeforeCheckingNote) }
+    /// What `brew doctor` found. Not "Doctor" — that is Homebrew's own name for
+    /// the subcommand and names a tool rather than a question; the segment
+    /// beside two lists of packages is about the state of the machine.
+    static var segHealth: String { L(.segHealth) }
+
+    /// One prompt for all three tabs, including Health, where the field
+    /// filters findings and configuration groups. Whether Health needs its own
+    /// prompt is the owner's open question.
+    static var searchPlaceholder: String { L(.searchPlaceholder) }
+    static var install: String { L(.install) }
+    static func confirmUninstall(_ name: String) -> String {
+        L(.confirmUninstall(name))
+    }
+    /// `brew uninstall` removes the Cellar directory and there is nothing to
+    /// put back; the dialog says so. The word for the Trash is macOS's own in
+    /// each language, so this reads against the Finder's undoable deletions.
     static var uninstallIsPermanent: String {
-        L("Homebrew removes it right away. It does not go to the Trash, and this cannot be undone.")
+        L(.uninstallIsPermanent)
     }
-    static var cancel: String { L("Cancel") }
-    static var uninstall: String { L("Uninstall") }
-    static var upgrade: String { L("Upgrade") }
-    static var upgradeAll: String { L("Upgrade all") }
+    /// What the removal takes with it. Drawn only when the Cellar named
+    /// something: an empty line under a question is a reassurance nobody
+    /// checked. A refused query draws `dependentsUnread` instead.
+    static var stillNeededBy: String { L(.stillNeededBy) }
+    /// Said instead of that list when the query did not answer: a refusal is
+    /// not «nothing depends on it», and the dialog says so.
+    static var dependentsUnread: String { L(.dependentsUnread) }
+    static var uninstall: String { L(.uninstall) }
+    /// **The Uninstall button, as opposed to the dialog's own Uninstall.**
+    ///
+    /// The ellipsis is the Mac's convention: pressing this asks. The dialog's
+    /// confirming button removes and keeps the bare word. Two keys, so a
+    /// translation cannot put the mark on the wrong one.
+    static var uninstallAsking: String { L(.uninstallAsking) }
+    static var upgrade: String { L(.upgrade) }
+    static var upgradeAll: String { L(.upgradeAll) }
 
-    static var cask: String { L("cask") }
+    static var cask: String { L(.cask) }
 
-    static var upToDate: String { L("Everything is up to date.") }
-    static var noneInstalled: String { L("No packages installed.") }
-    static var noResults: String { L("No results.") }
-    static var typeToSearch: String { L("Type a name and press Return.") }
+    static var upToDate: String { L(.upToDate) }
+    static var noneInstalled: String { L(.noneInstalled) }
+    static var noResults: String { L(.noResults) }
+    /// **The header over what a filtered query and an automatic `brew
+    /// search` found that this Mac does not already have.** Drawn under
+    /// the package list on Installed or Updates, never on Health
+    /// (Architecture/Homebrew.md § Searching for a package).
+    static var availableToInstall: String { L(.availableToInstall) }
+    /// The list itself has rows, and the query hides every one of them —
+    /// distinct from `noResults`, which is `brew search` answering that
+    /// nothing exists at all.
+    static var noMatches: String { L(.noMatches) }
 
-    static var done: String { L("Done") }
-    static var failed: String { L("Failed") }
-    static var clear: String { L("Clear") }
-    /// Not "Actualizar lista" / "Atualizar lista": the Updates screen shows the
-    /// toolbar's refresh and a per-row Upgrade button at the same time, and in
-    /// Spanish and Portuguese both said *Actualizar* / *Atualizar* — one verb
-    /// for reloading a list and for replacing software on the machine. French,
-    /// German, Chinese, Japanese and Russian all separate the two already.
-    /// `Recargar` / `Recarregar` is what macOS itself uses for reloading (Safari
-    /// and WebKit, es/pt.lproj).
-    static var refreshList: String { L("Refresh list") }
-    /// While the first list is still out. "0 packages · 0 updates · 0 casks"
-    /// is a statement of fact about a machine nobody has looked at yet, and it
-    /// is shown for the whole second after every install.
-    static var packagesLoading: String { L("Reading the package list…") }
-    /// The three lists each spent their wait as a bare spinner on an otherwise
-    /// empty page — `HelmBusyState`'s own comment calls that one of the three
-    /// shapes it exists to end, and `OrphansView` has said what it is doing all
-    /// along. `brew outdated` and `brew search` both go to the network, so this
-    /// is the longest wait in the module and the one with least to look at.
-    static var checkingForUpdates: String { L("Checking for updates…") }
-    static var searching: String { L("Searching…") }
-    /// Counted as labels rather than as sentences: one outdated package read as
-    /// "1 updates" in five of the eight languages, and a strip of three figures
-    /// is the one place where a label carries the meaning as well as a noun does.
-    /// The Russian line used to read "Пакетов: 52 · обновлений: 0 · cask: 1" —
-    /// a bare Latin term with nothing for it to count, and a capital letter at
-    /// the start of the line that the other two segments did not get. "cask"
-    /// stays: it is Homebrew's own word for the thing, and translating it would
-    /// name something Homebrew does not. It now has a noun in front of it.
-    static func packagesStatus(_ total: Int, _ outdated: Int, _ casks: Int) -> String { L("Packages: \(total) · Updates: \(outdated) · Casks: \(casks)", [.ru: "Пакетов: \(total) · Обновлений: \(outdated) · Пакетов cask: \(casks)", .es: "Paquetes: \(total) · actualizaciones: \(outdated) · casks: \(casks)", .fr: "Paquets : \(total) · mises à jour : \(outdated) · casks : \(casks)", .de: "Pakete: \(total) · Updates: \(outdated) · Casks: \(casks)", .ja: "パッケージ \(total)・更新 \(outdated)・cask \(casks)", .zh: "软件包 \(total) · 更新 \(outdated) · cask \(casks)", .pt: "Pacotes: \(total) · atualizações: \(outdated) · casks: \(casks)"]) }
+    /// **The three refusals, one per list — and each is a separate key from the
+    /// empty answer above it.**
+    ///
+    /// The same sentence as `couldNotExamine`, about the other three
+    /// questions: Homebrew did not answer, so the app says what it does not
+    /// know. An empty answer and a refusal are never one sentence on screen.
+    /// Three keys, because what is not known differs and languages inflect it.
+    static var couldNotList: String {
+        L(.couldNotList)
+    }
+    static var couldNotCheckForUpdates: String {
+        L(.couldNotCheckForUpdates)
+    }
+    static var couldNotSearch: String {
+        L(.couldNotSearch)
+    }
 
-    /// Shown instead of the Upgrade button. Not "cannot be upgraded": it is
-    /// held on purpose, by the person reading this, and unpinning is a
-    /// deliberate act in Terminal rather than something to offer in a row.
+    static var failed: String { L(.failed) }
+    /// Ends the running operation — the only way out of a brew that will not
+    /// finish.
+    static var stop: String { HelmWord.stop }
+    /// Beside Stop, for the operation that is waiting on Apple's window: it
+    /// ends the *waiting* and leaves Apple's installer alone, which a bare
+    /// «Stop» would promise to end.
+    static var stopWaiting: String { L(.stopWaiting) }
+    /// The neutral word for a password dialog answered no. Not «Stopped»: the
+    /// person did not stop anything, they declined one question.
+    static var cancelled: String { L(.cancelled) }
+    /// What the pill says while an operation runs. The engine's label names
+    /// the brew run without `brew` (`upgrade wget`, `upgrade all`), the same
+    /// English in every language. The install of Homebrew is not a brew run,
+    /// so its label (`HomebrewEngine.installBrewLabel`) is worded here.
+    static func operationName(_ label: String, language: AppLanguage = AppLanguage.current) -> String {
+        label == HomebrewEngine.installBrewLabel ? L(.installingHomebrew, language: language) : label
+    }
+    /// The pill while the operation waits for Apple's installer.
+    static func waitingForTools(language: AppLanguage = AppLanguage.current) -> String {
+        let tools = appleTools(language: language)
+        return L(.waitingForTools(tools), language: language)
+    }
+
+    /// The console line at the start of the wait, while a window of Apple's is
+    /// in front of this one or behind it. Its last sentence holds only while
+    /// the wait does; `toolsWaitStoppedConsole` takes it back. **Apple's
+    /// «Install» is `install` above, quoted**, never typed into a sentence.
+    static func toolsWaitingConsole(language: AppLanguage = AppLanguage.current) -> String {
+        let tools = appleTools(language: language)
+        let button = Quoted(L(.install, language: language), language: language)
+        return L(.toolsWaitingConsole(tools, button), language: language)
+    }
+
+    /// The console line when the person pressed «Stop waiting»: Helm no longer
+    /// watches for the tools and will not go on by itself. **It says nothing of
+    /// Apple's window:** the step `waiting → stopped` is the same whether that
+    /// window is running or already closed. It names the button by the string
+    /// the button is drawn with (`installBrew`), quoted. It omits the tools'
+    /// name: the languages disagree on its case after a verb.
+    static func toolsWaitStoppedConsole(language: AppLanguage = AppLanguage.current) -> String {
+        let button = Quoted(L(.installBrew, language: language), language: language)
+        return L(.toolsWaitStoppedConsole(button), language: language)
+    }
+
+    /// The console line at the end of the wait, when the tools are there and
+    /// the password dialog is next.
+    static func toolsArrivedConsole(language: AppLanguage = AppLanguage.current) -> String {
+        let tools = appleTools(language: language)
+        return L(.toolsArrivedConsole(tools), language: language)
+    }
+
+    /// Why an install of Homebrew ended without Homebrew, one sentence per
+    /// reason the engine names — beside «Failed», or beside «Cancelled» for the
+    /// password.
+    static func toolsNotInstalled(language: AppLanguage = AppLanguage.current) -> String {
+        let tools = appleTools(language: language)
+        return L(.toolsNotInstalled(tools), language: language)
+    }
+    static func authorizationDeclined(language: AppLanguage = AppLanguage.current) -> String {
+        L(.authorizationDeclined, language: language)
+    }
+    static func prefixNotPrepared(language: AppLanguage = AppLanguage.current) -> String {
+        L(.prefixNotPrepared, language: language)
+    }
+    /// The one note that carries a number: the installer's own exit code, which
+    /// is what somebody looking for the cause searches for. nil when the state
+    /// has none — the engine always sets one for this reason.
+    static func installerFailed(code: Int?, language: AppLanguage = AppLanguage.current) -> String {
+        let code = code.map(String.init) ?? "?"
+        return L(.installerFailed(code), language: language)
+    }
+    /// Beside «Failed» when the account name was refused before any dialog.
+    static func unsupportedAccountName(language: AppLanguage = AppLanguage.current) -> String {
+        L(.unsupportedAccountName, language: language)
+    }
+    /// The console's line for a press refused while another operation runs.
+    static func anotherOperationRunning(language: AppLanguage = AppLanguage.current) -> String {
+        "⚠︎ " + L(.anotherOperationRunning, language: language)
+    }
+    /// Why the operation failed before it could start: brew vanished between
+    /// the page's status and the press — its own uninstaller in a terminal.
+    static func brewGone(language: AppLanguage = AppLanguage.current) -> String {
+        L(.brewGone, language: language)
+    }
+
+    /// The console's first line after a launch that follows an interrupted
+    /// quit: the child survived Helm and kept going with nobody watching.
+    /// **Two sentences, because the two labels are two kinds of thing.** A brew
+    /// run's label is English in every language and is quoted. The install of
+    /// Homebrew (`HomebrewEngine.installBrewLabel`) names a state, not a word,
+    /// so it has a sentence of its own with no label in it.
+    static func interruptedAtQuit(_ label: String,
+                                  language: AppLanguage = AppLanguage.current) -> String {
+        if label == HomebrewEngine.installBrewLabel {
+            return L(.quitDuringBrewInstall, language: language)
+        }
+        let q = Quoted(label, language: language)
+        return L(.interruptedAtQuit(q), language: language)
+    }
+    /// Spanish and Portuguese say `Recargar` / `Recarregar`, macOS's own word
+    /// for reloading: *Actualizar* / *Atualizar* is also the Upgrade button's
+    /// verb, drawn on the same screen.
+    static var refreshList: String { HelmWord.refreshList }
+    /// While the first list is still out: zero counts would be a statement
+    /// about a machine nobody has looked at yet.
+    static var packagesLoading: String { L(.packagesLoading) }
+    /// **The counts bar after a refused `brew list`.** `loadedInstalled` is
+    /// false for a refusal as for a wait, and the bar must not say «Reading…»
+    /// under the list's refusal. Short, not `couldNotList` again: the long
+    /// sentence is on the page already, and a blank bar reads as «nothing to
+    /// report».
+    static var couldNotCount: String { L(.couldNotCount) }
+    /// Says what is being waited on rather than spinning (`HelmBusyState`):
+    /// `brew outdated` goes to the network, a long wait with little to look at.
+    static var checkingForUpdates: String { L(.checkingForUpdates) }
+    /// Counted as labels rather than as sentences, so no language needs a
+    /// plural per figure. "cask" stays untranslated: it is Homebrew's own word,
+    /// and has a noun in front of it.
+    static func packagesStatus(_ total: Int, _ outdated: Int, _ casks: Int) -> String {
+        L(.packagesStatus(String(total), String(outdated), String(casks)))
+    }
+
+    /// The same line before `brew outdated` has ever answered: the two counts
+    /// that have arrived, and silence about the one that has not. A zero there
+    /// would be a statement about a question nobody asked.
+    static func packagesStatusNoUpdates(_ total: Int, _ casks: Int) -> String {
+        L(.packagesStatusNoUpdates(String(total), String(casks)))
+    }
+
+    /// Shown instead of the Upgrade button. Not "cannot be upgraded": the
+    /// person holds it on purpose, and unpinning is an act for Terminal.
     static var pinned: String {
-        L("Pinned")
+        L(.pinned)
     }
+
+    /// The package view with nothing to describe. The sentence points at no
+    /// side, in any language: the list is not always on the left.
+    static var nothingSelected: String { L(.nothingSelected) }
+    /// The accessibility label of the row's update marker, and the word the
+    /// package screen spells beside the same symbol — the only carrier of "an
+    /// update exists" for a colourblind reader or one using VoiceOver.
+    static var updateAvailable: String { L(.updateAvailable) }
+
+    // MARK: - The package view's second tier
+
+    /// The version a package is installed at.
+    ///
+    /// Not `segInstalled`: that names the tab, this a fact about one package,
+    /// and several languages word the two differently.
+    static var tileInstalledVersion: String { L(.tileInstalledVersion) }
+    /// The day it was installed. Its value goes through `HelmDates.day`, never a
+    /// `DateFormatter` built with no locale.
+    static var tileInstalledOn: String { L(.tileInstalledOn) }
+    /// Whether Homebrew installed it because somebody asked for it or because
+    /// something else needed it. Drawn only for a formula: a cask's document
+    /// records no such fact.
+    static var tileHowItGotHere: String { L(.tileHowItGotHere) }
+    static var installedOnRequest: String { L(.installedOnRequest) }
+    static var installedAsDependency: String { L(.installedAsDependency) }
+    /// What Homebrew would install now — the only version a package that is not
+    /// installed has anywhere in this module.
+    static var tileVersion: String { L(.tileVersion) }
+    /// The heading over the names in a package list. «Package» and not
+    /// «Name»: the column is the package, of which the name is the handle, and
+    /// «Name» is already Autopilot's word for what a person calls a rule.
+    static var columnPackage: String { L(.columnPackage) }
+    static var tileLicence: String { L(.tileLicence) }
+    /// How much disk the installed package occupies. **Walked, not read**
+    /// (`brew info` carries no size), so it arrives after the rest. Its value
+    /// goes through `Bytes`, in the app's language rather than the system's.
+    static var tileOnDisk: String { L(.tileOnDisk) }
+    /// What the row above says while the walk is out, and only then
+    /// (`SizeReading`). **Its own key rather than VPN's «Measuring…»**, which
+    /// is translated for a link being driven, not a directory being added up.
+    static var countingTheSize: String { L(.countingTheSize) }
+
+    // MARK: - What `brew doctor` found
+
+    /// What the badge on a finding says, for the one severity that has a badge.
+    /// `DoctorParser` reads two off brew's `Warning:` and `Error:` prefixes,
+    /// and the word is not brew's: `Error` beside a deprecation notice would
+    /// call a working machine broken. The caution, nearly every finding, has
+    /// no badge (`HomebrewSettingsPage.severityBadge`).
+    static var severityDanger: String { L(.severityDanger) }
+
+    /// While `brew doctor`, the slowest query, is out; `checkingForUpdates`'s
+    /// rule.
+    static var examiningThisMac: String { L(.examiningThisMac) }
+    /// `brew doctor` ran and named nothing. **The one reading that may be drawn
+    /// as a healthy machine**, and it is a separate key from the refusal below
+    /// for exactly that reason.
+    static var nothingToFix: String { L(.nothingToFix) }
+    /// `brew doctor` could not be asked, answered nothing at all where it
+    /// always answers something, or exited non-zero with nothing in its answer
+    /// this build could read (`HomebrewEngine.doctor`). Says nothing about the
+    /// machine: a Mac nobody could examine is not a Mac that is fine.
+    static var couldNotExamine: String {
+        L(.couldNotExamine)
+    }
+    /// What the verdict says over a Mac that `brew doctor` examined and found
+    /// nothing wrong with, in a second line: whose reading it is. A claim
+    /// about what was *read*, no more than `nothingToFix` says.
+    static var healthCleanNote: String {
+        L(.healthCleanNote)
+    }
+    /// The count over a Mac with findings, as a label with a number and not as
+    /// a sentence, for `packagesStatus`'s reason: a sentence would need its own
+    /// plural in each of the eight languages.
+    static func findingsCount(_ count: Int) -> String {
+        L(.findingsCount(String(count)))
+    }
+    /// Under the count: whose voice this is. `cmd/doctor.rb` tells the person
+    /// to ignore its warnings if everything works; `DoctorParser` drops that
+    /// frame, so this says it, in the app's words and named as Homebrew's.
+    static var healthVerdictFrame: String {
+        L(.healthVerdictFrame)
+    }
+    // MARK: - The configuration card
+
+    /// The title of the card holding `brew config`. The findings have no
+    /// heading: the verdict above them says what they are.
+    static var headingConfiguration: String { L(.headingConfiguration) }
+
+    /// The three groups `brew config`'s flat list is drawn in.
+    ///
+    /// **Ours, so translated — the keys beside them are Homebrew's, so never:**
+    /// a person looking up `HOMEBREW_PREFIX` needs Homebrew's word.
+    ///
+    /// `.brew` answers with the module's own name: two catalog keys with the
+    /// same English fail `testOneEnglishTextIsOneWordAcrossEveryCatalog`.
+    static func configSectionName(_ section: ConfigSection) -> String {
+        switch section {
+        case .brew: return moduleName
+        case .machine: return L(.sectionMachine)
+        case .tools: return L(.sectionTools)
+        }
+    }
+
+    /// What the whole of `brew config` is for, put on the pasteboard in one
+    /// press. Not «Copy»: it copies the whole document, not the group on
+    /// screen.
+    static var copyForABugReport: String { L(.copyForABugReport) }
+
+    /// The label over the command in its well.
+    ///
+    /// **Not «Homebrew suggests».** `brew doctor` prints no `brew …` command
+    /// line; `uninstall <name>` is Helm reading a heading
+    /// (`DoctorFixCandidate.Heading`), and the label says it is Helm's.
+    static var helmReadsThisAs: String { L(.helmReadsThisAs) }
+    /// Said under the well, both when the command may be run and when it may
+    /// only be copied: the provenance is a fact about the command, not about
+    /// the button beside it.
+    static var brewNamedNoCommand: String {
+        L(.brewNamedNoCommand)
+    }
+    /// The button that acts. `runDoctorFix` re-judges it in the engine before
+    /// anything runs. **One word, because the command is beside it.**
+    static var runTheFix: String { L(.runTheFix) }
+    /// Run, when pressing it raises a question first — `uninstallAsking`'s
+    /// reason; every fix does.
+    static var runTheFixAsking: String { L(.runTheFixAsking) }
+    /// The question a press on Run raises when the command is one this build
+    /// has no sentence for — `FixAsk.unrecognised`, which nothing on
+    /// `DoctorFix.Allowed` reaches, and which a second entry would. It names
+    /// the command: a question that names nothing is learnt to be dismissed.
+    static func confirmRunTheFix(_ command: String) -> String {
+        L(.confirmRunTheFix(command))
+    }
+    /// The copy affordance beside a command Helm will not run itself. One word,
+    /// for the reason above.
+    static var copyTheFix: String { HelmWord.copy }
+    /// Why there is no button for this one. It names no control, so a rename
+    /// cannot strand it.
+    static var helmDoesNotRunThis: String {
+        L(.helmDoesNotRunThis)
+    }
+    /// Drawn beside "Failed" when the engine judged the command again at the
+    /// press and would not run it, mostly because the package left the Cellar
+    /// between the draw and the press.
+    static func fixNotRunnable(language: AppLanguage = AppLanguage.current) -> String {
+        L(.fixNotRunnable, language: language)
+    }
+
+    /// The heading over the dependency chips.
+    static var dependsOn: String { L(.dependsOn) }
+    /// The heading over what `brew info` prints after an install — paths to
+    /// edit, a service to start. Homebrew's own word is "caveats", which reads
+    /// as a warning in English and is not one.
+    static var packageNotes: String { L(.packageNotes) }
+
+    /// The first sentence of the deprecation note. The reason follows it as a
+    /// sentence of its own, so no language has to bend a clause into a frame
+    /// another language chose.
+    static var deprecated: String { L(.deprecated) }
+    /// Drawn when `installed_on_request` is false: the person did not ask for
+    /// this, and removing it alone is how a dependency comes straight back.
+    static var cameAsDependency: String {
+        L(.cameAsDependency)
+    }
+
+    /// What to use instead, when Homebrew names one. The name is the one
+    /// argument of the catalog's sentence.
+    static func useInstead(_ name: String) -> String {
+        L(.useInstead(name))
+    }
+
+    /// A deprecation reason Homebrew spells as a token this build has no
+    /// sentence for — a free-text reason a formula wrote by hand, or a token
+    /// added upstream since this release. The token itself, said to be
+    /// Homebrew's word rather than Helm's, because inventing a translation for
+    /// a reason nobody has read is worse than showing the raw one.
+    static func brewsOwnReason(_ reason: String) -> String {
+        L(.brewsOwnReason(reason))
+    }
+
+    /// The other version lines of the same package sitting in the catalogue —
+    /// `openssl@1.1` beside `openssl@3`. A joined list, the one argument of the catalog's sentence.
+    static func otherVersionLines(_ names: String) -> String {
+        L(.otherVersionLines(names))
+    }
+
+    /// Homebrew's deprecation reason as a sentence, or the token itself.
+    ///
+    /// The tokens are Homebrew's own enumeration in
+    /// `Library/Homebrew/deprecate_disable.rb`, the formula set and the cask
+    /// set. A formula's own sentence and a token added upstream both land on
+    /// `brewsOwnReason`.
+    static func deprecationReason(_ token: String) -> String {
+        reasonSentences[token].map { $0() } ?? brewsOwnReason(token)
+    }
+
+    /// A table beside Homebrew's table. Each value is a closure because the
+    /// language changes while the app runs; a dictionary of strings would
+    /// answer in whichever language built it.
+    private static let reasonSentences: [String: @Sendable () -> String] = [
+        "does_not_build": { L(.reasonDoesNotBuild) },
+        "no_license": { L(.reasonNoLicense) },
+        "repo_archived": { L(.reasonRepoArchived) },
+        "repo_removed": { L(.reasonRepoRemoved) },
+        "unmaintained": { L(.reasonUnmaintained) },
+        "unreachable": { L(.reasonUnreachable) },
+        "unsupported": { L(.reasonUnsupported) },
+        "deprecated_upstream": { L(.reasonDeprecatedUpstream) },
+        "versioned_formula": { L(.reasonVersionedFormula) },
+        "checksum_mismatch": { L(.reasonChecksumMismatch) },
+        "discontinued": { L(.reasonDiscontinued) },
+        "moved_to_mas": { L(.reasonMovedToMas) },
+        "no_longer_available": { L(.reasonNoLongerAvailable) },
+        "no_longer_meets_criteria": { L(.reasonNoLongerMeetsCriteria) },
+        "fails_gatekeeper_check": { L(.reasonFailsGatekeeperCheck) },
+    ]
 }

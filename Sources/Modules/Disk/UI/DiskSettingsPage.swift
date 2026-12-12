@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 import HelmRuntime
 import HelmUI
@@ -7,24 +6,27 @@ import Module_Disk_Engine
 /// Pick something to scan, watch the ring grow, read it, and empty the basket.
 /// Result rendering lives in DiskResultView; this page owns the states and
 /// the basket bar.
-public struct DiskSettingsPage: View {
+struct DiskSettingsPage: View {
     @ObservedObject private var dvm: DiskViewModel
     @State private var hovered: String?
     @State private var diskAccess: PermissionState = .granted
     @State private var confirming = false
 
-    public init(vm: ModuleViewModel) {
-        dvm = DiskViewModel.shared(vm: vm)
+    init(dvm: DiskViewModel) {
+        self.dvm = dvm
     }
 
-    public var body: some View {
-        VStack(spacing: 0) {
+    var body: some View {
+        // Once per pass, and read by both halves of the dialog: the expansion
+        // walks the basket against the advice, and the title and the message are
+        // two questions about one plan.
+        let question = dvm.removalQuestion
+        return VStack(spacing: 0) {
             // Page-level, not phase-level: without the grant a scan still runs
-            // and still draws a ring, it simply under-reports — and the result
-            // screen used to say nothing at all about that.
+            // and draws a ring, and under-reports on every screen.
             if diskAccess == .denied {
                 HelmPermissionNote(need: .fullDiskAccess, text: DkStr.scanNeedsAccess)
-                    .padding(.horizontal, 20).padding(.vertical, 10)
+                    .helmPageStrip()
                 Divider()
             }
             switch dvm.phase {
@@ -37,31 +39,38 @@ public struct DiskSettingsPage: View {
                 basketBar
             }
         }
+        // The band stands on the permission note or on one of the three phase
+        // screens, never on a scroll view, so it is lit from the first frame
+        // (`helmPageStandsOnStillContent`).
+        .helmPageStandsOnStillContent()
         .helmTracksFullDiskAccess($diskAccess)
         .task {
             dvm.expireIfStale()
-            await dvm.loadVolumes()
+            await dvm.appear()
         }
         .animation(HelmMotion.interface, value: dvm.phase)
-        // The basket bar inserts a divider and 45 pt under the ring; without
-        // this the whole screen jumped upward when the sheet closed.
+        // The basket bar inserts a divider and 45 pt under the ring; this keeps
+        // the screen from jumping when the sheet closes.
         .animation(HelmMotion.interface, value: dvm.basket.isEmpty)
-        .confirmationDialog(DkStr.confirmTrash(dvm.basket.count, formatted(dvm.basketBytes)),
+        // The verdict of a removal grows into the bar without moving focus, so
+        // it is silent to a VoiceOver reader unless said.
+        .helmAnnounces(dvm.banner)
+        // **The question is asked of the plan**, not the basket, which for a
+        // cache row is one entry standing for a folder's contents.
+        // `removalQuestion` is what the press hands over, so the count, the
+        // size and the names are the act itself.
+        //
+        // Paths, not display names: "Library" could be /Library or ~/Library,
+        // and one of those is the system's. Abbreviated by AppKit, not by
+        // `Redact`, which exists for the log and may hash a component.
+        .confirmationDialog(DkStr.confirmTrash(question),
                             isPresented: $confirming, titleVisibility: .visible) {
-            Button(DkStr.moveToTrash, role: .destructive) {
+            Button(HelmWord.moveToTrash, role: .destructive) {
                 Task { await dvm.emptyBasket() }
             }
-            Button(DkStr.cancel, role: .cancel) {}
+            Button(HelmWord.cancel, role: .cancel) {}
         } message: {
-            // Paths, not names: the ring shows localized folder names, so
-            // "Library" in this list could equally be /Library or ~/Library —
-            // and one of those is the system's. Abbreviated by AppKit, not by
-            // `Redact` — that one exists for the log, and if it is ever made to
-            // hash a component this dialog would start asking about `app#3f9a`.
-            Text(dvm.basket.prefix(4)
-                    .map { ($0.path as NSString).abbreviatingWithTildeInPath }
-                    .joined(separator: "\n")
-                 + (dvm.basket.count > 4 ? "\n…" : ""))
+            Text(question.named())
         }
     }
 
@@ -69,10 +78,13 @@ public struct DiskSettingsPage: View {
 
     private var startState: some View {
         ScrollView {
-            VStack(spacing: 12) {
+            VStack(spacing: HelmSpace.s5) {
+                // The same leading pin as the note under it and the cards
+                // below; the `VStack` would otherwise centre this one line.
                 Text(DkStr.startHint)
-                    .font(.callout).foregroundStyle(HelmText.quiet)
-                    .padding(.top, 4)
+                    .font(HelmText.rowTitle).foregroundStyle(HelmText.quiet)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, HelmSpace.s2)
                 ForEach(dvm.volumes) { volume in
                     volumeCard(volume)
                 }
@@ -83,16 +95,12 @@ public struct DiskSettingsPage: View {
                         .frame(maxWidth: .infinity)
                 }
                 .controlSize(.large)
-                .padding(.top, 4)
+                .padding(.top, HelmSpace.s2)
             }
             // 20, the same inset the header, the permission note, the scanning
             // state and the result all use. The centred 744 pt column belongs
-            // to a grouped `Form`, and this page has none: `pageBleeds` is true
-            // precisely because the header must not centre itself over
-            // full-bleed content, so a column here put the cards 32.5 pt right
-            // of the note introducing them at the default window, and 202.5 at
-            // 1400 — measured in `StartScreenColumnTests`.
-            .padding(20)
+            // to a grouped `Form`, and this page has none.
+            .padding(HelmLayout.formInset)
         }
     }
 
@@ -100,28 +108,19 @@ public struct DiskSettingsPage: View {
         Button {
             Task { await dvm.scan(path: volume.path) }
         } label: {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: HelmSpace.s4) {
                 HStack {
                     Image(systemName: "internaldrive")
                         .foregroundStyle(HelmText.quiet)
-                    Text(volume.name).font(.headline)
+                    Text(volume.name).font(HelmText.sectionHeading)
                     Spacer()
-                    Text(formatted(volume.usedBytes) + " / " + formatted(volume.totalBytes))
+                    Text(DkStr.usedOfTotal(volume))
                         .font(HelmText.figureFont)
                         .foregroundStyle(HelmText.quiet)
                 }
-                GeometryReader { proxy in
-                    let ratio = volume.totalBytes > 0
-                        ? Double(volume.usedBytes) / Double(volume.totalBytes) : 0
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.primary.opacity(0.10))
-                        Capsule().fill(Color.accentColor.opacity(0.75))
-                            .frame(width: proxy.size.width * ratio)
-                    }
-                }
-                .frame(height: 6)
-                Text(formatted(volume.freeBytes) + " " + DkStr.free)
-                    .font(.caption).foregroundStyle(HelmText.quiet)
+                CapacityBar(volume: volume, height: 6)
+                Text(DkStr.freeAmount(volume.freeBytes))
+                    .helmQuietDetail()
             }
             .helmCard()
         }
@@ -130,32 +129,48 @@ public struct DiskSettingsPage: View {
 
     // MARK: - Scanning (only until the first partial snapshot arrives)
 
-    /// Duplicates draws the same event — a walk that has nothing to show yet —
-    /// as a small spinner and a quiet caption, one row away in the sidebar.
-    /// This was a large spinner under a bold headline because the component had
-    /// nowhere to put Stop; it has a slot for it now.
+    /// A walk that has nothing to show yet, drawn as Duplicates draws it: a
+    /// small spinner, a quiet caption, and Stop in the component's slot.
     private var scanningState: some View {
         HelmBusyState(DkStr.scanning) {
-            Button(DkStr.stop) { dvm.cancel() }
+            Button(HelmWord.stopScan) { dvm.cancel() }
         }
     }
 
     // MARK: - Basket
 
+    /// The report of the last press, and what is waiting for the next one.
+    ///
+    /// A column, because the two can stand together: a removal nobody answered
+    /// keeps the basket. Sharing a line with a menu and a button, the clause
+    /// that says what to do next would be truncated
+    /// (`UninstallerSettingsPage.reviewReport` has the same shape).
     private var basketBar: some View {
-        HStack(spacing: 10) {
-            if dvm.basket.isEmpty {
-                if let banner = dvm.banner {
-                    HelmRemovalOutcome(
-                        succeededText: banner,
-                        removed: dvm.removedCount,
-                        failures: dvm.failures.map(HelmRemovalFailure.init),
-                        needsFullDiskAccess: diskAccess == .denied)
-                } else {
-                    Text(DkStr.emptyBasket)
-                        .font(.caption).foregroundStyle(HelmText.quiet)
-                }
-            } else {
+        VStack(alignment: .leading, spacing: HelmSpace.s5) {
+            removalReport
+            basketRow
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .helmPageStrip()
+    }
+
+    /// What the last press said.
+    @ViewBuilder private var removalReport: some View {
+        if let banner = dvm.banner {
+            HelmRemovalOutcome(
+                succeededText: banner,
+                removed: dvm.removedCount,
+                failures: dvm.failures.map(HelmRemovalFailure.init),
+                needsFullDiskAccess: diskAccess == .denied)
+        }
+    }
+
+    @ViewBuilder private var basketRow: some View {
+        // **An empty basket draws nothing here, and cannot.** `showsRemovalBar`
+        // is `!basket.isEmpty || banner != nil`, so an empty basket with nothing
+        // reported is the one state with no bar to draw it in.
+        if !dvm.basket.isEmpty {
+            HStack(spacing: HelmSpace.s5) {
                 // A count is not a list. Everything about to be trashed can be
                 // named here, and removed from the basket without hunting for
                 // its row back in the ring.
@@ -175,29 +190,25 @@ public struct DiskSettingsPage: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help(DkStr.basketContents)
+                // Every entry in it unticks a row, and the basket is what the
+                // reply in flight is about — so this is the third door the same
+                // guard covers, dimmed beside the button it sits next to.
+                .disabled(dvm.busy)
+                // Not "Basket": no visible label says it; the bar is headed "To remove".
+                .help(HelmWord.showWhatIsMarkedForRemoval)
                 Spacer()
-                Button(DkStr.moveToTrash) { confirming = true }
+                Button(HelmWord.moveToTrash) { confirming = true }
                     .disabled(dvm.busy)
                     .buttonStyle(.borderedProminent)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 20).padding(.vertical, 12)
     }
 
     // MARK: - Helpers
 
-    private func formatted(_ bytes: Int) -> String {
-        Bytes(bytes)
-    }
-
     private func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = FolderPicker.choose(prompt: nil, startingAt: nil,
+                                            canCreate: false, activate: false) else { return }
         Task { await dvm.scan(path: url.path) }
     }
 }

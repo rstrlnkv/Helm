@@ -3,16 +3,15 @@ import HelmRuntime
 
 /// What actually happened when Helm tried to delete something.
 ///
-/// Three screens used to announce "Removed — N freed" whether or not anything
-/// was refused, and threw the list of failures away. macOS refuses often
-/// enough — a container without Full Disk Access, a file the app is holding —
-/// that a cheerful banner over a silent failure is the app lying about its own
-/// work. This says what stayed, and why, in the module's own words.
+/// macOS refuses often enough (a container without Full Disk Access, a file an
+/// app is holding) that a success banner over a silent failure would be the app
+/// lying about its own work. This says what stayed, and why, in the module's
+/// own words.
 public struct HelmRemovalFailure: Identifiable, Equatable, Sendable {
     public var id: String { path }
-    public let path: String
+    let path: String
     /// The reason in the user's language, supplied by the module.
-    public let reason: String
+    let reason: String
 
     public init(path: String, reason: String) {
         self.path = path
@@ -22,27 +21,37 @@ public struct HelmRemovalFailure: Identifiable, Equatable, Sendable {
     /// A refusal as it comes back from `HelmTrash`, with its reason put into the
     /// reader's language.
     ///
-    /// Disk, Duplicates and Leftovers each spelled this map out — the same two
-    /// lines, reaching past this type to `TrashReasonText` for the sentence. The
-    /// lookup belongs beside the sentences, and the third copy of it arrived the
-    /// day Leftovers stopped carrying a refusal shape of its own.
-    public init(_ refusal: HelmTrash.Refusal) {
+    /// The lookup lives beside the sentences (`TrashReasonText`), so no module
+    /// spells the map out itself.
+    ///
+    /// `refresh` is the verb of the caller's own refresh control, where the
+    /// sentence ends by naming one; Duplicates passes `.search`. A separate
+    /// initializer rather than a defaulted parameter, because the scan modules
+    /// build theirs point-free (`map(HelmRemovalFailure.init)`) and a default
+    /// does not survive that reference.
+    public init(_ refusal: HelmTrash.Refusal, refresh: TrashReasonText.Refresh) {
         self.init(path: refusal.path,
-                  reason: TrashReasonText.sentence(refusal.reason.rawValue))
+                  reason: TrashReasonText.sentence(refusal.reason.rawValue, refresh: refresh))
+    }
+
+    public init(_ refusal: HelmTrash.Refusal) {
+        self.init(refusal, refresh: .scan)
     }
 }
 
 public struct HelmRemovalOutcome: View {
+    @Environment(\.helmTraits) private var traits
+
     private let succeededText: String
     private let removed: Int
     private let failures: [HelmRemovalFailure]
     private let needsFullDiskAccess: Bool
+    /// What this row will say.
+    let verdict: Verdict
 
     /// `removed` is the count, not the sentence, because the sentence cannot be
-    /// asked whether it is true. Disk builds its banner before it knows the
-    /// outcome, so a batch where every path refused still announced "Removed —
-    /// 0 bytes freed, 1 item could not be moved" — a claim, its own refutation,
-    /// and two em-dashes, in one caption.
+    /// asked whether it is true: a caller builds its success sentence before it
+    /// knows the outcome.
     public init(succeededText: String, removed: Int,
                 failures: [HelmRemovalFailure],
                 needsFullDiskAccess: Bool = false) {
@@ -50,20 +59,17 @@ public struct HelmRemovalOutcome: View {
         self.removed = removed
         self.failures = failures
         self.needsFullDiskAccess = needsFullDiskAccess
+        self.verdict = Self.verdict(removed: removed, failed: failures.count)
     }
 
     /// What this line has to say, given what actually happened.
     ///
-    /// Pulled out because the `failures.isEmpty` branch was not consulting
-    /// `removed` at all — the parameter existed for exactly that question and
-    /// only one of the two branches asked it. A caller builds its success
-    /// sentence before it knows the outcome and defaults every count to zero,
-    /// so an engine reply carrying nothing rendered as unqualified success over
-    /// a row that was still there.
+    /// A caller defaults every count to zero, so an engine reply carrying
+    /// nothing must not render as success over a row that is still there.
     enum Verdict: Equatable {
         /// Nothing moved and nothing was refused: no sentence is true, so none
-        /// is drawn. It needs no wording of its own — every sentence this
-        /// component has is about something that happened.
+        /// Nothing moved and nothing was refused: no sentence is true, so none
+        /// is drawn.
         case silent
         case succeeded
         case failed
@@ -75,25 +81,24 @@ public struct HelmRemovalOutcome: View {
     }
 
     public var body: some View {
-        switch Self.verdict(removed: removed, failed: failures.count) {
+        switch verdict {
         case .silent:
             EmptyView()
         case .succeeded:
-            Text(succeededText)
-                .font(.caption)
-                .foregroundStyle(HelmText.quiet)
+            quiet(succeededText)
         case .failed:
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
+            // Two levels: the heading at the note step (11), the list under it
+            // at 10. `.caption` and `.caption2` both resolve to 10 on macOS.
+            VStack(alignment: .leading, spacing: HelmSpace.s3) {
+                HStack(spacing: HelmSpace.s4) {
                     Image(systemName: "exclamationmark.circle.fill")
-                        .foregroundStyle(HelmSignal.warning)
+                        .foregroundStyle(HelmSignal.warning(increased: traits.increasedContrast))
                     Text(Self.heading(succeeded: removed > 0 ? succeededText : nil,
                                       failed: failures.count))
-                        .font(.caption)
-                        .foregroundStyle(HelmText.quiet)
+                        .helmQuietDetail()
                     Spacer(minLength: 8)
                     if needsFullDiskAccess {
-                        Button(Self.grant) { PermissionNeed.fullDiskAccess.openSettings() }
+                        Button(HelmWord.grant) { PermissionNeed.fullDiskAccess.openSettings() }
                             .controlSize(.small)
                     }
                 }
@@ -105,11 +110,9 @@ public struct HelmRemovalOutcome: View {
                             .font(.caption2)
                             .lineLimit(1).truncationMode(.middle)
                         Text("·").font(.caption2).foregroundStyle(HelmText.faint)
-                        // Not `lineLimit(1)`. These sentences exist to say what
-                        // macOS refused and what to do about it, and measured at
-                        // 10 pt the Russian ran past the row in three of the four
-                        // reasons — so the half that named the next step was the
-                        // half that got truncated. Two lines, and the row grows.
+                        // Not `lineLimit(1)`: the second half of each sentence
+                        // names the next step, and a long language would lose it.
+                        // Two lines, and the row grows.
                         Text(failure.reason)
                             .font(.caption2)
                             .foregroundStyle(HelmText.quiet)
@@ -137,35 +140,28 @@ public struct HelmRemovalOutcome: View {
         }
     }
 
-    static func heading(succeeded: String?, failed: Int) -> String {
-        let items = Plural.items(failed, language: AppLanguage.current.rawValue)
+    /// **A full stop, not a second em dash**: `succeeded` is the caller's own
+    /// sentence and may already carry one. CJK takes its own full stop; French
+    /// an unbreakable space before the colon.
+    ///
+    /// `language` is explicit, defaulting to the app's, so the other seven can
+    /// be read back.
+    static func heading(succeeded: String?, failed: Int,
+                        language: AppLanguage = AppLanguage.current) -> String {
+        let items = Plural.items(failed, language: language.rawValue)
         guard let succeeded else {
-            return L("\(items) could not be moved",
-                     [.ru: "Не удалось переместить: \(items)",
-                      .es: "No se pudieron mover: \(items)",
-                      .fr: "Impossible de déplacer : \(items)",
-                      .de: "Nicht verschoben: \(items)",
-                      .ja: "移動できませんでした：\(items)",
-                      .zh: "无法移动：\(items)",
-                      .pt: "Não foi possível mover: \(items)"])
+            return L(.itemsCouldNotBeMoved(items), language: language)
         }
-        return L("\(succeeded) — \(items) could not be moved",
-                 [.ru: "\(succeeded) — не удалось переместить: \(items)",
-                  .es: "\(succeeded) — no se pudieron mover: \(items)",
-                  .fr: "\(succeeded) — impossible de déplacer : \(items)",
-                  .de: "\(succeeded) — nicht verschoben: \(items)",
-                  .ja: "\(succeeded) — 移動できませんでした：\(items)",
-                  .zh: "\(succeeded) — 无法移动：\(items)",
-                  .pt: "\(succeeded) — não foi possível mover: \(items)"])
+        return L(.succeededItemsCouldNotBeMoved(succeeded, items), language: language)
     }
 
     private static func more(_ n: Int) -> String {
-        L("…and \(n) more", [.ru: "…и ещё \(n)", .es: "…y \(n) más", .fr: "…et \(n) de plus",
-                             .de: "…und \(n) weitere", .ja: "…ほか \(n) 件", .zh: "…还有 \(n) 项",
-                             .pt: "…e mais \(n)"])
+        L(.andMore(String(n)))
     }
 
-    private static var grant: String {
-        L("Grant…")
+    /// The sentence this row says quietly: what is known, with nothing to act on.
+    private func quiet(_ text: String) -> some View {
+        Text(text)
+            .helmQuietDetail()
     }
 }

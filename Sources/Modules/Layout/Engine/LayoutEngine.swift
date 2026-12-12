@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import HelmContract
 import HelmRuntime
@@ -6,48 +5,87 @@ import HelmRuntime
 /// Wires the ports to the logic. Holds no rules of its own: every decision is
 /// made by a unit in `Logic/`, so it can be checked without typing.
 public final class LayoutEngine: ModuleEngine, @unchecked Sendable {
+    /// The module's own id, where the engine can read it: the log tag, the
+    /// store's namespace and the hotkey slot are all this one string. The
+    /// descriptor forwards it upward, from engine to UI.
+    public static let moduleID = "layout"
+
+
     private let tap: KeyTapPort
     private let typing: TypingPort
     private let sources: LayoutSourcePort
     private let translation: TranslationPort
     private let spell: SpellPort
     private let secure: SecureContextPort
+    /// The two moments the engine asks the system again; stopped in `deactivate`.
+    private let activation: AppActivationPort
     private let sound: SoundPort?
+    /// Optional like `sound`, and for the same reason: absent in the tests
+    /// that are not about it; the descriptor wires the real one.
+    private let announcer: AnnouncePort?
     /// Absent in tests, where the values are injected directly.
     private let settings: NamespacedStore?
-    private let localTransport: LocalTransport
-    public let transport: EngineTransport
+    private let news: EngineNews<LayoutState>
+    /// Where `settingsChanged` re-reads, in call order: `reloadSettings` ends in
+    /// an accessibility call and must not run on the thread the tap callback
+    /// runs on.
+    private let reloads = DispatchQueue(label: "layout.settings")
 
-    /// The tap delivers on its own run-loop source while the transport delivers
-    /// on a concurrency pool; both touch everything below.
+    /// The tap delivers on its own run-loop source, the gesture on a global
+    /// queue and the settings re-read on `reloads`; all touch everything below.
     private let lock = NSLock()
+    /// Guards `lastEmitted` and the `say` that follows its comparison.
+    private let emitLock = NSLock()
+    private var lastEmitted: LayoutState?
     private var buffer = TypingBuffer()
     /// The word that most recently ended, kept so "convert the last word" has
     /// something to work with: the shortcut is itself a chord, and a chord ends
     /// the word before the Carbon handler for it ever runs.
     private var lastCompleted: RememberedWord?
-    private var activeObserver: NSObjectProtocol?
+    /// The app the characters now in the buffer were typed into, kept for the
+    /// same reason `lastCompleted` carries one: the gesture's edit is blind and
+    /// is only correct where the word was measured. Read only through
+    /// `buffer.wholeWord`, so it says nothing while the buffer is empty — and
+    /// empty is the module's «no idea which app», which matches nothing.
+    private var typingApp = ""
     private var undo: UndoRecord?
+    /// The last conversion as the page shows it, kept apart from `undo`: the
+    /// right to a blind edit dies with the caret's next move, but the record —
+    /// and its «Never this word» button — must outlive the rejection.
+    private var lastEvent: ConversionEvent?
+    private var lastEventUndone = false
     private var scope: AppScope
     private var exceptions: Exceptions
     private let selection: SelectionPort?
-    private var autoReplace: AutoReplace
     private var fixCapitals: Bool
     private var automatic: Bool
-    private var triggers: ConversionTriggers
     private var audible: Bool
     /// The single key bound to "fix / put it back", if any.
     private var tapKey = ModifierTap(key: .off)
-    private var conversions = DailyCount()
+    /// The keycode of the chord the person recorded for «fix», or nil when they
+    /// recorded none — which is the default, because the shipped gesture is a
+    /// tap of a single modifier and goes through `deliverModifier` instead.
+    ///
+    /// The one thing this answers: which chord may be forgiven. See `handle`.
+    private var hotkeyCode: UInt16?
+    /// The count that outlives a launch: the silent updater relaunches the app,
+    /// and a count in memory would put «0 fixed today» in front of somebody who
+    /// had used it all morning.
+    private let ledger: LedgerStore
+    /// Installed layouts macOS has no dictionary for. Asked at activation and
+    /// when Helm comes to the front, rather than per word: the per-word
+    /// decision runs on the tap's own thread, and the probe is not free.
+    private var noDictionary: [String] = []
     private var running = false
     /// Whether the tap is live. Without the grant `start` returns false, and
     /// that answer is what the settings page shows.
     private var tapped = false
     private var starting = false
-    /// Set while performing a conversion, so the keystrokes it sends are not
-    /// read back as typing. The marker on the events is the first line of
-    /// defence; this is the second, for anything the marker misses.
-    private var performing = false
+    /// Whether the keystrokes arriving right now are a secure-input episode.
+    /// Kept only to know its *edges*: the page is told «Paused» at the first
+    /// secure key and «Active» at the first ordinary one, and nothing between —
+    /// `emitState` reaches the accessibility server, not a per-key price.
+    private var inSecureEpisode = false
 
     public init(tap: KeyTapPort,
                 typing: TypingPort,
@@ -55,64 +93,73 @@ public final class LayoutEngine: ModuleEngine, @unchecked Sendable {
                 translation: TranslationPort,
                 spell: SpellPort,
                 secure: SecureContextPort,
+                activation: AppActivationPort,
                 sound: SoundPort? = nil,
+                announcer: AnnouncePort? = nil,
                 selection: SelectionPort? = nil,
-                autoReplace: [AutoReplace.Entry] = [],
+                ledger: LedgerStore = LedgerStore(),
                 fixCapitals: Bool = false,
                 rules: [String: Bool] = [:],
                 exceptions: [String] = [],
                 automatic: Bool = true,
-                triggers: ConversionTriggers = .default,
                 audible: Bool = false,
                 settings: NamespacedStore? = nil,
-                transport: LocalTransport = LocalTransport()) {
+                news: EngineNews<LayoutState> = EngineNews()) {
         self.tap = tap
         self.typing = typing
         self.sources = sources
         self.translation = translation
         self.spell = spell
         self.secure = secure
+        self.activation = activation
         self.sound = sound
+        self.announcer = announcer
         self.selection = selection
-        self.autoReplace = AutoReplace(entries: autoReplace)
+        self.ledger = ledger
         self.fixCapitals = fixCapitals
         self.scope = AppScope(rules: rules)
         self.exceptions = Exceptions(words: exceptions)
         self.automatic = automatic
-        self.triggers = triggers
         self.audible = audible
         self.settings = settings
-        self.localTransport = transport
-        self.transport = transport
-        wireTransport()
+        self.news = news
     }
 
     // MARK: - Module lifecycle
 
     public func activate() {
         lock.lock(); running = true; lock.unlock()
-        // Read the stored settings before the first key arrives. This used to
-        // happen only when the transport announced a change, so a launch kept
-        // whatever the initialiser held — and the tap key, which has no
-        // initialiser parameter, stayed `.off`. The gesture worked only in a
-        // session where the page had been opened, and silently, because `.off`
-        // refuses before there is anything to refuse.
+        // Read the stored settings before the first key arrives: the tap key has
+        // no initialiser parameter, so without this read it is `.off` until
+        // somebody opens the page.
         reloadSettings()
+        refreshDictionarySupport()
         startTap()
         // Permission is usually granted while Helm is already running — the
         // note in settings sends people to System Settings and they come back.
-        // Without this the tap stayed dead until the next launch, which is the
-        // same "switch that looks like it works" defect the note exists to
-        // prevent.
-        // Dropped rather than overwritten: `deactivate` removes one observer,
-        // so two activates in a row left the first registered for good.
-        if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
-        activeObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            guard let self else { return }
-            MainActor.assumeIsolated { self.startTap() }
-        }
+        // Without this the tap stays dead until the next launch.
+        //
+        // **And the layouts, because they change while Helm runs:** a layout
+        // macOS has no spelling for, added in System Settings and come back from,
+        // which is `helmBecameActive` below, must reach `noDictionary`, or
+        // «Fix as I type» is dead for every pair including it while the switch
+        // reads on.
+        //
+        // Here rather than on `kTISNotifyEnabledKeyboardInputSourcesChanged`:
+        // coming back to the app is when somebody has just finished changing
+        // them, and it costs one `TISCreateInputSourceList` per activation
+        // rather than a second observer.
+        //
+        // **The layout the person bound to this application.** `AppScope` does
+        // not gate it. «Do not rewrite my text here» and «I write English here»
+        // are different questions, and the second is more likely to be wanted in
+        // a terminal.
+        activation.startObserving(
+            helmBecameActive: { [weak self] in
+                self?.startTap()
+                self?.refreshDictionarySupport()
+            },
+            frontmostChanged: { [weak self] app in self?.selectBoundLayout(for: app) })
         emitState()
     }
 
@@ -127,21 +174,40 @@ public final class LayoutEngine: ModuleEngine, @unchecked Sendable {
         starting = true
         lock.unlock()
         let started = tap.start({ [weak self] event in self?.handle(event) },
-                                onModifier: { [weak self] input in self?.handleModifier(input) })
+                                onModifier: { [weak self] input in self?.handleModifier(input) },
+                                died: { [weak self] in self?.tapDied() })
         lock.lock(); tapped = started; starting = false; lock.unlock()
         if started {
-            HelmLog.shared.info("layout", "watching for mislayout words")
+            HelmLog.shared.info(Self.moduleID, "watching for mislayout words")
         } else {
-            HelmLog.shared.warn("layout", "no accessibility grant — not watching")
+            HelmLog.shared.warn(Self.moduleID, "no accessibility grant — not watching")
         }
         emitState()
     }
 
+    /// macOS took the tap away.
+    ///
+    /// `tapped` is the engine's belief about a fact the system owns. Cleared
+    /// here, it lets the next `didBecomeActive` build another tap once the grant
+    /// is back; left set, `guard running, !tapped` refuses, and the page says
+    /// «Active» with nobody listening.
+    ///
+    /// And it lets go of the word, exactly as `deactivate` does. The buffer, the
+    /// remembered word and the undo record are blind edits kept correct by
+    /// events the tap delivers — a click drops the remembered word, a keystroke
+    /// invalidates the undo, a boundary clears the buffer. None of those can
+    /// arrive again, so all three would freeze at the instant the grant went and
+    /// be trusted for the life of the process, while the Carbon shortcut — which
+    /// needs no grant at all — still reaches `fix()`. Being unable to falsify a
+    /// precondition is not the same as it holding.
+    private func tapDied() {
+        lock.lock(); tapped = false; forgetTheWord(); lock.unlock()
+        announcer?.announce(.grantLost)
+        emitState()
+    }
+
     public func deactivate() {
-        // Block observers do not remove themselves, and turning the module off
-        // and on again would stack another one each time.
-        if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
-        activeObserver = nil
+        activation.stopObserving()
         tap.stop()
         lock.lock()
         running = false; tapped = false
@@ -155,8 +221,8 @@ public final class LayoutEngine: ModuleEngine, @unchecked Sendable {
     /// The layout to convert *into*.
     ///
     /// Not "the first other source": on a Mac with three layouts that is
-    /// whichever the system lists first, so the module converted into a language
-    /// the word has nothing to do with — and then switched the keyboard to it.
+    /// whichever the system lists first, a language the word may have nothing
+    /// to do with — and the keyboard would be switched to it.
     /// Each candidate is asked whether the result is a real word; `Fix` still
     /// forces a conversion when none is (`OtherSource`).
     private func target(for word: String, from: String) -> String? {
@@ -167,21 +233,43 @@ public final class LayoutEngine: ModuleEngine, @unchecked Sendable {
         }
     }
 
+    /// Selects the layout bound to `app`, when there is one and it is not
+    /// already current.
+    ///
+    /// Reading the bindings here rather than caching them in `reloadSettings`
+    /// is deliberate: this runs on an application switch, not on a keystroke,
+    /// so a store read is not on the tap's path — and a cached copy would be
+    /// one more mirror to keep in step with the lists window.
+    private func selectBoundLayout(for app: String) {
+        guard let settings else { return }
+        guard let wanted = AppLayouts.layout(for: app,
+                                             bindings: settings.stringTable(LayoutKey.appLayouts),
+                                             installed: sources.installed())
+        else { return }
+        // Already there: a `TISSelectInputSource` for the layout you are on is
+        // a system event for nothing.
+        guard sources.current() != wanted else { return }
+        sources.select(wanted)
+        HelmLog.shared.info(Self.moduleID,
+                            "switched the layout for \(Redact.app(app))")
+    }
+
     /// Drops everything a later gesture could use to edit text that is no
     /// longer in front of the caret. A blind edit measured against a word must
-    /// not outlive the word — four paths used to clear two of these three and
-    /// leave the third standing, so a refused conversion, an expanded
-    /// abbreviation or a corrected capital left a word the gesture would then
-    /// delete out of the middle of the sentence that had replaced it.
+    /// not outlive the word: one left standing after a refused conversion or a
+    /// corrected capital would have the gesture delete out of the middle of the
+    /// sentence that replaced it.
     ///
-    /// **Call with the lock held.** This paragraph and that sentence were
-    /// sitting above `target(for:from:)` directly overhead, which needs no lock
-    /// and clears nothing — so the contract was posted on the wrong door and
-    /// this function, the one that has it, carried no comment at all.
+    /// **Call with the lock held.**
     private func forgetTheWord() {
         buffer.clear()
+        typingApp = ""
         undo = nil
         lastCompleted = nil
+        // The page's record goes with the rest — nothing that names typed text
+        // survives; the paths that *want* one assign it after this runs.
+        lastEvent = nil
+        lastEventUndone = false
     }
 
     private func handle(_ event: TypingBuffer.Event) {
@@ -192,75 +280,115 @@ public final class LayoutEngine: ModuleEngine, @unchecked Sendable {
             // All three places a word lives, as in deactivate: a retained
             // lastCompleted could later be typed back by the hotkey into
             // whatever field happens to be focused.
-            lock.lock(); forgetTheWord(); lock.unlock()
+            lock.lock()
+            forgetTheWord()
+            let entered = !inSecureEpisode
+            inSecureEpisode = true
+            lock.unlock()
+            // The page says «Paused» while the pause is happening, so the
+            // entering edge emits before this early return.
+            if entered {
+                emitState()
+                announcer?.announce(.securePause)
+            }
             return
         }
         lock.lock()
-        guard !performing else { lock.unlock(); return }
+        let leftSecureEpisode = inSecureEpisode
+        inSecureEpisode = false
+        lock.unlock()
+        // The other edge: the dialog is gone, and «Paused» must go with it
+        // rather than stand until something else happens to emit.
+        if leftSecureEpisode { emitState() }
+        lock.lock()
         // Typing, clicking, navigating and leaving end the chance to undo: an
         // undo is a blind edit of a fixed length, and "привет abc" undone
-        // becomes "приghbdtn ". A chord is the exception, and not a convenient
-        // one — the undo shortcut *is* a chord, it reaches the tap before
-        // Carbon delivers it, and treating it like the rest meant the shortcut
-        // destroyed its own precondition and could never fire once.
+        // becomes "приghbdtn ".
         //
-        // Only a chord. This forgave every `.navigation`, which the tap emitted
-        // for the shortcut's own keys *and* for a bare arrow, Home, End, Tab or
-        // Escape — so one ordinary caret move spent the budget, and with the
-        // default gesture nothing spends the rest of it afterwards, because a
-        // solo-modifier tap goes through `deliverModifier` and never arrives
-        // here. One Left Arrow after a conversion and the gesture typed
-        // backspaces into the middle of the sentence.
-        switch event {
-        case .chord: undo?.soften()
-        default: undo?.invalidate()
+        // **Only the chord that may be the shortcut is forgiven.** The
+        // head-inserted tap sees the recorded hotkey's own keys before Carbon
+        // dispatches the action, so treating that chord as «the caret moved»
+        // would have the gesture destroy its own precondition. Other chords
+        // change the field under the remembered word: ⌘V inserts text at the
+        // caret and ⌥V types `√`. A bare arrow, Home, End, Tab or Escape is a
+        // caret move and spends the undo too.
+        //
+        // With nothing recorded — the default, since the shipped gesture is a
+        // tap of a single modifier through `deliverModifier`, which never
+        // reaches here — no chord is forgiven at all.
+        let mightBeTheGesture: Bool
+        if case .chord(let code) = event, let hotkeyCode, code == hotkeyCode {
+            mightBeTheGesture = true
+        } else {
+            mightBeTheGesture = false
         }
+        if mightBeTheGesture { undo?.soften() } else { undo?.invalidate() }
         let finished = buffer.accept(event)
         let auto = automatic
-        let confirms = triggers.converts(event)
+        let confirms = ConversionTriggers.converts(event)
         lock.unlock()
         // Ended and meant are different things: leaving the word by clicking or
         // moving the caret ends it without asking for a conversion.
         // Converting a word the caret has left types six backspaces into
         // whatever is in front of it now — possibly an hour later. Through
-        // `movedTheCaret`, which is the same fact the undo above spends, because
-        // this used to carry its own shorter list: a click and a focus change
-        // dropped the word and a bare arrow, Home, End, Tab or Escape *stored*
-        // the one it had just ended. Press ←, tap the key, and the conversion
-        // landed wherever the arrow had gone.
-        if event.movedTheCaret {
+        // `movedTheCaret`, the same fact the undo above spends, so one list of
+        // caret moves serves both.
+        // A chord that is not the shortcut goes with the caret moves, for the
+        // same reason it spends the undo: it may have changed the text in front
+        // of the caret, and the remembered word is a blind edit measured
+        // against text that was there before it.
+        let isAChord = if case .chord = event { true } else { false } // a command, control or option key held
+        if event.movedTheCaret || (isAChord && !mightBeTheGesture) {
             lock.lock(); lastCompleted = nil; lock.unlock()
         } else {
             // An event that ends no word still ends the last one's usefulness:
             // a token too long for the buffer to hold refuses, and the word
-            // from before it used to stay remembered — by then it is as many
-            // characters upstream of the caret as the token is long.
+            // from before it is by then as many characters upstream of the
+            // caret as the token is long.
             let here = secure.frontmostBundleID()
             lock.lock()
             lastCompleted = finished.map { RememberedWord($0, in: here) }
+            // The word still being typed is pinned to the same app on the same
+            // event: both doors into `convertLastWord` edit blind.
+            typingApp = here
             lock.unlock()
         }
         guard let completed = finished else { return }
-        // Three things can happen to a finished word, and exactly one does.
-        // The order is fixed and is not a preference: an abbreviation is an
-        // instruction somebody wrote down, a habit correction is about how the
-        // keyboard was held, and a layout conversion is a guess — most explicit
-        // first. Two edits to one word would be one edit the undo shortcut
-        // cannot take back in a single press.
+        wordConfirmed(completed, auto: auto, confirms: confirms)
+    }
+
+    /// Two things can happen to a finished word, and exactly one does.
+    /// The order is fixed and is not a preference: a habit correction is about
+    /// how the keyboard was held, and a layout conversion is a guess — most
+    /// explicit first. Two edits to one word would be one edit the undo shortcut
+    /// cannot take back in a single press.
+    private func wordConfirmed(_ completed: TypingBuffer.Completion, auto: Bool, confirms: Bool) {
         guard confirms else { return }
         if replaceWord(completed) { return }
         guard auto else { return }
         convert(completed.word, trailing: completed.ending, force: false)
     }
 
-    /// An abbreviation or a held capital. True when the word was dealt with and
-    /// the layout conversion must not also look at it.
+    /// A capital held too long. True when the word was dealt with and the
+    /// layout conversion must not also look at it (`wordConfirmed`).
     private func replaceWord(_ completed: TypingBuffer.Completion) -> Bool {
         lock.lock()
-        let expansion = autoReplace.expansion(for: completed.word)
-        let habit = fixCapitals ? TypingHabits.corrected(completed.word) : nil
+        let replacement = fixCapitals ? TypingHabits.corrected(completed.word) : nil
         lock.unlock()
-        guard let replacement = expansion ?? habit else { return false }
+        guard let replacement else { return false }
+
+        // **The dictionary decides, not the shape of the letters.**
+        //
+        // `TypingHabits.corrected` can only see two capitals and a lowercase
+        // third, which is a slipped Shift *and* it is `IPhone`, `IPad`,
+        // `IPods`, `OSes`, `ТВшник`, `MPhil`. A slip has a *word* behind it —
+        // so ask whether the correction is one, on the layout being typed in.
+        //
+        // Nil is a refusal, not a yes: no dictionary means the question could
+        // not be asked, which `SpellPort`'s own contract says must never be
+        // read as «not a word» — and must not be read as «go ahead» either.
+        guard let current = sources.current(),
+              spell.isWord(replacement, sourceID: current) == true else { return false }
 
         let bundleID = secure.frontmostBundleID()
         lock.lock(); let allowed = scope.allows(bundleID); lock.unlock()
@@ -269,20 +397,19 @@ public final class LayoutEngine: ModuleEngine, @unchecked Sendable {
         // The trailing character was typed and stays typed, so the plan puts it
         // back after the replacement — otherwise the space that confirmed the
         // word is eaten by the backspaces that follow it.
-        // Through `make`, so the grapheme counting lives in one place: the
-        // arithmetic duplicated here counted a combining ending twice.
+        // Through `make`, so the grapheme counting lives in one place.
         guard let plan = SwitchPlan.make(replacing: completed.word,
                                          with: replacement,
                                          trailing: completed.ending) else { return false }
-        // `perform` forgets the word, which is what this path needs and used to
-        // spell out for itself: an expansion leaves no undo record — the app's
-        // own undo covers it, and one here would let the shortcut retype an
-        // abbreviation nobody asked to see again — and leaves no remembered
-        // word, because `brb` is not in the field any more and a gesture
-        // converting it would cut four characters out of the middle of the
-        // sentence that replaced it.
+        // `perform` forgets the word, which is what this path needs: a
+        // correction leaves no undo record — the app's
+        // own undo covers it — and leaves no remembered word, because the
+        // uncorrected word is not in the field any more and a gesture converting
+        // it would cut characters out of the middle of the sentence that
+        // replaced it.
         let done = perform(plan)
-        if done, audible { sound?.playSwitch() }
+        lock.lock(); let announce = audible; lock.unlock()
+        if done, announce { sound?.playSwitch() }
         return done
     }
 
@@ -291,78 +418,111 @@ public final class LayoutEngine: ModuleEngine, @unchecked Sendable {
     /// The one action that acts on whatever is selected rather than on what was
     /// typed.
     ///
-    /// It had three — transliteration and case-walking went with them, and
-    /// `SelectionAction` records why. This comment said three long after they
-    /// were gone, which reads as two missing cases to find.
-    ///
     /// A different mechanism from the word conversion and a stricter one. The
     /// word one only ever edits text it watched being typed, a keystroke ago;
     /// this edits text Helm has never seen, in an app it did not choose. So the
     /// same two refusals apply — a blocked app, a secure field — and one more:
     /// nothing happens unless the result actually differs, because replacing a
     /// selection with itself still clears that app's undo stack.
-    /// `selected` is the text the caller has already read, when it has.
+    /// `selected` is the text the caller has already read.
     ///
     /// `fix()` reads the selection off the main thread precisely because that
-    /// read can block, then hopped back and let this read it again — on the
-    /// tap's own callback thread, where `selectedText()` can fall through to
-    /// the ⌘C route and poll the pasteboard for up to 200 ms. The expensive
-    /// probe was paid twice and the second time on the one thread the comment
-    /// above `fix()` says it must never be on. The transport's
-    /// `convertSelection` has nothing read yet and still asks here.
-    private func transform(_ action: SelectionAction, selected: String? = nil) {
+    /// read can block, and hands the text here rather than letting this read it
+    /// again on the tap's own callback thread.
+    ///
+    /// `readIn` is the app the caller read that text out of, so the write lands
+    /// nowhere else — the pin the word path carries on `RememberedWord`.
+    ///
+    /// **Not `private`, and not a door of its own.** Tests reach it directly; the
+    /// door people use is `fix()`, which calls this from its hop back to main.
+    func convertSelection(selected: String, readIn: String) {
         guard let selection else { return }
-        let bundleID = secure.frontmostBundleID()
+        let bundleID = readIn
         lock.lock()
-        // A module that was turned off types nothing. The word path has always
-        // asked and this one did not, which showed up as nothing only because
-        // the gesture reaches it through `fix()` and the transport's
-        // `convertSelection` is the second door — both live, both here.
+        // A module that was turned off types nothing; the check stays though
+        // `fix()` asks first, because a door that is not there today is not a
+        // door nobody adds.
         let live = running
         let allowed = scope.allows(bundleID)
         lock.unlock()
         guard live, allowed, !secure.isSecure() else { return }
-        guard let text = selected ?? selection.selectedText(), !text.isEmpty else { return }
+        let text = selected
 
-        let transform = SelectionTransform(convert: { [weak self] source in
-            guard let self,
-                  let current = self.sources.current(),
-                  // The same choice as a single word makes, judged on the first
-                  // word of the selection — a selection carries no record of the
-                  // layout it was typed with, so this is the only evidence there
-                  // is. `Fix` still forces a conversion when nothing fits.
-                  let firstWord = source.split(separator: " ").first.map(String.init),
-                  let other = self.target(for: firstWord, from: current)
-            else { return nil }
-            // Both ways round. A selection carries no record of the layout it
-            // was typed with, so the active one is not evidence — see
-            // `TwoWayConversion`.
-            return TwoWayConversion.result(
-                for: source,
-                forward: { self.translation.translate($0, from: current, to: other) },
-                backward: { self.translation.translate($0, from: other, to: current) })
-        })
-        guard let replacement = transform.apply(action, to: text) else {
-            // Silence was the whole problem with this path: the gesture fired,
-            // the translation declined, and nothing on screen or in the log
-            // said so. A count, not the text — the log carries no content.
-            HelmLog.shared.info("layout",
+        // Whitespace alone is not a selection worth an edit.
+        let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        lock.lock(); let list = exceptions.words; lock.unlock()
+
+        // `TwoWayConversion` returns nil rather than the text back, so an
+        // unchanged selection is never written.
+        guard !blank,
+              let current = sources.current(),
+              // The same choice as a single word makes, judged on the first
+              // word of the selection — a selection carries no record of the
+              // layout it was typed with, so this is the only evidence there
+              // is. `Fix` still forces a conversion when nothing fits.
+              let firstWord = text.split(separator: " ").first.map(String.init),
+              let other = target(for: firstWord, from: current),
+              // Both ways round. A selection carries no record of the layout it
+              // was typed with, so the active one is not evidence — see
+              // `TwoWayConversion`.
+              let replacement = TwoWayConversion.result(
+                  for: text,
+                  forward: { self.translation.translate($0, from: current, to: other) },
+                  backward: { self.translation.translate($0, from: other, to: current) })
+        else {
+            // Said, or the gesture fires and nothing anywhere says why. A
+            // count, not the text — the log carries no content.
+            HelmLog.shared.info(Self.moduleID,
                                 "selection left alone: no conversion for \(text.count) characters")
             return
         }
 
-        // `performing` for the same reason the word path sets it: the
-        // replacement is typed, the tap sees it, and without this it is read
-        // back as somebody typing a paragraph.
-        lock.lock(); performing = true; lock.unlock()
-        let done = selection.replaceSelection(with: replacement)
-        lock.lock(); performing = false; forgetTheWord(); lock.unlock()
-
-        guard done else {
-            HelmLog.shared.warn("layout", "selection \(action.rawValue) refused by \(Redact.app(bundleID))")
+        // The word path's refusals, applied to the selection — see
+        // `LayoutVerdict.selectionRefused`. The never-list is the person's own
+        // instruction, and a letter turning into a bracket is not the word
+        // anybody asked for.
+        guard !LayoutVerdict.selectionRefused(source: text, replacement: replacement,
+                                              exceptions: list) else {
+            HelmLog.shared.info(Self.moduleID,
+                                "selection left alone: \(text.count) characters the never-list "
+                                + "or the letter rule refuses")
             return
         }
-        if audible { sound?.playSwitch() }
+
+        // Written where it was read, or not written at all.
+        //
+        // Everything above was decided about `bundleID`, and that verdict is as
+        // old as the read: a whole queue hop, since `fix()` did the reading.
+        // The tap cannot report the app changing in that window — a Space
+        // swipe, an alert, a call joining and any program calling `activate()`
+        // are neither a keystroke nor a left click — so the app is asked for
+        // again here, at the last moment before somebody else's text is
+        // replaced. Without it a paragraph read out of Notes could be typed
+        // over what is selected in Mail.
+        guard secure.frontmostBundleID() == bundleID else {
+            HelmLog.shared.warn(Self.moduleID,
+                                "selection left alone: \(Redact.app(bundleID)) was replaced by "
+                                + "another app while its selection was being read")
+            return
+        }
+
+        let done = selection.replaceSelection(with: replacement)
+        lock.lock(); forgetTheWord(); lock.unlock()
+
+        guard done else {
+            HelmLog.shared.warn(Self.moduleID, "selection refused by \(Redact.app(bundleID))")
+            return
+        }
+        lock.lock(); let announce = audible; lock.unlock()
+        if announce { sound?.playSwitch() }
+        // A selection put right counts toward the page's figure, as the words
+        // it actually holds: a sentence put right in one gesture is several
+        // switches the person did not have to make.
+        let words = replacement.split(whereSeparator: \.isWhitespace)
+        ledger.record(words: max(words.count, 1),
+                      characters: words.reduce(0) { $0 + $1.count },
+                      on: Date())
+        emitState()
     }
 
     /// `force` is the hotkey: the user asked for this word by name, so the
@@ -370,7 +530,20 @@ public final class LayoutEngine: ModuleEngine, @unchecked Sendable {
     private func convert(_ word: String, trailing: Character?, force: Bool) {
         let bundleID = secure.frontmostBundleID()
         lock.lock(); let allowed = scope.allows(bundleID); lock.unlock()
-        guard allowed else { return }
+        guard allowed else {
+            // **Said out loud when the person asked for it.** `force` is the
+            // gesture: somebody pressed a key on purpose and nothing happened.
+            // A silent refusal is indistinguishable from a dead key or a lost
+            // permission, and the log is a product surface — `LogView` shows
+            // the tail live. The typing path stays quiet: it declines on most
+            // words by design, and a line per word is a log nobody can read.
+            if force {
+                HelmLog.shared.info(Self.moduleID,
+                                    "gesture declined: \(Redact.app(bundleID)) is on the "
+                                    + "leave-alone list")
+            }
+            return
+        }
         guard !secure.isSecure() else {
             // Not just the buffer. `isSecureInput()` is the cheap check and it
             // is false for an app's own password field, which is why this
@@ -381,29 +554,62 @@ public final class LayoutEngine: ModuleEngine, @unchecked Sendable {
             emitState()
             return
         }
-        // Not "the first other source": on a Mac with three layouts that is
-        // whichever the system lists first, and the module converted into a
-        // language the word has nothing to do with — then switched the keyboard
-        // to it. Ask each candidate whether the result is a word (`OtherSource`).
-        guard let from = sources.current(),
-              let to = target(for: word, from: from),
-              let translated = translation.translate(word, from: from, to: to)
-        else { return }
+        // One `guard` per refusal, so a gesture that declines says in the log
+        // which one refused; a silent refusal reads as a dead key.
+        guard let from = sources.current() else {
+            if force {
+                HelmLog.shared.warn(Self.moduleID,
+                                    "gesture declined: macOS did not name a current layout")
+            }
+            return
+        }
+        guard let to = target(for: word, from: from) else {
+            // `OtherSource` falls back to the first other source rather than
+            // refusing, so this is reached only when there is no other source
+            // at all: one layout installed, or the current one is not among
+            // those Helm can translate through.
+            if force {
+                HelmLog.shared.warn(Self.moduleID,
+                                    "gesture declined: no second layout to convert into "
+                                    + "(\(sources.installed().count) installed)")
+            }
+            return
+        }
+        guard let translated = translation.translate(word, from: from, to: to) else {
+            if force {
+                HelmLog.shared.warn(Self.moduleID,
+                                    "gesture declined: the layouts have no shared reading for "
+                                    + "\(word.count) characters")
+            }
+            return
+        }
 
-        let replacement: String
+        lock.lock(); let list = exceptions.words; lock.unlock()
+        let decision: LayoutVerdict.Decision
         if force {
-            guard !translated.isEmpty, translated != word else { return }
-            replacement = translated
+            // The gesture skips the dictionary, never the never-list: the
+            // list's own header is absolute, and both are the user's word —
+            // `LayoutVerdict.decideForced` says why the list wins.
+            decision = LayoutVerdict.decideForced(word: word, translated: translated,
+                                                  exceptions: list)
         } else {
             guard let typedIsWord = spell.isWord(word, sourceID: from),
                   let translatedIsWord = spell.isWord(translated, sourceID: to)
             else { return }
-            lock.lock(); let list = exceptions.words; lock.unlock()
-            guard case .convert(let candidate) = LayoutVerdict.decide(
+            decision = LayoutVerdict.decide(
                 word: word, translated: translated,
                 validAsTyped: typedIsWord, validTranslated: translatedIsWord,
-                exceptions: list) else { return }
-            replacement = candidate
+                exceptions: list)
+        }
+        guard case .convert(let replacement) = decision else {
+            // The word itself never reaches the log; which door refused, and how
+            // long the word was, do.
+            if force {
+                HelmLog.shared.info(Self.moduleID,
+                                    "gesture declined: the word is on the never-list, or its "
+                                    + "letters have no twin (\(word.count) characters)")
+            }
+            return
         }
 
         guard let plan = SwitchPlan.make(replacing: word, with: replacement,
@@ -413,29 +619,37 @@ public final class LayoutEngine: ModuleEngine, @unchecked Sendable {
         // a success on top of that would be the app claiming work it did not do.
         guard perform(plan) else {
             // Counts and shapes, never the word itself.
-            HelmLog.shared.warn("layout", "\(Redact.app(bundleID)) refused a replacement of "
+            HelmLog.shared.warn(Self.moduleID, "\(Redact.app(bundleID)) refused a replacement of "
                                 + "\(plan.backspaces) characters (\(from) → \(to))")
             return
         }
         sources.select(to)
         lock.lock(); let announce = audible; lock.unlock()
         if announce { sound?.playSwitch() }
+        let event = ConversionEvent(before: word, after: replacement,
+                                    app: bundleID,
+                                    trailing: trailing.map(String.init) ?? "",
+                                    forced: force)
         lock.lock()
-        undo = UndoRecord(event: ConversionEvent(before: word, after: replacement,
-                                                 app: bundleID,
-                                                 trailing: trailing.map(String.init) ?? ""))
-        _ = conversions.add(on: Date())
+        undo = UndoRecord(event: event, from: from)
+        lastEvent = event
+        lastEventUndone = false
         lock.unlock()
-        // Counts, never content: the words themselves stay out of the log.
-        HelmLog.shared.info("layout", "converted a word in \(Redact.app(bundleID))")
+        ledger.record(characters: word.count, on: Date())
+        // **Counts, never content — and the shape of the edit, which is the one
+        // thing a report of «it ate my text» can be checked against:**
+        // `plan.backspaces` against `plan.insert`, both numbers.
+        HelmLog.shared.info(Self.moduleID,
+                            "converted a word in \(Redact.app(bundleID)): "
+                            + "deleted \(plan.backspaces), typed \(plan.insert.count)")
+        // The words *do* go here: an announcement is spoken and gone — the one
+        // channel with the same lifetime as the memory they are promised to.
+        announcer?.announce(.converted(event))
         emitState()
     }
 
     /// The key the gesture is bound to. Read at start and on every change.
-    public var boundTapKey: TapKey {
-        lock.lock(); defer { lock.unlock() }
-        return tapKey.key
-    }
+    var boundTapKey: TapKey { lock.withLock { tapKey.key } }
 
     /// One key, pressed and released on its own, does both jobs in turn.
     ///
@@ -461,7 +675,7 @@ public final class LayoutEngine: ModuleEngine, @unchecked Sendable {
             // Only the bound key's own release is reported, so an ordinary
             // day's typing adds nothing to the log.
             if case let .up(code, _) = input, code == bound, let refusal {
-                HelmLog.shared.info("layout", "tap refused: \(refusal.rawValue)")
+                HelmLog.shared.info(Self.moduleID, "tap refused: \(refusal.rawValue)")
             }
             return
         }
@@ -471,33 +685,51 @@ public final class LayoutEngine: ModuleEngine, @unchecked Sendable {
     /// The whole module in one gesture: fix whatever is in front of you.
     ///
     /// Selected text is an explicit act — somebody chose those characters — so
-    /// it wins. With nothing selected this is what it always was: put the last
-    /// conversion back if it is still undoable here, otherwise convert the last
-    /// word. There used to be five bindings for these three outcomes, and the
-    /// user was asked to assemble the gesture the app can assemble itself.
+    /// it wins. With nothing selected: put the last conversion back if it is
+    /// still undoable here, otherwise convert the last word.
     ///
     /// Off the main thread first. This runs from the event tap's callback,
     /// which is on the main run loop, and the accessibility tree can take a
     /// noticeable moment to answer in an app that is busy — long enough to
     /// stall the very key that is being tapped.
     public func fix() {
-        // Only the accessibility probe goes off the main thread, and only
-        // because it can block for as long as the app in front takes to answer
-        // — on the tap's own callback that would stall the very key being
-        // tapped. What comes back to main is the acting: the frontmost app, the
-        // pasteboard, the sound.
-        //
-        // The text read here is carried into `transform` rather than read
-        // again. It used to be discarded, and the second read landed on main,
-        // which is exactly the thread this hop exists to keep clear.
+        // Only the accessibility probe goes off the main thread; the acting —
+        // the frontmost app, the pasteboard, the sound — comes back to main.
+        // The text read here is carried into `convertSelection` rather than
+        // read again on main.
         DispatchQueue.global(qos: .userInitiated).async { [self] in
+            // Read before the selection, not after: the app that owns this text
+            // is the one that had the keyboard when the read began, and the read
+            // is exactly the window the app can change in. `convertSelection`
+            // compares this against the app in front at the write.
+            // `FrontmostApp` is asked rather than `NSWorkspace`
+            // precisely so this question is answerable off the main thread.
+            let readIn = secure.frontmostBundleID()
+            // **Asked before the field is read, not after it.**
+            //
+            // The page promises a secure field is «skipped whole». `AXSelection`
+            // applies no role check of its own; `isSecure()` reads
+            // `kAXRoleAttribute` off the *same* focused element, and it catches
+            // what `isSecureInput()` cannot see: an app's own password field, in
+            // a browser that never escalated. Read first, the password would be
+            // pulled out of the tree and held as a `String` before any refusal.
+            //
+            // `convertSelection` asks again on main, as the same-app focus gate:
+            // the field in front at the write is judged, not only the one read.
+            guard !secure.isSecure() else {
+                HelmLog.shared.info(Self.moduleID, "gesture: the field is secure")
+                return
+            }
             let selected = selection?.selectedTextWithoutClipboard()
             let hasSelection = !(selected ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             DispatchQueue.main.async { [self] in
-                HelmLog.shared.info("layout",
+                HelmLog.shared.info(Self.moduleID,
                                     "gesture: \(hasSelection ? "selection" : "last word")")
-                if hasSelection { transform(.convert, selected: selected); return }
+                if hasSelection, let selected {
+                    convertSelection(selected: selected, readIn: readIn)
+                    return
+                }
                 let bundleID = secure.frontmostBundleID()
                 lock.lock()
                 let undoable = undo?.canUndo(in: bundleID) ?? false
@@ -508,86 +740,170 @@ public final class LayoutEngine: ModuleEngine, @unchecked Sendable {
     }
 
     /// Puts the last conversion back, if the caret can still be where it was.
-    public func undoLast() {
+    func undoLast() {
         let bundleID = secure.frontmostBundleID()
         lock.lock()
         guard let record = undo, record.canUndo(in: bundleID),
               let plan = record.reversePlan() else { lock.unlock(); return }
-        undo = nil
         lock.unlock()
-        perform(plan)
+        // Both halves of the conversion or neither: the person who rejected it
+        // is about to keep typing in the layout they typed with, and the text
+        // alone put back would leave every next keystroke in the refused alphabet.
+        //
+        // **The record is dropped by the edit succeeding, not by it being
+        // attempted:** `perform` clears it through `forgetTheWord` only when the
+        // typing happened, so the second press — the one somebody makes when the
+        // first did nothing — still has something to work with.
+        guard perform(plan) else {
+            emitState()
+            return
+        }
+        // Counts, never content — the same line the conversion path carries,
+        // and for the same reason.
+        HelmLog.shared.info(Self.moduleID,
+                            "put a word back in \(Redact.app(bundleID)): "
+                            + "deleted \(plan.backspaces), typed \(plan.insert.count)")
+        sources.select(record.from)
+        // `perform` forgot everything, including the page's record. The
+        // rejection is exactly when the record earns its keep — «Never this
+        // word» answers it — so it comes back, marked as taken back.
+        //
+        // **And the word comes back too, which is what makes the gesture a
+        // toggle rather than a one-way trip:** type `d`, tap for `в`, tap for
+        // `d`, and the third tap still has a word to convert. The module knows
+        // exactly what is in the field: it put it there.
+        lock.lock()
+        lastEvent = record.event
+        lastEventUndone = true
+        lastCompleted = RememberedWord(
+            TypingBuffer.Completion(word: record.event.before,
+                                    ending: record.event.trailing.first),
+            in: bundleID)
+        typingApp = bundleID
+        lock.unlock()
         emitState()
     }
 
     /// Converts whatever is in the buffer right now, whatever the dictionary
     /// thinks — the hotkey path.
-    public func convertLastWord() {
+    func convertLastWord() {
         let bundleID = secure.frontmostBundleID()
         lock.lock()
         // `wholeWord`, not `word`: the buffer refuses a word it could not hold
         // in full, and this is the second door into the same blind edit.
-        let live = buffer.wholeWord
+        // Mid-word there is no ending, so nothing extra to delete; a word that
+        // ended carries the character that ended it.
+        let live = buffer.wholeWord.map { RememberedWord(inProgress: $0, in: typingApp) }
         let previous = lastCompleted
         lock.unlock()
-        if let live {
-            // Mid-word: nothing ended it, so there is nothing extra to delete.
-            convert(live, trailing: nil, force: true)
-        } else if let previous, previous.belongs(to: bundleID) {
-            // Only where it was typed. The backspaces are counted against text
-            // this app is holding; anywhere else they eat somebody else's.
-            convert(previous.word, trailing: previous.ending, force: true)
-        }
+        // Only where it was typed, whichever of the two words this is. The
+        // backspaces are counted against text one app is holding; anywhere else
+        // they eat somebody else's. One predicate answers both words.
+        guard let word = live ?? previous, word.belongs(to: bundleID) else { return }
+        convert(word.word, trailing: word.ending, force: true)
     }
 
     /// Re-reads what the settings page wrote. The page owns the store; the
     /// engine owns the behaviour, and this is the one line between them.
     private func reloadSettings() {
         guard let settings else { return }
+        // **Every read first, then one short critical section.** The store is
+        // `UserDefaults` behind a namespace, and a read can go out to `cfprefsd`
+        // — each read under this lock is a chance for a keystroke to arrive and
+        // find the tap callback blocked.
         let rules = settings.boolTable(LayoutKey.appRules)
+        let readAutomatic = settings.layoutAutomatic
+        let readExceptions = Exceptions(words: settings.stringArray(LayoutKey.exceptions))
+        let readAudible = settings.layoutAudible
+        let readFixCapitals = settings.layoutFixCapitals
+        // -1 is the recorder's own «nothing bound», not a keycode, and a value
+        // past 16 bits (a hand-edited property list) binds nothing too, as it
+        // would trap the narrowing. Read out here with its neighbours, before
+        // the lock.
+        let recorded = settings.int(HotkeyStoreKeys(prefix: LayoutHotkey.storePrefix).keyCode, default: -1)
+        let readHotkey: UInt16? = recorded >= 0 ? UInt16(exactly: recorded) : nil
+        let readTapKey = ModifierTap(
+            key: settings.layoutTapKey)
         lock.lock()
-        automatic = settings.bool(LayoutKey.automatic, default: true)
-        exceptions = Exceptions(words: settings.stringArray(LayoutKey.exceptions))
+        automatic = readAutomatic
+        exceptions = readExceptions
         scope = AppScope(rules: rules)
-        audible = settings.bool(LayoutKey.audible, default: false)
-        fixCapitals = settings.bool(LayoutKey.fixCapitals, default: false)
-        // Decoded here rather than in the page: the engine is the only thing
-        // that acts on the table, so it is the thing that has to have the
-        // current one — a page that pushed entries would leave the engine
-        // holding yesterday's list whenever the window had never been opened.
-        if let data = settings.data(LayoutKey.autoReplace),
-           let entries = try? JSONDecoder().decode([AutoReplace.Entry].self, from: data) {
-            autoReplace = AutoReplace(entries: entries)
-        } else {
-            autoReplace = AutoReplace(entries: [])
-        }
-        tapKey = ModifierTap(key: TapKey.from(settings.string(LayoutKey.tapKey, default: TapKey.rightCommand.rawValue)))
-        triggers = ConversionTriggers(onSpace: settings.bool(LayoutKey.onSpace, default: ConversionTriggers.default.onSpace),
-                                      onReturn: settings.bool(LayoutKey.onReturn, default: ConversionTriggers.default.onReturn),
-                                      onPunctuation: settings.bool(LayoutKey.onPunctuation, default: ConversionTriggers.default.onPunctuation))
+        audible = readAudible
+        fixCapitals = readFixCapitals
+        tapKey = readTapKey
+        hotkeyCode = readHotkey
         lock.unlock()
         emitState()
     }
 
+    /// **Forgets only what was actually typed.**
+    ///
+    /// After a refusal the field still holds what the person typed, so the
+    /// word, the undo record and the page's row stay: the gesture still works on
+    /// the word that needs fixing, and a declined undo can be pressed again.
+    ///
+    /// Safe only because `TypingPort.perform` is all-or-nothing: it builds
+    /// every event before posting any. State kept across a refusal while the
+    /// port could half-apply would aim a blind edit at text no longer there.
     @discardableResult
     private func perform(_ plan: SwitchPlan) -> Bool {
-        lock.lock(); performing = true; lock.unlock()
         let done = typing.perform(plan)
-        lock.lock(); performing = false; forgetTheWord(); lock.unlock()
+        lock.lock()
+        if done { forgetTheWord() }
+        lock.unlock()
         return done
     }
 
-    // MARK: - Transport
+    // MARK: - What the engine says and hears
 
-    private func wireTransport() {
-        localTransport.setHandler { [weak self] command in
-            guard let self else { return Data() }
-            guard let name = LayoutCommand(rawValue: command.name) else { return Data() }
-            switch name {
-            case .fix: self.fix()
-            case .convertSelection: self.transform(.convert)
-            case .settingsChanged: self.reloadSettings()
-            }
-            return Data()
+    /// The state, as a stream: the latest one first, then every later one, in
+    /// order.
+    ///
+    /// **Registered before this returns, in the one hold of the lock that replays
+    /// what was last said** (`EngineNews.stream`): reading the state and then
+    /// subscribing leaves a window an emit falls into, and subscribing before the
+    /// replay hands over an older state after a newer one. Synchronous and not
+    /// actor-isolated, so the model takes it in its own synchronous `init`, before
+    /// its first suspension; the subscriber is counted when this returns. Ending
+    /// the iteration removes the subscriber.
+    public func stream() -> AsyncStream<LayoutState> { news.stream() }
+
+    public var subscriberCount: Int { news.subscriberCount }
+
+    /// Re-read the store, on the engine's own serial queue; returns at once.
+    public func settingsChanged() { settingsChanged(then: {}) }
+
+    /// `done` runs once the re-read is in force.
+    ///
+    /// Serial, so two quick writes read the store in the order they were made
+    /// and the later reload cannot commit before the earlier one.
+    func settingsChanged(then done: @escaping @Sendable () -> Void) {
+        reloads.async { [self] in
+            reloadSettings()
+            done()
+        }
+    }
+
+    /// Which installed layouts macOS cannot spell-check, asked at activation
+    /// and when Helm comes to the front, never per word.
+    ///
+    /// The probe word is irrelevant: `isWord` answers `nil` for «no dictionary
+    /// for this language» whatever it is given, and that nil is the whole
+    /// question here. A `false` is «not a word», the module's ordinary case,
+    /// and must not be read as a missing dictionary.
+    private func refreshDictionarySupport() {
+        let missing = DictionarySupport.missing(installed: sources.installed()) { source in
+            spell.isWord("a", sourceID: source) != nil
+        }
+        lock.lock()
+        noDictionary = missing
+        lock.unlock()
+        // Counted, never named: a layout is not a secret, but the log carries
+        // no more than it must and a count answers «is this Mac in that state».
+        if !missing.isEmpty {
+            HelmLog.shared.info(Self.moduleID,
+                                "no spelling dictionary for \(missing.count) of "
+                                + "\(sources.installed().count) installed layouts")
         }
     }
 
@@ -596,12 +912,27 @@ public final class LayoutEngine: ModuleEngine, @unchecked Sendable {
         // hung app there blocks for the messenger's timeout. Holding the lock
         // across it would freeze the tap callback — which runs on main.
         let suspended = secure.isSecure()
+        // The ledger too, for the same reason: `LedgerStore.totals` is a
+        // `queue.sync` onto the serial queue that also writes the file, so a
+        // write in flight holds it, and under this lock the tap callback would
+        // stall behind an unbounded disk wait.
+        let counted = ledger.totals(now: Date())
         lock.lock()
-        let state = LayoutState(enabled: tapped, automatic: automatic,
+        let state = LayoutState(enabled: tapped,
                                 suspended: suspended,
-                                lastConversion: undo?.event,
-                                conversionsToday: conversions.value(on: Date()))
+                                lastConversion: lastEvent,
+                                lastConversionUndone: lastEventUndone,
+                                totals: counted,
+                                noDictionary: noDictionary)
         lock.unlock()
-        localTransport.emit(LayoutEvent.layoutState, encoding: state)
+        // Compared, recorded and said under one lock of its own — not `lock`,
+        // which the tap callback takes, and not across `isSecure` or the
+        // ledger read above — so the state recorded as last is the one said
+        // last, and a state equal to it is not said again.
+        emitLock.lock()
+        defer { emitLock.unlock() }
+        guard state != lastEmitted else { return }
+        lastEmitted = state
+        news.say(state)
     }
 }

@@ -2,13 +2,12 @@ import Foundation
 
 /// The paths an app-cleanup module is allowed to put in the Trash.
 ///
-/// Every module already decides what to *offer* — `LeftoverActions`,
-/// `UninstallPlan`, `StaleItem.removable`. Those gates live in view models, and
-/// a view model is the wrong place for the last word: the engine takes a list
-/// of strings and trashes them, so any defect upstream that produces a bad
-/// string produces a deleted folder. The disk module learned this first and
-/// re-checks `UserFileScope.isRemovable` inside the engine; this is the same
-/// discipline for the modules that remove an app's belongings.
+/// Every module decides what to *offer* (`LeftoverActions`, `UninstallPlan`,
+/// `StaleItem.removable`), but a view model is the wrong place for the last
+/// word: the engine takes a list of strings and trashes them, so any defect
+/// upstream that produces a bad string produces a deleted folder. Like
+/// `UserFileScope` for Disk, this is checked inside the engine.
+/// Architecture/TheGates.md § The gates.
 ///
 /// The rule is positional, not a blocklist: a path is removable only if it sits
 /// strictly inside one of the folders an app is allowed to leave things in.
@@ -43,24 +42,41 @@ public enum RemovableScope {
         "/Applications/Utilities",
     ]
 
-    public static func isRemovable(_ path: String,
+    static func isRemovable(_ path: String,
                                    home: String = NSHomeDirectory()) -> Bool {
         // Resolve first: `..` is invisible to a prefix test but not to the
-        // filesystem, which is what actually performs the removal — and neither
-        // is a symlinked ancestor, which `standardizedFileURL` alone leaves in
-        // place while `trashItem` follows it (PathCanonical says what that cost).
+        // filesystem, which is what actually performs the removal, and neither
+        // is a symlinked ancestor, which `trashItem` follows (`PathCanonical`).
         let resolved = PathCanonical.resolvingAncestors(path)
         guard !resolved.hasSuffix("/"), resolved != "/" else { return false }
         for bad in forbidden where resolved == bad || resolved.hasPrefix(bad + "/") {
             return false
         }
+        // **The positional refusals come first, above the `.app` clause**,
+        // which returns `true` before any later test: below them it relaxes
+        // only the roots list. Above them `/Volumes/Ext.app` would be removable
+        // here and refused by `UserFileScope`, two gates disagreeing about
+        // volume roots.
+        //
+        // The first component is compared rather than the string folded:
+        // `lowercased()` is full Unicode case folding, which changes the length
+        // of some strings, and a prefix test against a different string is not a
+        // prefix test.
+        let parts = resolved.split(separator: "/")
+        // Nothing at the top level of the boot volume is a file somebody means
+        // to remove — their contents still are.
+        guard parts.count > 1 else { return false }
+        // A mounted volume's own root is the volume, not something on it.
+        if parts.count == 2,
+           parts[0].compare("Volumes", options: .caseInsensitive) == .orderedSame {
+            return false
+        }
         // An app bundle names itself: `.app` is a structure macOS defines, and
         // people keep apps in ~/Downloads, on external volumes and in Setapp's
         // folder as readily as in /Applications. Removing the bundle the user
-        // pointed at is the module's entire job, so the rule is the forbidden
-        // list above plus "not a top-level directory", not a fixed location.
-        if resolved.hasSuffix(".app"),
-           resolved.dropFirst().split(separator: "/").count >= 2 { return true }
+        // pointed at is the module's entire job, so the rule is everything above
+        // this line plus "it is a bundle", not a fixed location.
+        if resolved.hasSuffix(".app") { return true }
         // `~/Library`'s own children are the shared folders — `Caches`,
         // `Application Support`, `Containers` — and an app owns something
         // *inside* one of them, never one of them. So that root needs two

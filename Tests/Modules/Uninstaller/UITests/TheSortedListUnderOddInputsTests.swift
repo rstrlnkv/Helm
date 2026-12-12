@@ -1,0 +1,131 @@
+import AppKit
+import HelmRuntime
+import HelmTestSupport
+import SwiftUI
+import XCTest
+@testable import Module_Uninstaller_Engine
+@testable import Module_Uninstaller_UI
+
+/// The Apps tab's sort on the path that deletes: ticks made under one order and
+/// a review built under another, with the sizes landing in between. The
+/// review, its scans and the batch name exactly the ticked apps.
+@MainActor
+final class TheSortedListUnderOddInputsTests: XCTestCase {
+
+    // Alpha is the smallest and the most recently opened, Gamma the largest and
+    // opened longest ago, Delta never recorded — so every order is a different
+    // sequence and no assertion passes by the name order being the answer.
+    private static let alpha = InstalledApp(name: "Alpha", bundleID: "com.x.alpha",
+                                            path: "/Applications/Alpha.app")
+    private static let beta = InstalledApp(name: "Beta", bundleID: "com.x.beta",
+                                           path: "/Applications/Beta.app")
+    private static let gamma = InstalledApp(name: "Gamma", bundleID: "com.x.gamma",
+                                            path: "/Applications/Gamma.app")
+    private static let delta = InstalledApp(name: "Delta", bundleID: "com.x.delta",
+                                            path: "/Applications/Delta.app")
+    private static let apps = [alpha, beta, gamma, delta]
+    private static let sizes = [alpha.path: 10_000, beta.path: 500_000_000,
+                                gamma.path: 9_000_000_000, delta.path: 70_000_000]
+
+    private static var opened: [String: Date] {
+        [alpha.path: Date(timeIntervalSinceNow: -3_600),
+         beta.path: Date(timeIntervalSinceNow: -86_400 * 30),
+         gamma.path: Date(timeIntervalSinceNow: -86_400 * 400)]
+    }
+
+    private static func scans(_ list: [InstalledApp]) -> [String: ScanResult] {
+        Dictionary(uniqueKeysWithValues: list.map {
+            ($0.bundleID, ScanResult(leftovers: [], runningNow: false))
+        })
+    }
+
+    private func work(_ list: [InstalledApp] = TheSortedListUnderOddInputsTests.apps,
+                      sizes: [String: Int]? = TheSortedListUnderOddInputsTests.sizes) -> AnsweringWork {
+        let work = AnsweringWork(apps: list, scans: Self.scans(list),
+                                 removal: UninstallResult(trashed: [], freedBytes: 0), sizes: sizes)
+        work.setOpened(Self.opened)
+        return work
+    }
+
+    // MARK: - The path that deletes
+
+    /// Ticks made under the size order, the list re-sorted twice, the review
+    /// built. The ticked pair is first in neither the name order nor the review's
+    /// order, so a selection that followed a position picks different apps.
+    func testReSortingKeepsTheTicksAndTheReviewAndTheBatchAreExactlyTheTicked() async throws {
+        let work = work()
+        let uvm = modelOver(work)
+        await uvm.setSortOrder(.size)
+        await uvm.loadAppsIfNeeded()
+        XCTAssertEqual(uvm.sortedApps.map(\.name), ["Gamma", "Beta", "Delta", "Alpha"],
+                       "precondition: the size order is not the name order")
+        // The two the person sees at the top.
+        for app in uvm.sortedApps.prefix(2) { uvm.toggleChecked(app) }
+        let ticked: Set<String> = [Self.gamma.path, Self.beta.path]
+        XCTAssertEqual(uvm.checked, ticked)
+
+        for order in [AppSortOrder.dateLastOpened, .name, .size, .name] {
+            await uvm.setSortOrder(order)
+            XCTAssertEqual(uvm.checked, ticked, "the ticks moved when the list was sorted by \(order)")
+        }
+        XCTAssertEqual(uvm.sortedApps.prefix(2).map(\.bundleID), [Self.alpha.bundleID, Self.beta.bundleID],
+                       "precondition: under the name order the top two are not the ticked two")
+
+        await uvm.prepareReview()
+        XCTAssertEqual(uvm.step, .review, "the review never opened")
+        XCTAssertEqual(Set(uvm.groups.map(\.app.path)), ticked)
+        XCTAssertEqual(uvm.groups.count, 2)
+        XCTAssertEqual(Set(work.scanned), [Self.gamma.bundleID, Self.beta.bundleID], "the scans asked about other apps than the ticked")
+
+        await uvm.removeSelection()
+        let batch = try XCTUnwrap(work.batches.last, "the removal was never sent")
+        XCTAssertEqual(Set(batch.paths), [Self.gamma.path, Self.beta.path])
+    }
+
+    /// The same path in real order, under every order: ticks on the second and
+    /// fourth rows, Review pressed before the sizes land, the sizes landing during
+    /// the scans (so under Size the rows move between ticks and review).
+    func testUnderEveryOrderWithTheSizesArrivingTheBatchIsExactlyTheTicked() async throws {
+        for order in AppSortOrder.allCases {
+            let work = work()
+            work.holdSizes()
+            let uvm = modelOver(work)
+            await uvm.setSortOrder(order)
+            let load = Task { await uvm.loadAppsIfNeeded() }
+            await waitUntil("\(order): the list and the dates are in") {
+                uvm.apps.count == Self.apps.count && uvm.lastOpened != nil
+            }
+            XCTAssertTrue(uvm.measuredSizes.isEmpty, "\(order): precondition — the sizes are still being measured")
+            let shown = uvm.sortedApps
+            let picked = [shown[1], shown[3]]
+            for app in picked { uvm.toggleChecked(app) }
+            let ticked = Set(picked.map(\.path))
+            XCTAssertNotEqual(Set(uvm.apps.prefix(2).map(\.path)), ticked,
+                              "\(order): precondition — the ticked are not the first two by name")
+
+            work.holdScans()
+            let review = Task { await uvm.prepareReview() }
+            await waitUntil("\(order): the review asked for both scans") { work.scansAsked == 2 }
+            work.land()
+            await load.value
+            XCTAssertEqual(uvm.measuredSizes.count, Self.apps.count, "\(order): precondition — the sizes landed mid-review")
+            if order == .size {
+                XCTAssertNotEqual(uvm.sortedApps.map(\.bundleID), shown.map(\.bundleID),
+                                  "precondition: under Size the rows changed places between the ticks and the review")
+            }
+            XCTAssertEqual(uvm.checked, ticked, "\(order): the ticks moved when the sizes landed")
+            work.releaseScans()
+            await review.value
+
+            XCTAssertEqual(uvm.step, .review, "\(order): the review never opened")
+            XCTAssertEqual(uvm.groups.map(\.app.path).sorted(), ticked.sorted(),
+                           "\(order): the review lists other apps than the ticked")
+            XCTAssertEqual(work.scanned.sorted(), picked.map(\.bundleID).sorted(), "\(order): the scans asked about other apps than the ticked")
+
+            await uvm.removeSelection()
+            let batch = try XCTUnwrap(work.batches.last, "\(order): the removal was never sent")
+            XCTAssertEqual(batch.paths.sorted(), picked.map(\.path).sorted(),
+                           "\(order): the batch sent to the Trash is not the ticked apps")
+        }
+    }
+}

@@ -7,182 +7,255 @@ public enum RuleOutcome: Equatable, Sendable {
     case moved(to: String)
     case renamed(to: String)
     case tagged(String)
-    case trashed
+    /// Where the Trash put it, which can differ from the path it had: the
+    /// Trash renames what it takes when the name is occupied. It is what a
+    /// return puts back from. Empty when macOS took the file and would not say
+    /// where: a removal the module can report and cannot reverse.
+    case trashed(to: String)
     /// The rule had already had its turn at this file.
     case alreadyDone
     case refused(Refusal)
+    /// The file is the person's own (the gate passed it), and where the action
+    /// would put it is not: a destination or bucket outside the allowed folders,
+    /// a folder asked inside itself, a Trash the shared gate will not empty into.
+    ///
+    /// **Not `.refused(.outOfScope)`**, the file itself out of reach, which
+    /// carries no name because it can be a protected file's. Both read the same.
+    case targetOutOfScope
     case failed(String)
 
-    public enum Refusal: String, Equatable, Sendable {
-        /// The file or the destination is not the user's to move.
+    public enum Refusal: String, CaseIterable, Equatable, Sendable {
+        /// The file is not somewhere a rule may reach. Its record carries no name
+        /// and no path (`RuleOutcome.targetOutOfScope` is the other half).
         case outOfScope
         /// A rename pattern the filesystem should not be asked to take.
         case badPattern
+        /// Every `{counter}` number from 001 to 999 is already used in the
+        /// folder; the search stops there rather than walk on.
+        case counterNumbersUsedUp
+        /// The folder the file is in could not be listed, so which numbers are
+        /// used is unknown: no guess, no rename.
+        case folderUnreadable
         case missing
+        /// Where the path leads changed between the gate and the act: a
+        /// symlinked ancestor was swapped in the window.
+        case changedSinceCheck
     }
 }
 
 /// The plan, performed. One file at a time, and every path through it either
 /// does exactly one thing or does nothing and says why.
-public struct RuleRunner: Sendable {
-    /// Which home `WatchScope` measures against. Injected so a test can put its
-    /// fixtures somewhere real without writing into the person's own folders —
-    /// the gate is the same gate, asked about a different home.
+struct RuleRunner: Sendable {
+    /// Which home `WatchScope` measures against; injected so a test's fixtures
+    /// face the same gate outside the person's own folders.
     private let home: String
+    /// Where a path leads, read at the gate and again at the act. A seam because
+    /// the window between those two readings cannot be raced reliably in a test
+    /// (`TheActTakesWhatTheGateApprovedTests`).
+    private let ancestry: @Sendable (String) -> PathCanonical.AncestryIdentity?
+    /// The move to the Trash, answering where the file landed. A seam so a test
+    /// moves into a scratch folder and the person's own Trash is never touched.
+    private let trashing: @Sendable (URL) throws -> URL?
 
-    public init(home: String = NSHomeDirectory()) {
+    init(home: String = NSHomeDirectory(),
+         ancestry: @escaping @Sendable (String) -> PathCanonical.AncestryIdentity? = {
+             PathCanonical.ancestryIdentity(of: $0)
+         },
+         trashing: @escaping @Sendable (URL) throws -> URL? = HelmTrash.moveToTrashSayingWhere) {
         self.home = home
+        self.ancestry = ancestry
+        self.trashing = trashing
     }
 
-    public func run(_ plan: RulePlan, at path: String) -> RuleOutcome {
+    /// `key` is the seal key, which makes a stamp Helm's own (`StampMark`). Nil,
+    /// a key that could not be read, means stamps cannot be checked or written:
+    /// the plan runs, and the rule gets another turn next sweep, as on an
+    /// unstampable volume.
+    ///
+    /// `counters` is the pass's `{counter}` numbering; alone, a call is a pass of one.
+    func run(_ plan: RulePlan, at path: String, key: Data?,
+             counters: CounterBook = CounterBook()) -> RuleOutcome {
+        // The file itself must be somewhere a rule may reach, whatever the rule
+        // says: the rules are JSON in a plist any process can write. `WatchScope`,
+        // not `UserFileScope`, which says yes to `~/Library/Messages` and
+        // `~/Library/LaunchAgents`.
+        //
+        // **First, before anything asks the disk about the path**: a `.missing`
+        // record carries the file's name, which would leak what a protected folder held.
+        guard WatchScope.allows(path, home: home) else { return .refused(.outOfScope) }
         guard FileManager.default.fileExists(atPath: path) else { return .refused(.missing) }
+        let stamp = key.map(RuleStamp.init(key:))
         // Asked before anything happens, so a file already handled by this rule
         // costs a stat rather than a move.
-        guard !RuleStamp.isStamped(path, by: plan.rule.id) else { return .alreadyDone }
-        // The file itself has to be somewhere a rule may reach, whatever the
-        // rule says — the rules are JSON in a plist any process can write, so
-        // this is the only place the question is settled. `WatchScope` rather
-        // than `UserFileScope`: the shared gate answers "may this be trashed
-        // without breaking the machine", which says yes to `~/Library/Messages`
-        // and to `~/Library/LaunchAgents`.
-        guard WatchScope.allows(path, home: home) else { return .refused(.outOfScope) }
+        guard stamp?.isStamped(path, by: plan.rule.id) != true else { return .alreadyDone }
+        let approved = ancestry(path)
 
-        let outcome = perform(plan, at: path)
+        let outcome = perform(plan, at: path, approved: approved, counters: counters)
         switch outcome {
-        case .refused, .failed, .alreadyDone:
+        case .refused, .targetOutOfScope, .failed, .alreadyDone:
             break
         case let .moved(to: destination):
             // Stamped where it landed: the mark travels with a move, but the
             // path we know is the old one.
-            note(destination, plan)
+            note(destination, plan, stamp)
         case let .renamed(to: name):
-            note((path as NSString).deletingLastPathComponent + "/" + name, plan)
+            note((path as NSString).deletingLastPathComponent + "/" + name, plan, stamp)
         case .tagged:
-            note(path, plan)
+            note(path, plan, stamp)
         case .trashed:
-            // Nothing to stamp: the file is in the Trash, and stamping the path
-            // it used to have logged a warning naming a file on every single
-            // successful deletion.
+            // Nothing to stamp: the file is in the Trash, and stamping its old
+            // path would log a warning naming a file on every deletion.
             break
         }
         return outcome
     }
 
-    /// A stamp that will not stick is logged and shrugged off. Refusing the
-    /// file instead would make a volume without extended attributes a volume
-    /// where no rule works; acting anyway and not recording it is how a rule
-    /// loops. Between those, the loop is the one the sweep can survive: it
-    /// re-runs an idempotent action on an unchanged file.
-    private func note(_ path: String, _ plan: RulePlan) {
-        guard !RuleStamp.stamp(path, by: plan.rule.id) else { return }
-        HelmLog.shared.warn("autopilot", "could not stamp \(Redact.path(path))")
+    /// A stamp that will not stick is logged and shrugged off: refusing the file
+    /// would make a volume without extended attributes one where no rule works
+    /// (Architecture/Autopilot.md § Autopilot).
+    private func note(_ path: String, _ plan: RulePlan, _ stamp: RuleStamp?) {
+        guard stamp?.stamp(path, by: plan.rule.id) != true else { return }
+        HelmLog.shared.warn(AutopilotEngine.moduleID, "could not stamp \(Redact.path(path))")
     }
 
-    private func perform(_ plan: RulePlan, at path: String) -> RuleOutcome {
+    private func perform(_ plan: RulePlan, at path: String,
+                         approved: PathCanonical.AncestryIdentity?,
+                         counters: CounterBook) -> RuleOutcome {
         let url = URL(fileURLWithPath: path)
         switch plan.action {
         case let .move(to: destination):
-            return move(url, into: URL(fileURLWithPath: destination))
+            return move(url, into: URL(fileURLWithPath: destination), approved: approved)
 
         case let .sortIntoSubfolder(scheme):
             let bucket = SortBucket.name(for: plan.facts, scheme: scheme)
             let here = url.deletingLastPathComponent()
-            // A file already in its bucket has arrived. The bucket used to be
-            // hung off the parent unconditionally, so `Images/a.jpg` was
-            // offered `Images/Images/`, and the only thing standing between
-            // that and a file buried a level deeper every hour was the stamp
-            // — which `note` explicitly tolerates the loss of, on any volume
-            // that will not keep an extended attribute or whose AppleDouble
-            // sidecar something drops (ARCHITECTURE.md § Autopilot; exFAT,
-            // which used to be named here, keeps it).
-            //
-            // Compared without case, because `images` and `Images` are one
-            // folder on the volume Helm ships to: there the descent lands the
-            // file back beside itself, `free` reads its own name as taken, and
-            // the loop becomes `a 2.jpg`, `a 2 2.jpg` instead.
+            // A file already in its bucket has arrived; otherwise `Images/a.jpg`
+            // is offered `Images/Images/`, and only the stamp, whose loss `note`
+            // tolerates, would stop it sinking a level every hour
+            // (Architecture/Autopilot.md § Autopilot). Caseless: `images` and
+            // `Images` are one folder on the volume Helm ships to.
             let sorted = here.lastPathComponent
                 .compare(bucket, options: .caseInsensitive) == .orderedSame
-            return move(url, into: sorted ? here : here.appendingPathComponent(bucket))
+            return move(url, into: sorted ? here : here.appendingPathComponent(bucket),
+                        approved: approved)
 
         case let .rename(pattern):
-            guard let name = RenamePattern.apply(pattern, to: plan.facts) else {
-                return .refused(.badPattern)
-            }
-            let target = url.deletingLastPathComponent().appendingPathComponent(name)
-            // A pattern can name the file it is renaming — `{name}` does, and so
-            // does any pattern mid-edit. Numbering it would make `a.pdf` into
-            // `a 2.pdf`, then `a 2 2.pdf`, one file per sweep forever.
-            guard target.path != url.path else { return .alreadyDone }
-            do {
-                // The name reported is the name that landed. They differ exactly
-                // in the collision case — which is the case the stamp exists for,
-                // so reporting the pattern's name stamped the bystander it
-                // collided with and left the moved file unmarked to be renamed
-                // again next sweep.
-                let landed = free(target, moving: url)
-                try FileManager.default.moveItem(at: url, to: landed)
-                return .renamed(to: landed.lastPathComponent)
-            } catch {
-                return .failed(HelmFailure.describe(error))
-            }
+            return rename(url, pattern: pattern, plan.facts, approved: approved, counters: counters)
 
-        case let .addTag(tag):
-            // Tagging follows a symlink and writes to its target, which is a
-            // metadata write outside the gate the resolved path would have
-            // failed. `WatchScope` resolves, so this only has to refuse the
-            // case where the two disagree.
-            guard url.resolvingSymlinksInPath().path == url.standardizedFileURL.path
-            else { return .refused(.outOfScope) }
-            do {
-                var values = URLResourceValues()
-                var tags = (try url.resourceValues(forKeys: [.tagNamesKey])).tagNames ?? []
-                guard !tags.contains(tag) else { return .tagged(tag) }
-                tags.append(tag)
-                values.tagNames = tags
-                var mutable = url
-                try mutable.setResourceValues(values)
-                return .tagged(tag)
-            } catch {
-                return .failed(HelmFailure.describe(error))
-            }
+        case let .addTag(name):
+            return tag(name, on: url)
 
         case .trash:
-            // The engine has the last word on deletion, as everywhere else —
-            // and both gates have to say yes: `WatchScope` that a rule may
-            // reach here at all, `UserFileScope` that trashing it will not
-            // break the machine.
-            let (allowed, _) = UserFileScope.partition([path])
-            guard !allowed.isEmpty else { return .refused(.outOfScope) }
-            do {
-                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-                return .trashed
-            } catch {
-                return .failed(HelmFailure.describe(error))
+            return trash(at: path, approved: approved)
+        }
+    }
+
+    private func rename(_ url: URL, pattern: String, _ facts: FileFacts,
+                        approved: PathCanonical.AncestryIdentity?,
+                        counters: CounterBook) -> RuleOutcome {
+        let folder = url.deletingLastPathComponent()
+        let name: String
+        switch counters.name(for: pattern, facts: facts, in: folder.path) {
+        case let .name(chosen): name = chosen
+        case .unusable: return .refused(.badPattern)
+        case .exhausted: return .refused(.counterNumbersUsedUp)
+        case .unreadable: return .refused(.folderUnreadable)
+        }
+        let target = folder.appendingPathComponent(name)
+        // A pattern can name the file it is renaming — `{name}` does, and so
+        // does any pattern mid-edit. Numbering it would make `a.pdf` into
+        // `a 2.pdf`, then `a 2 2.pdf`, one file per sweep forever.
+        guard target.path != url.path else { return .alreadyDone }
+        do {
+            // The name reported is the name that landed. They differ in the
+            // collision case, where the pattern's name is the bystander's, and
+            // stamping that would leave the moved file to be renamed again.
+            let landed = free(target, moving: url)
+            guard leadsWhereItLed(url.path, approved) else {
+                return .refused(.changedSinceCheck)
+            }
+            try FileManager.default.moveItem(at: url, to: landed)
+            return .renamed(to: landed.lastPathComponent)
+        } catch {
+            return .failed(HelmFailure.describe(error))
+        }
+    }
+
+    private func tag(_ tag: String, on url: URL) -> RuleOutcome {
+        // Tagging follows a symlink and writes to its target, outside the gate.
+        // Refusing every path that resolves other than it is spelled is stronger
+        // than `leadsWhereItLed`, and a swapped ancestor fails it too
+        // (`TheActTakesWhatTheGateApprovedTests`).
+        guard url.resolvingSymlinksInPath().path == url.standardizedFileURL.path
+        else { return .refused(.outOfScope) }
+        do {
+            var values = URLResourceValues()
+            var tags = (try url.resourceValues(forKeys: [.tagNamesKey])).tagNames ?? []
+            // **A tag that was already there is not this rule's doing**, and
+            // saying it was would let an undo take a label off somebody's file.
+            guard !tags.contains(tag) else { return .alreadyDone }
+            tags.append(tag)
+            values.tagNames = tags
+            var mutable = url
+            try mutable.setResourceValues(values)
+            return .tagged(tag)
+        } catch {
+            return .failed(HelmFailure.describe(error))
+        }
+    }
+
+    private func trash(at path: String,
+                       approved: PathCanonical.AncestryIdentity?) -> RuleOutcome {
+        // Both gates must say yes: `WatchScope` that a rule may reach here,
+        // `UserFileScope` that trashing it will not break the machine.
+        let (allowed, _) = UserFileScope.partition([path])
+        guard !allowed.isEmpty else { return .targetOutOfScope }
+        // The recheck of where the path leads is the entry's own, the last thing
+        // before the move.
+        switch HelmTrash.removeOne(path, approved: approved, ancestry: ancestry, trashing: trashing) {
+        case let .trashed(at):
+            return .trashed(to: at?.path ?? "")
+        case let .refused(refusal, said):
+            switch refusal.reason {
+            case .changedSinceScan: return .refused(.changedSinceCheck)
+            case .missing: return .refused(.missing)
+            case .needsFullDiskAccess, .activeSystemExtension, .noPermission, .systemRefused,
+                 .readOnlyVolume, .diskFull, .outOfScope, .unreadable:
+                // `said` is nil only for `changedSinceScan`, the arm above.
+                return .failed(said ?? refusal.reason.rawValue)
             }
         }
     }
 
-    private func move(_ url: URL, into folder: URL) -> RuleOutcome {
+    /// Whether `path` still leads where it led when the gate approved it.
+    ///
+    /// `WatchScope.allows` resolves symlinked ancestors at check time, and
+    /// `moveItem`, `trashItem` and `setResourceValues` resolve them again; a
+    /// swap between can carry a file out of a refused folder with Helm's Full
+    /// Disk Access. Device and inode of the resolved parent, as
+    /// `HelmTrash.removeOne` checks. **It narrows and does not close**
+    /// (`HelmTrash.remove` says why). A parent that has gone counts as changed.
+    private func leadsWhereItLed(_ path: String,
+                                 _ approved: PathCanonical.AncestryIdentity?) -> Bool {
+        ancestry(path) == approved
+    }
+
+    private func move(_ url: URL, into folder: URL,
+                      approved: PathCanonical.AncestryIdentity?) -> RuleOutcome {
         // A destination outside the user's own files is refused however it got
         // into the rule — a rule is a decision made once and executed forever,
         // so the check cannot live in the editor.
-        guard WatchScope.allows(folder.path, home: home) else { return .refused(.outOfScope) }
-        // A folder cannot be moved inside itself. Reachable without malice: a
-        // sorting rule whose conditions eventually match a folder will one day
-        // be handed the bucket folder it made itself, and `moveItem` would then
-        // fail with EINVAL on every sweep, forever, logging as it went.
-        guard !folder.path.hasPrefix(url.path + "/"), folder.path != url.path
-        else { return .refused(.outOfScope) }
-        // The file is already there, so there is nothing to do and — this is
-        // the part that bites — something to avoid doing. `free` would read the
-        // file's own name as taken, by the file itself, and number the arrival:
-        // `photo.jpg` moved into its own folder becomes `photo 2.jpg`, and
-        // `photo 2 2.jpg` the sweep after that. Reachable with one wrong choice
-        // in the panel: "every image goes to ~/Downloads", pointed at
-        // ~/Downloads. `rename` has said this since it was written; this path
-        // was left leaning on the stamp, which `note` tolerates the loss of.
-        // Standardized for the trailing slash a typed path carries, and
-        // caseless for the same reason `free` is.
+        guard WatchScope.allows(folder.path, home: home) else { return .targetOutOfScope }
+        // A folder cannot be moved inside itself; a sorting rule that matches
+        // folders will one day be handed its own bucket. Asked of where both
+        // lead, as the gate asks: the walk answers `/private/var/…` and the
+        // panel gave `/var/…`.
+        guard !WatchScope.isWithin(folder.path, url.path)
+        else { return .targetOutOfScope }
+        // Already there: `free` would read the file's own name as taken and
+        // number it every sweep, and the stamp's loss is tolerated. Reachable by
+        // pointing "every image goes to ~/Downloads" at ~/Downloads.
+        // Standardized for a typed trailing slash, and caseless.
         let here = url.deletingLastPathComponent().standardizedFileURL.path
         guard here.compare(folder.standardizedFileURL.path,
                            options: .caseInsensitive) != .orderedSame
@@ -190,7 +263,22 @@ public struct RuleRunner: Sendable {
         do {
             // A rule that names a folder is asking for that folder to exist.
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let target = free(folder.appendingPathComponent(url.lastPathComponent))
+            // Asked again now the folder exists: `createDirectory` accepts a
+            // symlink already in place, so a link swapped over the destination
+            // is a folder the gate never judged.
+            guard WatchScope.allows(folder.path, home: home) else {
+                return .targetOutOfScope
+            }
+            let landing = folder.appendingPathComponent(url.lastPathComponent)
+            let approvedDestination = ancestry(landing.path)
+            let target = free(landing)
+            // Both ends, with the move one statement away: the source, because
+            // `moveItem` resolves it again and would carry a vault's file out;
+            // the destination, because the collision loop above is a window
+            // whose width the swapper sets by filling the folder with names.
+            guard leadsWhereItLed(url.path, approved),
+                  leadsWhereItLed(target.path, approvedDestination)
+            else { return .refused(.changedSinceCheck) }
             try FileManager.default.moveItem(at: url, to: target)
             return .moved(to: target.path)
         } catch {
@@ -198,29 +286,13 @@ public struct RuleRunner: Sendable {
         }
     }
 
-    /// A name nothing is using yet. Overwriting is the one failure this module
-    /// could commit that nobody can undo, so an arriving file is numbered
-    /// — `a 2.pdf` — the way the Finder numbers a copy.
-    /// A name nothing else is holding — `moving` excepted, which is the file
-    /// being renamed.
-    ///
-    /// On a case-insensitive volume `report.pdf` and `REPORT.pdf` are one name,
-    /// so asking for the second found the first "taken" — by the very file
-    /// being renamed — and produced `REPORT 2.pdf`. The person asked for
-    /// capitals, not for a second file.
+    /// A name nothing else holds, `moving` excepted: on a case-insensitive
+    /// volume a rename to capitals would find its own file taken and produce
+    /// `REPORT 2.pdf`. The numbering is `FreeName`, shared with the return.
     private func free(_ url: URL, moving from: URL? = nil) -> URL {
         if let from, url.path.compare(from.path, options: .caseInsensitive) == .orderedSame {
             return url
         }
-        guard FileManager.default.fileExists(atPath: url.path) else { return url }
-        let folder = url.deletingLastPathComponent()
-        let stem = url.deletingPathExtension().lastPathComponent
-        let ext = url.pathExtension
-        for index in 2...999 {
-            let name = ext.isEmpty ? "\(stem) \(index)" : "\(stem) \(index).\(ext)"
-            let candidate = folder.appendingPathComponent(name)
-            if !FileManager.default.fileExists(atPath: candidate.path) { return candidate }
-        }
-        return url
+        return FreeName.beside(url) { FileManager.default.fileExists(atPath: $0) }
     }
 }
