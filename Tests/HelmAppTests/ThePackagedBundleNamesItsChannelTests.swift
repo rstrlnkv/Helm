@@ -135,8 +135,12 @@ final class ThePackagedBundleNamesItsChannelTests: XCTestCase {
         try assertWrote("BETA", package(repo(branch: "beta", label: "ch-beta")), because: "branch beta")
     }
 
-    func testTheMainBranchPackagesAStableBundle() throws {
-        try assertWrote("STABLE", package(repo(branch: "main", label: "ch-main")), because: "branch main")
+    func testTheStableBranchPackagesAStableBundle() throws {
+        try assertWrote("STABLE", package(repo(branch: "stable", label: "ch-stable")), because: "branch stable")
+    }
+
+    func testAnOldMainBranchDoesNotSelectStable() throws {
+        try assertWrote("DEV", package(repo(branch: "main", label: "ch-old-main")), because: "legacy branch main")
     }
 
     func testAnyOtherNamedBranchPackagesADevBundle() throws {
@@ -200,7 +204,7 @@ final class ThePackagedBundleNamesItsChannelTests: XCTestCase {
     }
 
     func testTheReleaseHelperAndItsParentAgree() throws {
-        let p = try package(repo(branch: "main", label: "pair-release"), throughSigning: true)
+        let p = try package(repo(branch: "stable", label: "pair-release"), throughSigning: true)
         XCTAssertEqual(p.result.status, 0, p.result.output)
         let app = p.tmp.appendingPathComponent("helm-package/Helm.app")
         try assertPaired(parent: app, helper: app.appendingPathComponent("Contents/Helpers/Helm Launchpad.app"),
