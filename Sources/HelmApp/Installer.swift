@@ -27,29 +27,24 @@ enum Installer {
         case existingBackup
     }
 
-    /// Unzips `zipURL`, validates the bundle, then hands off the swap and quits.
-    /// Runs on the main actor, but the unzip does not: `ditto` is a blocking
-    /// child process, and holding the main thread through it would freeze the
-    /// Installing line. Everything that touches `Bundle.main`, `NSApp` or the
-    /// swap stays on main.
-    ///
-    /// Installer attempts to clean up its staging directory if it does not hand
-    /// it over. After handover, `UpdateSwap` attempts cleanup after a successful
-    /// copy and keeps the staged payload on failure.
-    ///
-    /// `installedID` and `installPath` default to the running app's identity and
-    /// path. `handOver` starts the swap and quits; tests substitute a recorder.
+    typealias Handover = @MainActor (URL, String, String, String) throws -> Void
+
+    @MainActor
+    static func replaceAndRelaunch(_ newApp: URL, _ installPath: String, _ workDir: String, _ version: String) throws {
+        guard installPath == Bundle.main.bundlePath, AppBuild.takesPublishedBuilds else {
+            throw InstallError.notReplaceable
+        }
+        try launchSwapScript(newApp: newApp.path, installPath: installPath, workDir: workDir, version: version)
+        NSApp.terminate(nil)
+    }
+
     @MainActor
     static func installZip(
         at zipURL: URL, expectedVersion: String,
         installedID: String? = Bundle.main.bundleIdentifier,
         installPath: String = Bundle.main.bundlePath,
+        manifest: UpdateManifest? = nil,
         handOver: (_ newApp: URL, _ installPath: String, _ workDir: String, _ version: String) throws -> Void
-            = { newApp, installPath, workDir, version in
-                try launchSwapScript(newApp: newApp.path, installPath: installPath,
-                                     workDir: workDir, version: version)
-                NSApp.terminate(nil)
-            }
     ) async throws {
         let fm = FileManager.default
         let work = fm.temporaryDirectory
@@ -85,6 +80,12 @@ enum Installer {
             throw InstallError.identityMismatch
         }
 
+        if let manifest {
+            guard newApp.lastPathComponent == "Helm.app", expectedVersion == manifest.tag,
+                  await offTheCooperativePool({ verifies(newApp, against: manifest) })
+            else { throw InstallError.identityMismatch }
+        }
+
         guard fm.isWritableFile(atPath: (installPath as NSString).deletingLastPathComponent)
                 || fm.isWritableFile(atPath: installPath) else {
             throw InstallError.notReplaceable
@@ -107,7 +108,28 @@ enum Installer {
 
     private static func firstAppBundle(in dir: URL, fm: FileManager) -> URL? {
         guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return nil }
-        return items.first { $0.pathExtension == "app" }
+        let apps = items.filter { $0.pathExtension == "app" }
+        return apps.count == 1 ? apps.first : nil
+    }
+
+    static func verifies(_ app: URL, against manifest: UpdateManifest) -> Bool {
+        let helper = app.appendingPathComponent("Contents/Helpers/Helm Launchpad.app")
+        guard app.resolvingSymlinksInPath().standardizedFileURL == app.standardizedFileURL,
+              helper.resolvingSymlinksInPath().standardizedFileURL == helper.standardizedFileURL,
+              info(ofBundleAt: app)?["HelmChannel"] as? String == manifest.phase.rawValue.uppercased(),
+              info(ofBundleAt: helper)?["HelmParentBundleID"] as? String == manifest.bundleID
+        else { return false }
+        for (bundle, id) in [(app, manifest.bundleID), (helper, manifest.helperID)] {
+            guard let plist = info(ofBundleAt: bundle),
+                  plist["CFBundleShortVersionString"] as? String == manifest.version,
+                  plist["CFBundleVersion"] as? String == String(manifest.build),
+                  plist["CFBundleIdentifier"] as? String == id,
+                  CodeIdentity.hasAdHocSignature(at: bundle),
+                  CodeIdentity.of(bundleAt: bundle) == CodeIdentity(signingID: id, teamID: nil),
+                  HelmProcess.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle.path]).status == 0
+            else { return false }
+        }
+        return true
     }
 
     private static func info(ofBundleAt app: URL) -> [String: Any]? {

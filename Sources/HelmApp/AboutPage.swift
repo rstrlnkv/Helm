@@ -16,7 +16,7 @@ import HelmAppStrings
 private enum ChannelInk {
     static func fill(_ channel: UpdateCheck.Channel) -> Color {
         switch channel {
-        case .beta: return .accentColor
+        case .stable, .beta: return .accentColor
         case .dev: return HelmSignal.warning
         }
     }
@@ -26,7 +26,7 @@ private enum ChannelInk {
     /// The wash is `HelmSurface.chosenWash`: opaque, blended inside the appearance.
     static func chosenFill(_ channel: UpdateCheck.Channel) -> Color {
         switch channel {
-        case .beta: return betaWash
+        case .stable, .beta: return betaWash
         case .dev: return devWash
         }
     }
@@ -44,7 +44,6 @@ private enum ChannelInk {
 struct AboutHelmView: View {
     @ObservedObject var devGeometry: DevWindowGeometry
     @State private var showWhatsNew = false
-    @State private var channel = UpdateService.shared.channel
     @ObservedObject private var updater = UpdateService.shared
 
     private var shortVersion: String {
@@ -74,7 +73,7 @@ struct AboutHelmView: View {
             // at one distance from both neighbours.
             authorRow
                 .padding(.bottom, HelmSpace.s5)
-            updateCard
+            AboutUpdateCard(updater: updater)
             HStack(spacing: HelmSpace.s5) {
                 Button {
                     showWhatsNew = true
@@ -127,24 +126,19 @@ struct AboutHelmView: View {
                     spoken: badgeAccessibilityLabel) { badge }
     }
 
-    /// One badge: what this copy *is*. Pre-1.0 and "on the early channel" both
-    /// answer "how finished is what I am running", so two badges would make the
-    /// reader work out which one wins.
-    ///
-    /// It describes the build (`AppBuild.isDev`), never the channel
-    /// preference: the picker below describes what will be offered next, and
-    /// the two are allowed to differ.
-    private var badge: some View {
-        // The tint comes from `ChannelInk`, the same place the pills below read it.
-        HelmBadge(AppBuild.isDev ? AppStr.devBadge : AppStr.betaBadge,
-                  tint: ChannelInk.fill(AppBuild.isDev ? .dev : .beta),
-                  emphasis: .prominent)
-            .help(AppStr.channelNote(AppBuild.isDev ? .dev : .beta))
+    private var installedBadge: String {
+        switch updater.installedPhase {
+        case .stable: AppStr.channelName(.stable).uppercased()
+        case .beta: AppStr.betaBadge
+        case .dev: AppStr.devBadge
+        }
     }
 
-    private var badgeAccessibilityLabel: String {
-        "Helm, \(AppBuild.isDev ? AppStr.devBadge : AppStr.betaBadge)"
+    private var badge: some View {
+        HelmBadge(installedBadge, tint: ChannelInk.fill(updater.installedPhase), emphasis: .prominent)
     }
+
+    private var badgeAccessibilityLabel: String { "Helm, \(installedBadge)" }
 
     // MARK: - Instrument row
 
@@ -193,11 +187,22 @@ struct AboutHelmView: View {
         .helmCard(padding: 12)
     }
 
-    // MARK: - Update card
+}
+
+// MARK: - Update card
+
+struct AboutUpdateCard: View {
+    @ObservedObject var updater: UpdateService
+    @State private var channel: UpdateCheck.Channel
+
+    init(updater: UpdateService) {
+        self.updater = updater
+        _channel = State(initialValue: updater.channel)
+    }
 
     /// 12 horizontally, which is what `helmCard(padding: 12)` gives the two
     /// cards above, so the column's text starts in one place.
-    private var updateCard: some View {
+    var body: some View {
         VStack(spacing: 0) {
             updateRow
                 .padding(.horizontal, HelmSpace.s5)
@@ -225,7 +230,7 @@ struct AboutHelmView: View {
         .helmCard(padding: 0)
     }
 
-    /// The two channels, as pills (`HelmPillChoice`): Dev is the warning orange it means and Beta is the accent,
+    /// The channels, as pills (`HelmPillChoice`): Dev is the warning orange it means and Beta is the accent,
     /// from `ChannelInk`, which is also what the badge on the wordmark reads.
     private var channelPills: some View {
         HelmPillChoice(AppStr.updateChannel, selection: $channel,
@@ -274,7 +279,7 @@ struct AboutHelmView: View {
                           AppStr.updateFailed, lines: 2, wraps: false)
                 if let rel = updater.available {
                     HStack(spacing: HelmSpace.s5) {
-                        Button(AppStr.retry) { updater.downloadAndInstall() }
+                        Button(AppStr.retry) { updater.downloadAndInstall(rel) }
                             .frame(maxWidth: .infinity)
                         Link(AppStr.download, destination: rel.downloadURL ?? rel.pageURL)
                             .font(HelmText.rowTitle)
@@ -289,14 +294,25 @@ struct AboutHelmView: View {
                     statusIcon("arrow.down.circle.fill", .accentColor)
                     Text(AppStr.updateReady).lineLimit(1)
                     Spacer()
-                    Text(updater.available?.version ?? "")
-                        .font(HelmText.figureFont)
-                        .foregroundStyle(HelmText.quiet)
                 }
-                Button(AppStr.updateAndRelaunch) { updater.downloadAndInstall() }
-                    .buttonStyle(.borderedProminent)
+                if let offer = updater.available, let candidate = offer.manifest {
+                    Text("\(AppStr.channelName(candidate.phase)) · \(candidate.version) (\(String(candidate.build)))")
+                        .font(HelmText.rowTitle)
+                    if candidate.phase != updater.installedPhase {
+                        HelmSettingsNote(AppStr.keepUpdateChannel)
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: HelmSpace.s3) {
+                            Spacer(minLength: 0)
+                            offerActions(offer).fixedSize()
+                        }
+                        VStack(alignment: .trailing, spacing: HelmSpace.s3) {
+                            offerActions(offer)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
                     .controlSize(.large)
-                    .frame(maxWidth: .infinity)
+                }
             }
         case .manualInstall:
             noticeRow("exclamationmark.triangle.fill", HelmSignal.warning, AppStr.updateManualInstall, lines: 3, wraps: false)
@@ -331,6 +347,12 @@ struct AboutHelmView: View {
             noticeRow("arrow.triangle.2.circlepath", HelmText.quiet, lastCheckedText, lines: 2,
                       quiet: true, button: (AppStr.checkNow, { updater.checkNow() }))
         }
+    }
+
+    @ViewBuilder private func offerActions(_ offer: UpdateService.Release) -> some View {
+        Button(AppStr.later) { updater.later() }
+        Button(AppStr.updateAndRelaunch) { updater.downloadAndInstall(offer) }
+            .buttonStyle(.borderedProminent)
     }
 
     /// "Checked 2 hours ago" from the stored timestamp, or a never-checked note.
