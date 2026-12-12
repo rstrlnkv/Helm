@@ -15,6 +15,27 @@ import HelmTestSupport
 /// and gets a queue.
 final class NoScreenCanHaveTwentyToolsOutTests: XCTestCase {
 
+    func testWaitingForALaunchSlotUsesTheCallersDeadline() async {
+        let folder = scratchDirectory("busy-launch-slots")
+        let release = folder.appendingPathComponent("release")
+        let requests = DispatchGroup()
+        let ready = (0..<HelmProcess.launchCeiling).map { folder.appendingPathComponent("started-\($0)") }
+        for marker in ready {
+            DispatchQueue.global(qos: .userInitiated).async(group: requests) {
+                let command = #"echo started > "$1"; while [ ! -e "$2" ]; do sleep 0.05; done"#
+                _ = HelmProcess.run("/bin/sh", ["-c", command, "test", marker.path, release.path], timeout: 5)
+            }
+        }
+        await waitUntilReached("all slots have a running process", within: .seconds(3)) {
+            ready.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
+        }
+        let result = HelmProcess.run("/bin/echo", ["late"], timeout: 0.15)
+        XCTAssertTrue(FileManager.default.createFile(atPath: release.path, contents: nil))
+        XCTAssertEqual(requests.wait(timeout: .now() + 8), .success)
+        XCTAssertEqual(result.status, HelmProcess.timedOutStatus)
+        XCTAssertTrue(result.output.isEmpty)
+    }
+
     override func setUp() {
         super.setUp()
         // The peak is cumulative until read, so anything an earlier test left
