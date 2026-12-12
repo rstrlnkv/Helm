@@ -6,9 +6,11 @@ import HelmRuntime
 
 /// How loudly the module says that a rule fired.
 ///
-/// The ring spins in all three: that is feedback that the app did something,
-/// not a notification, and switching it off would leave the quietest mode with
-/// no way to tell an automation from a tunnel that simply changed.
+/// Whether the ring turns is a separate switch on each card, off by default
+/// (`VPNSettings.automationSpin`): that is feedback that the app did something,
+/// not a notification, and with it off the quietest mode leaves no way to tell
+/// an automation from a tunnel that simply changed, which the card says
+/// (`spinSilentWarning`).
 public enum VPNNotice: String, CaseIterable, Codable, Sendable {
     case silent, menuBar, system
 
@@ -24,23 +26,21 @@ public enum VPNNotice: String, CaseIterable, Codable, Sendable {
         self == .system && !bannerAuthorized ? .menuBar : self
     }
 
-    /// Which of the two stored settings a firing answers to — the one rule both
-    /// the store and the view model read, so nobody decides this twice.
+    /// Which of the two stored settings a firing answers to — the one rule the
+    /// store reads, and the view model through the store, so nobody decides this
+    /// twice.
     ///
     /// **A teardown Helm performed is announced no more quietly than a fall.**
-    /// `.disconnected` used to answer to the rules' setting alone, and the two
-    /// settings pull apart exactly where it matters: with `notice = silent` and
+    /// The two settings pull apart exactly where it matters: with `notice = silent` and
     /// `dropNotice = system` the person has said «tell me loudly when I lose a
     /// tunnel, quietly when a rule does as it was told» — and a tunnel taken down
     /// because a mapped app quit is a loss of protection wearing the quiet label.
-    /// It is not only a volume, either: a quit can be provoked. Anything running
-    /// as this user can launch and quit a bundle carrying a mapped identifier, and
-    /// the teardown that follows is booked as a rule doing as asked, which also
-    /// clears the books that would let the *later* real absence be reported.
+    /// A quit can also be provoked by anything running as this user
+    /// (`VPNRuleTrust`).
     ///
     /// Exhaustive on purpose — no `default`: a fourth kind of firing must be a
     /// build error here rather than something that silently inherits the rules'
-    /// volume, which is the defect this function was written for.
+    /// volume.
     public static func mode(for kind: VPNAutomation.Kind,
                             rules: VPNNotice, drop: VPNNotice) -> VPNNotice {
         switch kind {
@@ -67,9 +67,8 @@ public enum VPNNotice: String, CaseIterable, Codable, Sendable {
 
     /// Whether a card of these choices has to say that macOS is refusing them.
     ///
-    /// **Asked of the card, not of a row.** The notice card decides two events
-    /// and each row asked for itself, so choosing the banner for both and then
-    /// revoking the permission drew one sentence twice, 20 pt apart.
+    /// **Asked of the card, not of a row.** The notice card decides two events,
+    /// and asked per row the banner chosen for both would draw one sentence twice.
     ///
     /// `nil` is not a refusal: it means nobody has asked macOS this launch,
     /// which is what the page holds until its `.task` has run.

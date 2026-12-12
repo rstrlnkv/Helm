@@ -5,9 +5,25 @@ what kind of change it is: **NEW** — added, **FIX** — fixed, **UPD** — rew
 
 The same list, in your own language, is in the app: Settings → About Helm → What’s New.
 
-Releases with a `-dev.N` suffix go out on the Dev channel first; everything they
-carry is listed under the version they lead to. The Beta channel gets a version
+DEV builds go out first, tagged `vX.Y.Z.DEV.N`. The Beta channel gets a version
 only once it has no known problems left.
+
+## [Unreleased]
+
+### Added
+
+- Launchpad can open from its own Dock icon.
+
+### Changed
+
+- Toolbar tabs stay centred over the detail card and collapse into a menu when space runs out. Search expands in the toolbar without opening a popover.
+- The detail card has a thin outline in Dark Mode and keeps its shadow without an outline in Light Mode.
+
+### Fixed
+
+- Detail pages share one backdrop and respect macOS’s wallpaper tint setting.
+- Log’s “More actions” menu shows named, usable commands instead of blank or disabled rows. Logging stays on in Dev builds.
+- Resizing keeps toolbar search text and selection, and switching Glass tabs keeps the native selection animation.
 
 ## 0.11.1 — 2026-11-16
 
@@ -180,6 +196,8 @@ only once it has no known problems left.
 - **UPD** The thumbnail after a capture is one window: its actions show when you point at it, you can drag the picture out of it, and “Share…” in the editor’s ⋯ menu opens the system’s share sheet at it. “Edit” opens the editor on the saved picture, and “Done” replaces the file — the original goes to the Trash. Shots taken one after another stack up, up to 20.
 - **UPD** Screenshots stands directly before Homebrew in a sidebar Helm builds fresh; a sidebar you have arranged keeps its order.
 - **UPD** Two things to know before you test: “Blur Emails and Phone Numbers” is not yet safe for hiding private data — text larger than its largest block may still be read back out of the mosaic, as may small text under “Blur” at a thin setting, and while Helm is still reading the picture, “Done” saves it without the blurs and says nothing. And much of this redesign has not been looked at on a real screen yet.
+- **FIX** Keep Awake and Layout no longer hold their keyboard shortcut while switched off, so another app can use it.
+- **UPD** Keep Awake’s Russian wording no longer speaks to you directly and follows macOS’s own terms (“указатель”, “аккумулятор”, “сетевой адаптер”), with “е” for “ё” throughout.
 
 ## 0.10.0 — 2026-08-09
 

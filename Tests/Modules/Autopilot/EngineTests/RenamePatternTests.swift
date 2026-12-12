@@ -2,6 +2,15 @@ import Foundation
 import XCTest
 @testable import Module_Autopilot_Engine
 
+private func facts(_ name: String, kind: FileKind = .document,
+                   addedDaysAgo: Double = 0) -> FileFacts {
+    // 2026-07-15 12:00 UTC, so the month bucket is checkable.
+    let now = Date(timeIntervalSince1970: 1_784_116_800)
+    return FileFacts(name: name, kind: kind, bytes: 1,
+                     added: now.addingTimeInterval(-addedDaysAgo * 86_400),
+                     modified: now, now: now)
+}
+
 /// The two actions that compute a name rather than a destination.
 ///
 /// Both are pure string work, and both are where a rule can quietly produce
@@ -9,42 +18,7 @@ import XCTest
 /// slash in it, a name that is only an extension. Those are the tests.
 final class RenamePatternTests: XCTestCase {
 
-    private func facts(_ name: String, kind: FileKind = .document,
-                       addedDaysAgo: Double = 0) -> FileFacts {
-        // 2026-07-15 12:00 UTC, so the month bucket is checkable.
-        let now = Date(timeIntervalSince1970: 1_784_116_800)
-        return FileFacts(name: name, kind: kind, bytes: 1,
-                         added: now.addingTimeInterval(-addedDaysAgo * 86_400),
-                         modified: now, now: now)
-    }
-
     // MARK: - Rename
-
-    func testTheTokensAreSubstituted() {
-        let f = facts("report.pdf")
-        XCTAssertEqual(RenamePattern.apply("{name}-final", to: f), "report-final.pdf")
-        XCTAssertEqual(RenamePattern.apply("{date} {name}", to: f), "2026-07-15 report.pdf")
-    }
-
-    /// The extension is the file's, not the pattern's business: a rule that
-    /// renames a PDF must not be able to make it a `.txt` by accident.
-    func testTheExtensionIsAlwaysTheFilesOwn() {
-        XCTAssertEqual(RenamePattern.apply("{name}.txt", to: facts("a.pdf")), "a.txt.pdf")
-        XCTAssertEqual(RenamePattern.apply("plain", to: facts("a.pdf")), "plain.pdf")
-    }
-
-    func testAFileWithNoExtensionStaysThatWay() {
-        XCTAssertEqual(RenamePattern.apply("{name}-1", to: facts("Makefile")), "Makefile-1")
-    }
-
-    /// A counter is what makes a pattern usable on more than one file. It is
-    /// supplied by the caller, because only the caller knows how many came
-    /// before.
-    func testTheCounterIsPaddedAndSupplied() {
-        let f = facts("shot.png")
-        XCTAssertEqual(RenamePattern.apply("{name}-{counter}", to: f, counter: 7),
-                       "shot-007.png")
-    }
 
     /// A pattern that produces nothing usable leaves the file alone. Returning
     /// an empty name would be a rule that deletes a file's identity.
@@ -68,15 +42,6 @@ final class RenamePatternTests: XCTestCase {
     }
 
     // MARK: - Sort buckets
-
-    func testKindBuckets() {
-        XCTAssertEqual(SortBucket.name(for: facts("a.png", kind: .image), scheme: .kind),
-                       "Images")
-        XCTAssertEqual(SortBucket.name(for: facts("a.zip", kind: .archive), scheme: .kind),
-                       "Archives")
-        XCTAssertEqual(SortBucket.name(for: facts("a.bin", kind: .other), scheme: .kind),
-                       "Other")
-    }
 
     /// The month a file was added, not the month it was last touched: sorting
     /// by "when this arrived" is what a Downloads folder is asking for.

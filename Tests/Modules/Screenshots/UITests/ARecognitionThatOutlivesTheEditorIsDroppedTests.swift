@@ -1,12 +1,90 @@
 import AppKit
 import CoreGraphics
 import Foundation
-import HelmContract
 import HelmTestSupport
 import HelmUI
 import XCTest
-import Module_Screenshots_Engine
+@testable import Module_Screenshots_Engine
 @testable import Module_Screenshots_UI
+
+/// The reader the overlay is handed: every call waits for `answer`, and it counts what the cancellation reached.
+private final class Reader: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: [CheckedContinuation<CaptureSession.AreaReading, Never>] = []
+    private var _asked: [(DisplayID, CGRect)] = []
+    private var _cancelled = 0
+    private var _copied: [[RecognizedLine]] = []
+    var copyAnswer = CaptureSession.TextCopy.copied
+
+    var calls: Int { lock.withLock { _asked.count } }
+    var asked: [(DisplayID, CGRect)] { lock.withLock { _asked } }
+    var cancelled: Int { lock.withLock { _cancelled } }
+    var copied: [[RecognizedLine]] { lock.withLock { _copied } }
+
+    func read(_ display: DisplayID, _ area: CGRect) async -> CaptureSession.AreaReading {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<CaptureSession.AreaReading, Never>) in
+                lock.withLock { waiting.append(continuation); _asked.append((display, area)) }
+            }
+        } onCancel: { lock.withLock { _cancelled += 1 } }
+    }
+
+    func copy(_ lines: [RecognizedLine]) -> CaptureSession.TextCopy {
+        lock.withLock { _copied.append(lines) }
+        return copyAnswer
+    }
+
+    /// Answers the `index`th call, in the order the calls came.
+    func answer(_ index: Int, _ reading: CaptureSession.AreaReading) {
+        // A missing call is a finding of its own, and not a crash that takes the other tests of the file with it.
+        guard let continuation = lock.withLock({ waiting.indices.contains(index) ? waiting[index] : nil }) else {
+            return XCTFail("the reader was never asked for call \(index)")
+        }
+        continuation.resume(returning: reading)
+    }
+}
+
+private let area = CGRect(x: 100, y: 100, width: 400, height: 300)
+
+/// One e-mail address, on the upper part of the area as the reader sees it, and the part of the frame that was read.
+private var reading: CaptureSession.AreaReading {
+    .read([RecognizedLine(string: "me@example.com", box: CGRect(x: 0.1, y: 0.6, width: 0.5, height: 0.1),
+                          matches: [PrivateMatch(kind: .emailAddress, box: CGRect(x: 0.1, y: 0.6, width: 0.5, height: 0.1))])],
+           RecognizedBoxes.Source(pixels: area, scale: 1))
+}
+
+@MainActor
+private func plates(_ view: OverlayView) -> [String] { view.visiblePlates.compactMap(\.string) }
+
+/// What both classes below stand on, and no test of its own: an overlay built over the real screens with the reader above as its
+/// text seam, closed again in `tearDown`, the language pinned to English.
+@MainActor
+class RecognitionRig: XCTestCase {
+
+    fileprivate var results: [OverlayResult] = []
+    fileprivate var rigged: (overlay: CaptureOverlay, display: DisplayID, view: OverlayView)?
+    fileprivate var reader = Reader()
+
+    override func setUp() {
+        super.setUp()
+        AppLanguage.override = .en
+    }
+
+    override func tearDown() async throws {
+        rigged?.overlay.close()
+        rigged = nil
+        AppLanguage.override = nil
+        try await super.tearDown()
+    }
+
+    fileprivate func build() throws -> (overlay: CaptureOverlay, display: DisplayID, view: OverlayView) {
+        reader = Reader()
+        let tools = EditorTextTools(read: { [reader] in await reader.read($0, $1) }, copy: { [reader] in reader.copy($0) })
+        let built = try OverlayRig.overlay(scale: 1, area: area, textTools: tools) { [weak self] in self?.results.append($0) }
+        rigged = built
+        return built
+    }
+}
 
 /// **A reading of the area's text belongs to the editor that asked, for the area it asked about, and an answer that finds either gone is
 /// dropped:** nothing is inserted, nothing is copied, no plate is put up.
@@ -17,79 +95,10 @@ import Module_Screenshots_Engine
 ///
 /// A dropped answer is asserted by what did not happen, so each such test ends with an answer of the same path that does act (the control):
 /// the stale answer was resumed first, so a defect that acted on it would already have acted.
+///
+/// Mutant, red here: `answered` drops the `held.serial == serial` check (red in `ARecognitionForAnAreaThatChangedIsDroppedTests`, same file).
 @MainActor
-final class ARecognitionThatOutlivesTheEditorIsDroppedTests: XCTestCase {
-
-    /// The reader the overlay is handed: every call waits for `answer`, and it counts what the cancellation reached.
-    private final class Reader: @unchecked Sendable {
-        private let lock = NSLock()
-        private var waiting: [CheckedContinuation<CaptureSession.AreaReading, Never>] = []
-        private var _asked: [(DisplayID, CGRect)] = []
-        private var _cancelled = 0
-        private var _copied: [[RecognizedLine]] = []
-        var copyAnswer = CaptureSession.TextCopy.copied
-
-        var calls: Int { lock.withLock { _asked.count } }
-        var asked: [(DisplayID, CGRect)] { lock.withLock { _asked } }
-        var cancelled: Int { lock.withLock { _cancelled } }
-        var copied: [[RecognizedLine]] { lock.withLock { _copied } }
-
-        func read(_ display: DisplayID, _ area: CGRect) async -> CaptureSession.AreaReading {
-            await withTaskCancellationHandler {
-                await withCheckedContinuation { (continuation: CheckedContinuation<CaptureSession.AreaReading, Never>) in
-                    lock.withLock { waiting.append(continuation); _asked.append((display, area)) }
-                }
-            } onCancel: { lock.withLock { _cancelled += 1 } }
-        }
-
-        func copy(_ lines: [RecognizedLine]) -> CaptureSession.TextCopy {
-            lock.withLock { _copied.append(lines) }
-            return copyAnswer
-        }
-
-        /// Answers the `index`th call, in the order the calls came.
-        func answer(_ index: Int, _ reading: CaptureSession.AreaReading) {
-            // A missing call is a finding of its own, and not a crash that takes the other tests of the file with it.
-            guard let continuation = lock.withLock({ waiting.indices.contains(index) ? waiting[index] : nil }) else {
-                return XCTFail("the reader was never asked for call \(index)")
-            }
-            continuation.resume(returning: reading)
-        }
-    }
-
-    private let area = CGRect(x: 100, y: 100, width: 400, height: 300)
-    private var results: [OverlayResult] = []
-    private var rigged: (overlay: CaptureOverlay, display: DisplayID, view: OverlayView)?
-    private var reader = Reader()
-
-    override func setUp() {
-        super.setUp()
-        AppLanguage.override = .en
-    }
-
-    override func tearDown() {
-        rigged?.overlay.close()
-        rigged = nil
-        AppLanguage.override = nil
-        super.tearDown()
-    }
-
-    private func build() throws -> (overlay: CaptureOverlay, display: DisplayID, view: OverlayView) {
-        reader = Reader()
-        let tools = EditorTextTools(read: { [reader] in await reader.read($0, $1) }, copy: { [reader] in reader.copy($0) })
-        let built = try OverlayRig.overlay(scale: 1, area: area, textTools: tools) { [weak self] in self?.results.append($0) }
-        rigged = built
-        return built
-    }
-
-    /// One e-mail address, on the upper part of the area as the reader sees it, and the part of the frame that was read.
-    private var reading: CaptureSession.AreaReading {
-        .read([RecognizedLine(string: "me@example.com", box: CGRect(x: 0.1, y: 0.6, width: 0.5, height: 0.1),
-                              matches: [PrivateMatch(kind: .emailAddress, box: CGRect(x: 0.1, y: 0.6, width: 0.5, height: 0.1))])],
-               RecognizedBoxes.Source(pixels: area, scale: 1))
-    }
-
-    private func plates(_ view: OverlayView) -> [String] { view.visiblePlates.compactMap(\.string) }
+final class ARecognitionThatOutlivesTheEditorIsDroppedTests: RecognitionRig {
 
     // MARK: The control: an answer that finds everything as it was
 
@@ -123,6 +132,12 @@ final class ARecognitionThatOutlivesTheEditorIsDroppedTests: XCTestCase {
             rigged = nil
         }
     }
+}
+
+/// An answer for an area that moved, was cropped, or a second choice while one reading runs, is dropped.
+/// Mutant, red here: `Sources/Modules/Screenshots/UI/CaptureOverlayEditing.swift`: `guard let held = reading, held.serial == serial,` -> `guard let held = reading,`.
+@MainActor
+final class ARecognitionForAnAreaThatChangedIsDroppedTests: RecognitionRig {
 
     // MARK: The area changed
 
@@ -155,9 +170,7 @@ final class ARecognitionThatOutlivesTheEditorIsDroppedTests: XCTestCase {
         await waitUntil("the reader was asked") { reader.calls == 1 }
         overlay.perform(.crop)
         let handle = try XCTUnwrap(view.drawnAreaHandles[AreaHandle.allCases.firstIndex(of: .right)!])
-        overlay.mouseDown(on: display, at: handle, flags: [])
-        overlay.mouseDragged(on: display, at: CGPoint(x: handle.x - 100, y: handle.y), flags: [])
-        overlay.mouseUp(on: display)
+        OverlayRig.drag(overlay, on: display, from: handle, to: CGPoint(x: handle.x - 100, y: handle.y))
         overlay.perform(.exit(.confirm))
         XCTAssertEqual(overlay.editedArea, CGRect(x: 100, y: 100, width: 300, height: 300), "the subject: the crop was taken")
         reader.answer(0, reading)
@@ -192,9 +205,7 @@ final class ARecognitionThatOutlivesTheEditorIsDroppedTests: XCTestCase {
         let (overlay, display, view) = try build()
         overlay.perform(.crop)
         let handle = try XCTUnwrap(view.drawnAreaHandles[AreaHandle.allCases.firstIndex(of: .right)!])
-        overlay.mouseDown(on: display, at: handle, flags: [])
-        overlay.mouseDragged(on: display, at: CGPoint(x: handle.x - 100, y: handle.y), flags: [])
-        overlay.mouseUp(on: display)
+        OverlayRig.drag(overlay, on: display, from: handle, to: CGPoint(x: handle.x - 100, y: handle.y))
         XCTAssertTrue(overlay.isCropping, "the control: the crop is still pending")
         overlay.perform(.copyText)
         await waitUntil("the reader was asked") { reader.calls == 1 }

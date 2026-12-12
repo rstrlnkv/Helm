@@ -3,15 +3,11 @@ import Foundation
 /// One line of the log, before it becomes a line.
 ///
 /// The file gets a formatted string; a reader wants the parts back, so the tail
-/// keeps them apart rather than parsing them out again. `LogLine.format` remains
-/// the one place a line is spelled — this is what it is spelled *from*.
+/// keeps them apart rather than parsing them out again. `LogLine` remains the one
+/// place a line is spelled — this is what it is spelled *from*.
 ///
-/// **All five parts, and it used to be four.** `site` was the one the file had
-/// and the tail did not, so the page could not draw where a warning came from and
-/// «Copy log» could not put it in a bug report — on the owner's own machine, 469
-/// of 500 warnings were one wording from one place, arriving in a report with
-/// neither its level nor its origin. A part the file carries and this does not is
-/// a tail that is no longer spelled from what the line is spelled from.
+/// **All five parts.** A part the file carries and this does not (the `site`,
+/// say) is one the page cannot draw and «Copy log» cannot put in a bug report.
 public struct LogEntry: Sendable, Equatable, Identifiable {
     public let id = UUID()
     public let date: Date
@@ -37,7 +33,7 @@ public struct LogEntry: Sendable, Equatable, Identifiable {
     }
 }
 
-/// The last N lines, kept in memory so a dev build can watch them arrive.
+/// The last N lines, kept in memory so the Log page can show them arriving.
 ///
 /// Bounded on purpose: a window for finding memory bugs must not be one. The
 /// oldest line goes when the newest arrives, which is the behaviour of every
@@ -49,19 +45,17 @@ struct LogTail: Sendable {
     /// count.
     static let standardLimit = 1000
 
-    let limit: Int
     private var buffer: [LogEntry] = []
 
-    init(limit: Int = LogTail.standardLimit) {
-        self.limit = limit
-        buffer.reserveCapacity(limit)
+    init() {
+        buffer.reserveCapacity(Self.standardLimit)
     }
 
     var entries: [LogEntry] { buffer }
 
     mutating func append(_ entry: LogEntry) {
         buffer.append(entry)
-        if buffer.count > limit { buffer.removeFirst(buffer.count - limit) }
+        if buffer.count > Self.standardLimit { buffer.removeFirst(buffer.count - Self.standardLimit) }
     }
 
     mutating func clear() { buffer.removeAll(keepingCapacity: true) }
@@ -70,7 +64,7 @@ struct LogTail: Sendable {
     /// session's are one list, computed together, and appending them one by one
     /// would trim the oldest of them against a bound they are already inside.
     mutating func replace(with entries: [LogEntry]) {
-        buffer = Array(entries.suffix(limit))
+        buffer = Array(entries.suffix(Self.standardLimit))
     }
 }
 

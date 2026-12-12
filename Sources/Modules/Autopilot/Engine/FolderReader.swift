@@ -2,11 +2,8 @@ import Foundation
 import HelmRuntime
 import UniformTypeIdentifiers
 
-/// The one place that turns files into `FileFacts`.
-///
-/// Everything above it is arithmetic on those facts; keeping the reading in one
-/// small type is what makes that true. It also means the answer to "what does a
-/// rule know about a file" is a single file to read.
+/// The one place that turns files into `FileFacts`; everything above it is
+/// arithmetic on those facts.
 struct FolderReader: Sendable {
 
     /// How an entry's on-disk weight is read. A seam, because what a test has
@@ -33,17 +30,6 @@ struct FolderReader: Sendable {
         isDirectory && level >= depth
     }
 
-    /// The files a folder's rules will be offered, at the folder's depth.
-    ///
-    /// Depth 1 is the folder's own contents. Deeper is the folder's own
-    /// setting, and the walk does not descend into a package at any
-    /// depth: an `.app` or an `.rtfd` is one thing to a person, and descending
-    /// into it would offer a rule several hundred files that are not files as
-    /// far as anybody is concerned.
-    func facts(in folder: String, depth: Int, now: Date = Date()) -> [FileFacts] {
-        reading(in: folder, depth: depth, now: now).files
-    }
-
     /// The deepest a read goes whatever depth a folder asks for. The walk holds
     /// one descriptor per level it is inside, and a depth is an `Int` read out of
     /// a property list — a ceiling here is what keeps `Int.max` from being a
@@ -51,7 +37,15 @@ struct FolderReader: Sendable {
     /// person's Full Disk Access.
     static let deepest = 64
 
-    /// The same read, with the answer to "was there anything to read".
+    /// The files a folder's rules will be offered, at the folder's depth.
+    ///
+    /// Depth 1 is the folder's own contents. Deeper is the folder's own
+    /// setting, and the walk does not descend into a package at any
+    /// depth: an `.app` or an `.rtfd` is one thing to a person, and descending
+    /// into it would offer a rule several hundred files that are not files as
+    /// far as anybody is concerned.
+    ///
+    /// The answer comes with "was there anything to read".
     ///
     /// **Three states, because the caller cannot tell them apart from a count.**
     /// A walk that swallowed its open errors would fold a directory that is not
@@ -60,12 +54,10 @@ struct FolderReader: Sendable {
     /// page then all say. A missing folder is a rename or a moved disk; a refused
     /// one is the permission the module's own note is about.
     ///
-    /// **Read through descriptors, not through paths.** The walk this replaced
-    /// was `FileManager`'s enumerator, which opens each subfolder by the path it
-    /// listed it under; a subfolder swapped for a link into `~/Library` after it
-    /// was listed and before it was entered was read as the protected folder, and
-    /// put back, left the names of what it held in the history and the log as
-    /// `.missing` refusals. Here the root is opened once and every level is
+    /// **Read through descriptors, not through paths.** A walk that opens each
+    /// subfolder by path would read a subfolder swapped for a link into
+    /// `~/Library` as the protected folder, and leave the names of what it held
+    /// in the history and the log. Here the root is opened once and every level is
     /// opened *relative to its parent's descriptor* with `O_NOFOLLOW`, so what is
     /// listed is the directory that was opened and nothing a path leads to later;
     /// a link in its place is refused by the open (`ELOOP`) and the level is
@@ -105,8 +97,7 @@ struct FolderReader: Sendable {
 
     /// One directory's entries at `level`, then each subdirectory the depth
     /// allows. Hidden entries are not there, a package is one thing, a directory
-    /// at the limit is offered and not entered — the three `FileManager`'s
-    /// enumerator options and `prunes` used to answer.
+    /// at the limit is offered and not entered.
     private func walk(_ fd: Int32, at path: String, level: Int, depth: Int, now: Date,
                       into found: inout [FileFacts]) {
         // A depth below one reads nothing, and the ceiling is the descriptors'.
@@ -149,7 +140,7 @@ struct FolderReader: Sendable {
         }
         defer { closedir(stream) }
         var names: [String] = []
-        while var entry = readdir(stream) {
+        while let entry = readdir(stream) {
             let name = withUnsafePointer(to: &entry.pointee.d_name) {
                 $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
             }
@@ -163,7 +154,7 @@ struct FolderReader: Sendable {
     private static func path(of fd: Int32) -> String? {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fcntl(fd, F_GETPATH, &buffer) != -1 else { return nil }
-        return String(cString: buffer)
+        return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
     /// Whether the folder is there and Helm may look inside it, without reading
@@ -190,27 +181,15 @@ struct FolderReader: Sendable {
 
     /// Whether a rule may be offered this file at all.
     ///
-    /// **The sweep and the watcher used to answer this differently, and a rule
-    /// meant two things depending on which one ran.** `facts(in:)` reads through
-    /// `walk`, which leaves hidden entries out and treats a package as one thing,
-    /// so an `.app` is one thing and a dotfile is not there; the FSEvents leg
-    /// asked for the facts of whatever path it was handed, and an FSEvents stream
-    /// is recursive whether or not anybody asked. With «Include subfolders» on —
-    /// the ⋯ menu writes depth 8 — a resource inside an application bundle
-    /// somebody unarchived into Downloads was a live target, and the dry run
-    /// could not warn them: the dry run reads through the walk that skips
-    /// packages.
+    /// **The watcher asks what the sweep's walk asks**, so a rule means one
+    /// thing whichever trigger runs it. An FSEvents stream is recursive whether
+    /// or not anybody asked, and without this a resource inside an unarchived
+    /// application bundle would be a live target the dry run never shows.
     ///
-    /// The three questions are the walk's three — depth, hidden, package — in the
-    /// same order, and `TheWatcherAndTheSweepAskOneQuestionTests` pins the two
-    /// answers to each other over a real tree at three depths; an agreement
-    /// proven by a test is what makes them one question rather than a sentence
-    /// saying they are. **Known gap F-Y2:** the walk stops at `deepest` and this
-    /// question does not know it, so for a depth past 64 — which the UI never
-    /// writes and the sealed property list does not take by hand — the watcher
-    /// admits files the sweep never reads
-    /// (`TheDescriptorWalkHoldsItsGroundTests.testPastTheCeilingTheWatcherAndTheSweepAgree`,
-    /// skipped until it is decided).
+    /// The three questions are the walk's three (depth, hidden, package) in the
+    /// same order; `TheWatcherAndTheSweepAskOneQuestionTests` pins the two
+    /// answers to each other. The depth is the folder's capped at `deepest`, as
+    /// the walk caps it.
     func admits(_ url: URL, under folder: WatchedFolder) -> Bool {
         let file = url.standardizedFileURL
         var root = URL(fileURLWithPath: folder.path).standardizedFileURL
@@ -226,7 +205,7 @@ struct FolderReader: Sendable {
         }
         let below = components.count - root.pathComponents.count
         guard components.starts(with: root.pathComponents), below >= 1,
-              below <= folder.depth else { return false }
+              below <= min(folder.depth, Self.deepest) else { return false }
         // Every step from the folder down, the file itself included: a file
         // inside a hidden folder is one the walk never reaches either, and
         // a package's descendants are refused at whichever level the package sits.
@@ -244,13 +223,10 @@ struct FolderReader: Sendable {
     /// One file. Used by the watcher, which is told about a path rather than a
     /// folder.
     func facts(of url: URL, now: Date = Date()) -> FileFacts? {
-        facts(of: url, keys: [.isDirectoryKey, .isPackageKey, .fileSizeKey,
-                              .addedToDirectoryDateKey, .contentModificationDateKey,
-                              .creationDateKey, .tagNamesKey, .contentTypeKey], now: now)
-    }
-
-    private func facts(of url: URL, keys: [URLResourceKey], now: Date) -> FileFacts? {
-        guard let values = try? url.resourceValues(forKeys: Set(keys)) else { return nil }
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .fileSizeKey,
+                                         .addedToDirectoryDateKey, .contentModificationDateKey,
+                                         .creationDateKey, .tagNamesKey, .contentTypeKey]
+        guard let values = try? url.resourceValues(forKeys: keys) else { return nil }
         return facts(from: values, of: url, now: now)
     }
 
@@ -260,14 +236,10 @@ struct FolderReader: Sendable {
             name: url.lastPathComponent,
             path: url.path,
             kind: isDirectory ? .folder : kind(of: values.contentType),
-            // Not `fileSize`: a package has none — `URLResourceValues` calls a
-            // `.app` a package rather than a directory, so it slipped past the
-            // size rule's directory guard and answered zero. "Smaller than 1 MB
-            // → Trash" then matched every application in the folder, hourly,
-            // unattended. A *plain* folder is the opposite trade: the walk
-            // `FileWeight` makes of one is the module's whole time budget, and
-            // the only reader of `bytes` refuses a directory outright — so the
-            // number is never computed rather than computed and thrown away.
+            // Not `fileSize`: a package has none, and a zero would let "smaller
+            // than 1 MB → Trash" match every application in the folder. A
+            // *plain* folder is never weighed: `FileWeight` walks it in full,
+            // and the only reader of `bytes` refuses a directory outright.
             bytes: isDirectory ? 0 : weigh(url),
             // `addedToDirectoryDate` is what "date added" means in the Finder
             // and it is what a Downloads rule is asking about; a file copied in

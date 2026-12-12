@@ -1,33 +1,23 @@
 import Foundation
 import XCTest
 import HelmContract
+import HelmTestSupport
 import HelmRuntime
 @testable import Module_Homebrew_Engine
 
-// Fakes for the wait on Apple's Command Line Tools, shared by the files that
-// drive it — `command grep -rlw WaitRig Tests` names them. They live beside the Homebrew engine tests and not in
-// `Tests/Support`, which sees only the runtime and the shared UI target — the
-// shape Keep Awake's own `Fakes.swift` has, for the same reason.
-
-/// One ordered record that the tools fake and the privileges fake both write
-/// into, so a test can say what came *directly before* the password dialog —
-/// two records apart could only say each happened.
-final class Journal: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _entries: [String] = []
-    func note(_ entry: String) { lock.lock(); _entries.append(entry); lock.unlock() }
-    var entries: [String] { lock.lock(); defer { lock.unlock() }; return _entries }
-}
+// Fakes for the wait on Apple's Command Line Tools, shared by the files that drive it
+// (`command grep -rlw WaitRig Tests` names them). `Tests/Support` sees only the runtime and
+// the shared UI target, so they live here, as Keep Awake's own `Fakes.swift` does.
 
 /// Apple's tools, as the engine can ask about them.
 ///
 /// **Filing the request does not open the window**: on a real Mac Apple's
 /// installer appears later and on its own, so `requestInstall` leaves
-/// `installerRunning` as the test set it — a fake that started the installer
-/// itself would make "the window was never seen" unrepresentable.
+/// `installerRunning` as the test set it, and "the window was never seen"
+/// stays representable.
 final class FakeCommandLineTools: CommandLineToolsPort, @unchecked Sendable {
     private let lock = NSLock()
-    private let journal: Journal?
+    private let journal: Locked<[String]>?
     private var _gitExecutable = false
     private var _selected: String?
     private var _executables: Set<String> = []
@@ -39,7 +29,7 @@ final class FakeCommandLineTools: CommandLineToolsPort, @unchecked Sendable {
     private var _onInstallerRead: (() -> Void)?
     private var _onRead: (() -> Void)?
 
-    init(journal: Journal? = nil) { self.journal = journal }
+    init(journal: Locked<[String]>? = nil) { self.journal = journal }
 
     /// The fixed `git` the installer looks for.
     var gitExecutable: Bool {
@@ -87,7 +77,7 @@ final class FakeCommandLineTools: CommandLineToolsPort, @unchecked Sendable {
     var selectedAsked: Int { lock.lock(); defer { lock.unlock() }; return _selectedAsked }
 
     func isExecutable(_ path: String) -> Bool {
-        journal?.note("read")
+        journal?.withLock { $0.append("read") }
         lock.lock(); let hook = _onRead; lock.unlock()
         hook?()
         lock.lock(); defer { lock.unlock() }
@@ -95,21 +85,21 @@ final class FakeCommandLineTools: CommandLineToolsPort, @unchecked Sendable {
     }
 
     func selectedDeveloperDirectory() -> String? {
-        journal?.note("select")
+        journal?.withLock { $0.append("select") }
         lock.lock(); defer { lock.unlock() }
         _selectedAsked += 1
         return _selected
     }
 
     func requestInstall() -> ToolsRequest {
-        journal?.note("request")
+        journal?.withLock { $0.append("request") }
         lock.lock(); _requests += 1; let hook = _onRequest; let answer = _request; lock.unlock()
         hook?()
         return answer
     }
 
     func installerIsRunning() -> Bool {
-        journal?.note("running?")
+        journal?.withLock { $0.append("running?") }
         lock.lock(); let answer = _installerRunning; let hook = _onInstallerRead; lock.unlock()
         hook?()
         return answer
@@ -172,19 +162,18 @@ final class FakeWaitTicker: WaitTicker, @unchecked Sendable {
 }
 
 /// Answers the password dialog as the test says, records what root was asked
-/// for, and can hold the dialog on screen until the test answers it — the
-/// engine's thread blocks inside `runAdmin` exactly as it does behind
-/// `osascript`.
+/// for, and can hold the dialog on screen until the test answers it, blocking
+/// the engine's thread inside `runAdmin` as `osascript` does.
 final class ScriptedPrivileged: PrivilegedRunner, @unchecked Sendable {
     private let lock = NSLock()
-    private let journal: Journal?
+    private let journal: Locked<[String]>?
     private var _scripts: [String] = []
     private let reply: PrivilegedOutcome
     private let appeared = DispatchSemaphore(value: 0)
     private let answered = DispatchSemaphore(value: 0)
     private let holds: Bool
 
-    init(reply: PrivilegedOutcome, holds: Bool = false, journal: Journal? = nil) {
+    init(reply: PrivilegedOutcome, holds: Bool = false, journal: Locked<[String]>? = nil) {
         self.reply = reply
         self.holds = holds
         self.journal = journal
@@ -193,7 +182,7 @@ final class ScriptedPrivileged: PrivilegedRunner, @unchecked Sendable {
     var scripts: [String] { lock.lock(); defer { lock.unlock() }; return _scripts }
 
     func runAdmin(_ script: String) -> PrivilegedOutcome {
-        journal?.note("admin")
+        journal?.withLock { $0.append("admin") }
         lock.lock(); _scripts.append(script); lock.unlock()
         appeared.signal()
         // A dialog nobody holds is answered at once, however many times it is
@@ -209,68 +198,30 @@ final class ScriptedPrivileged: PrivilegedRunner, @unchecked Sendable {
     func answer() { answered.signal() }
 }
 
-/// Records what it was asked to stream and finishes only when told: a stream
-/// that answered at once would release the busy gate before the call returned.
-final class RecordingStreamRunner: ProcessRunner, @unchecked Sendable {
-    struct Call { let launch: String; let args: [String]; let env: [String: String] }
-    private let lock = NSLock()
-    private var _calls: [Call] = []
-    private var _exits: [@Sendable (Int32) -> Void] = []
-
-    var calls: [Call] { lock.lock(); defer { lock.unlock() }; return _calls }
-
-    func run(_ launchPath: String, _ args: [String], env: [String: String]) -> (status: Int32, stdout: String) { (0, "") }
-    func runCapturingDiagnostics(_ launchPath: String, _ args: [String], env: [String: String]) -> (status: Int32, output: String) { (0, "") }
-
-    func stream(_ launchPath: String, _ args: [String], env: [String: String],
-                onLine: @escaping @Sendable (String) -> Void,
-                onExit: @escaping @Sendable (Int32) -> Void) -> RunningProcess {
-        lock.lock(); _calls.append(Call(launch: launchPath, args: args, env: env)); _exits.append(onExit); lock.unlock()
-        return NoProcess()
-    }
-
-    func finishAll(code: Int32 = 0) {
-        lock.lock(); let exits = _exits; _exits = []; lock.unlock()
-        for exit in exits { exit(code) }
-    }
-}
-
 /// An engine wired to the three fakes for the three sides of its boundary —
 /// Apple's tools, time, root — plus a runner, each named at construction.
 final class WaitRig {
-    struct FixedLocator: BrewLocator { func brewPath() -> String? { "/opt/homebrew/bin/brew" } }
-
-    let journal = Journal()
+    /// One ordered record the tools fake and the privileges fake both write
+    /// into, so a test can say what came *directly before* the password dialog.
+    let journal = Locked<[String]>([])
     let tools: FakeCommandLineTools
     let ticker = FakeWaitTicker()
     let privileged: ScriptedPrivileged
-    let runner = RecordingStreamRunner()
-    let transport = LocalTransport()
+    let runner = ScriptedRunner(streams: .hold)
+    let news = EngineNews<HomebrewNews>()
     let engine: HomebrewEngine
 
-    init(reply: PrivilegedOutcome = .done, holdsDialog: Bool = false, user: String = "tester") {
+    init(reply: PrivilegedOutcome = .done, holdsDialog: Bool = false) {
         tools = FakeCommandLineTools(journal: journal)
         privileged = ScriptedPrivileged(reply: reply, holds: holdsDialog, journal: journal)
         engine = HomebrewEngine(locator: FixedLocator(), runner: runner, privileged: privileged,
-                                user: user, transport: transport, marker: InMemoryOpMarker(),
+                                user: "tester", news: news, marker: InMemoryOpMarker(),
                                 tools: tools, ticker: ticker)
     }
 
-    /// The latest `opState` and `opLog` the transport would replay to a page
-    /// opened now. A sentinel emitted before subscribing marks where the replay
-    /// ends, so the read is deterministic.
-    func replayed() async -> (state: OpState?, log: String?) {
-        transport.emit(EngineEvent(name: "test.sentinel", payload: Data()))
-        var state: OpState?
-        var log: String?
-        for await event in transport.events {
-            if event.name == "test.sentinel" { break }
-            switch HomebrewEvent(rawValue: event.name) {
-            case .opState: state = try? JSONDecoder().decode(OpState.self, from: event.payload)
-            case .opLog: log = String(bytes: event.payload, encoding: .utf8)
-            case .none: break
-            }
-        }
-        return (state, log)
+    /// The latest `opState` and `opLog` the news would replay to a page
+    /// opened now.
+    func replayed() async -> (state: OpState?, busy: Bool) {
+        await replayedState(news)
     }
 }

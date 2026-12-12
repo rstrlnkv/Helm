@@ -38,32 +38,21 @@ public protocol AutomationNoticePort: AnyObject, Sendable {
 
 /// Production `AutomationNoticePort`: `UNUserNotificationCenter`.
 ///
-/// It lived in VPN's engine until Keep Awake's battery veto needed one too —
-/// the veto being the one event this app has that happens with nobody in front
-/// of the screen. Two modules, so it is plumbing, and plumbing lives here.
+/// Shared by more than one module, so it is plumbing and lives here.
 ///
 /// `UNUserNotificationCenter.current()` raises `NSInternalInconsistencyException`
-/// — "bundleProxyForCurrentProcess is nil" — in any process that is not a
-/// bundled app, and an ObjC exception does not fail a test case: it kills the
-/// whole `swift test` run. Hence two defences. The centre is reached inside
-/// each method and never in `init`, so constructing one stays free for the
-/// tests that build a descriptor or an engine; and `isBundledApp` below answers
-/// before anything is asked, so a test that does reach one of these methods
-/// gets a refusal instead of ending the run.
+/// ("bundleProxyForCurrentProcess is nil") in any process that is not a
+/// bundled app, and an ObjC exception kills the whole `swift test` run. Two
+/// defences: the centre is reached inside each method and never in `init`, so
+/// constructing one stays free for tests; and `AppBuild.isBundledApp` answers
+/// first, so a test that reaches a method gets a refusal instead.
 public final class SystemAutomationNotice: AutomationNoticePort {
-    /// The log area of the module this one belongs to — «vpn», «keep-awake».
-    /// Passed in rather than fixed, because the one thing this class says in the
-    /// log is that the banners are dead, and the module it is dead for is the
-    /// whole of that line's value.
+    /// The log area of the module this one belongs to («vpn», «keep-awake»),
+    /// so the line saying the banners are dead names whose.
     private let area: String
 
     public init(area: String) { self.area = area }
 
-    /// Whether this process is the kind macOS will answer for. `AppBuild` owns
-    /// the question and says why the identifier is no help — VPN's credential
-    /// purge asks the same thing for the same class of reason, and a second
-    /// spelling of it is one nobody would keep in step.
-    private var isBundledApp: Bool { AppBuild.isBundledApp }
 
     /// Says so in the log, because in the app this can only mean the banners
     /// are dead: `notDetermined` is what an unbundled process knows about
@@ -75,7 +64,7 @@ public final class SystemAutomationNotice: AutomationNoticePort {
     }
 
     public func authorizationState() async -> NoticeAuthorization {
-        guard isBundledApp else { return unbundled() }
+        guard AppBuild.isBundledApp else { return unbundled() }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         switch settings.authorizationStatus {
         // Provisional and ephemeral both post without a prompt, so for the one
@@ -90,7 +79,7 @@ public final class SystemAutomationNotice: AutomationNoticePort {
     /// macOS shows the prompt only the first time; afterwards this returns the
     /// standing answer without troubling anyone.
     public func requestAuthorization() async -> NoticeAuthorization {
-        guard isBundledApp else { return unbundled() }
+        guard AppBuild.isBundledApp else { return unbundled() }
         do {
             let granted = try await UNUserNotificationCenter.current()
                 .requestAuthorization(options: [.alert])
@@ -106,7 +95,7 @@ public final class SystemAutomationNotice: AutomationNoticePort {
     /// needs. The identifier is fresh each time so two firings stack instead of
     /// the second replacing the first.
     public func post(title: String, body: String) async {
-        guard isBundledApp else { unbundled(); return }
+        guard AppBuild.isBundledApp else { unbundled(); return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
@@ -115,7 +104,7 @@ public final class SystemAutomationNotice: AutomationNoticePort {
         do {
             try await UNUserNotificationCenter.current().add(request)
         } catch {
-            // Whatever the banner names is in `body`, and the log carries no names.
+            // Whatever the banner names is in `body`, and the log line holds only the failure.
             HelmLog.shared.warn(area, "macOS refused the banner: "
                 + HelmFailure.describe(error))
         }

@@ -5,27 +5,20 @@ import HelmRuntime
 /// The app rules are the one document this module keeps that really does cross
 /// builds, and `AppTrigger` decodes it with a synthesised `Decodable`.
 ///
-/// The wire payload next door has a hand-written `init(from:)` because a
-/// synthesised one requires every key whatever a property's initial value is.
-/// This type has the same exposure and none of the repair, and the difference
-/// matters more here: the payload is re-sent by the engine a moment later, while
-/// this string sits in `~/Library/Preferences` and is read by whatever build is
+/// A synthesised `Decodable` requires every key whatever a property's initial
+/// value is, and this type has no repair for that. It matters here because the
+/// state is rebuilt by the engine a moment later, while this string sits in `~/Library/Preferences` and is read by whatever build is
 /// installed next. A field added without `decodeIfPresent` does not lose one
 /// rule — `JSONDecoder` refuses the whole array, `readable` answers nil, and
 /// `KeepAwakeSettings.AppRulesReading.unreadable` drops **every** rule the
 /// person ever chose. The Mac stops being held awake and the page says the file
 /// cannot be read.
 ///
-/// Nothing has been added since v0.9.0, so this file is a fence rather than a
-/// report: it fails on the first field that arrives without a default. The 0.10
-/// plan asked for exactly this file, beside a `Watch` field on `AppTrigger` and
-/// a hand-written `init(from:)` to carry it — neither of which was built, so the
-/// next person to add one starts where that plan did.
+/// A fence: it fails on the first field that arrives without a default.
 final class RulesFromAnOlderVersionStillDecodeTests: XCTestCase {
 
-    /// What `AppTriggerRules.encode` wrote at v0.9.0 — three keys, checked
-    /// against `git show v0.9.0:…/Logic/AppTrigger.swift`. A build that cannot
-    /// read this is a build that silently forgets somebody's rules.
+    /// A document as `AppTriggerRules.encode` writes it, three keys. A build
+    /// that cannot read this silently forgets somebody's rules.
     private let asTheLastReleaseWroteThem = """
     [{"bundleID":"com.example.render","needsExternalDisplay":false,"needsPower":true},\
     {"bundleID":"com.example.edit","needsExternalDisplay":true,"needsPower":false}]
@@ -64,7 +57,7 @@ final class RulesFromAnOlderVersionStillDecodeTests: XCTestCase {
 
         XCTAssertNil(AppTriggerRules.readable(oneFieldShort),
                      "precondition: a rule missing a required key is refused")
-        XCTAssertEqual(AppTriggerRules.decode(oneFieldShort), [],
+        XCTAssertEqual((AppTriggerRules.readable(oneFieldShort) ?? []), [],
                        "and the rule beside it, which is perfectly readable, goes with it")
     }
 }

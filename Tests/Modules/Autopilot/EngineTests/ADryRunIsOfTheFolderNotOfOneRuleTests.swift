@@ -4,17 +4,12 @@ import HelmTestSupport
 @testable import HelmRuntime
 @testable import Module_Autopilot_Engine
 
-/// **The dry run promised work another rule takes first.**
+/// The dry run is of the folder as it will be, not of one rule on its own.
 ///
-/// The editor asked the engine about a folder holding one rule — the one being
-/// written, on its own — while the folder it names holds a list that is read top
-/// to bottom, first match wins. Measured before this existed: «Invoices» offered
-/// two files and moved none of them, because «All PDFs» above it took all three.
-/// The page's own toolbar says the order decides, in the same window.
-///
-/// So the preview is of the folder as it will be, and every row says which rule
-/// takes it. `RulePlan.decide` was always honest — what was wrong was the folder
-/// the view model handed it.
+/// A folder's list is read top to bottom, first match wins, so a rule asked
+/// about alone offers files a rule above it takes first. The preview is of the
+/// whole folder with the draft in its place, and every row says which rule
+/// takes it.
 final class ADryRunIsOfTheFolderNotOfOneRuleTests: XCTestCase {
 
     private var home: URL!
@@ -25,10 +20,7 @@ final class ADryRunIsOfTheFolderNotOfOneRuleTests: XCTestCase {
         home = scratchDirectory("home")
         root = home.appendingPathComponent("Downloads")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        engine = AutopilotEngine(
-            store: NamespacedStore(namespace: "autopilot.test.\(UUID().uuidString)",
-                                   backing: InMemoryKeyValueStore()),
-            home: home.path, keys: TestRuleKey(), sequence: TestRuleSequence())
+        engine = AutopilotEngine.scratch(home: home.path)
     }
 
     private func rule(_ id: String, enabled: Bool = true,
@@ -99,9 +91,8 @@ final class ADryRunIsOfTheFolderNotOfOneRuleTests: XCTestCase {
 
     // MARK: - What the folder's rules really do to the files in it
 
-    /// The survey's measurement, end to end: «All PDFs» takes every PDF, so the
-    /// narrower rule below it gets nothing — and the dry run says so, naming the
-    /// rule that takes each file.
+    /// End to end: «All PDFs» takes every PDF, so the narrower rule below it
+    /// gets nothing, and the dry run names the rule that takes each file.
     func testAFileAnEarlierRuleTakesIsAttributedToThatRule() throws {
         try write("invoice-march.pdf", in: root, bytes: 10)
         try write("invoice-april.pdf", in: root, bytes: 10)
@@ -114,7 +105,7 @@ final class ADryRunIsOfTheFolderNotOfOneRuleTests: XCTestCase {
                             action: .sortIntoSubfolder(.month))
         let list = folder([all, invoices])
 
-        let rows = engine.preview(list.previewing(invoices)).map(PreviewRow.init)
+        let rows = engine.preview(list.previewing(invoices)).map { PreviewRow($0, counters: CounterBook()) }
 
         XCTAssertEqual(rows.map(\.name).sorted(),
                        ["invoice-april.pdf", "invoice-march.pdf", "notes.pdf"])
@@ -122,6 +113,25 @@ final class ADryRunIsOfTheFolderNotOfOneRuleTests: XCTestCase {
                        "the editor offered files a rule above it takes first")
         XCTAssertEqual(rows.filter { $0.ruleID == invoices.id }.count, 0,
                        "«Invoices» was shown as doing work it will never do")
+    }
+
+    /// What the earlier rule leaves alone reaches the one being written: both are
+    /// on, the PDF is the first rule's and the text file is the second's, and the
+    /// dry run of the folder shows each file with the rule that takes it.
+    func testAFileTheEarlierRuleLeavesAloneReachesTheRuleBeingWritten() throws {
+        try write("invoice-march.pdf", in: root, bytes: 10)
+        try write("notes.txt", in: root, bytes: 10)
+        let pdfs = Rule(id: "pdf", name: "All PDFs", enabled: true, match: .all,
+                        conditions: [.fileExtension(["pdf"])],
+                        action: .sortIntoSubfolder(.kind))
+        let notes = Rule(id: "txt", name: "Notes", enabled: true, match: .all,
+                         conditions: [.fileExtension(["txt"])],
+                         action: .sortIntoSubfolder(.kind))
+
+        let rows = engine.preview(folder([pdfs, notes]).previewing(notes)).map { PreviewRow($0, counters: CounterBook()) }
+
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: rows.map { ($0.name, $0.ruleID) }),
+                       ["invoice-march.pdf": "pdf", "notes.txt": "txt"])
     }
 
     /// And with the earlier rule switched off, the same files come to the rule
@@ -137,7 +147,7 @@ final class ADryRunIsOfTheFolderNotOfOneRuleTests: XCTestCase {
                             action: .sortIntoSubfolder(.month))
 
         let rows = engine.preview(folder([all, invoices]).previewing(invoices))
-            .map(PreviewRow.init)
+            .map { PreviewRow($0, counters: CounterBook()) }
 
         XCTAssertEqual(rows.map(\.ruleID), ["inv"])
     }

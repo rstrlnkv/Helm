@@ -1,6 +1,5 @@
 import Foundation
 import HelmContract
-import HelmRuntime
 import HelmTestSupport
 import XCTest
 @testable import Module_Layout_Engine
@@ -17,14 +16,6 @@ import XCTest
 /// when nothing was logged at all, which is the default in a test process.
 final class TheLogDoesNotCarryWhatYouSelectTests: XCTestCase {
 
-    private final class Selection: SelectionPort, @unchecked Sendable {
-        var text: String?
-        var accepts = true
-        func selectedText() -> String? { text }
-        func selectedTextWithoutClipboard() -> String? { text }
-        func replaceSelection(with text: String) -> Bool { accepts }
-    }
-
     /// Text nobody would select by accident, so finding it in the log cannot
     /// be a coincidence.
     private let selected = "ghbdtn xbcnj"
@@ -32,27 +23,20 @@ final class TheLogDoesNotCarryWhatYouSelectTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        HelmLog.shared.setEnabled(true)
-        HelmLog.shared.clearTail()
-    }
-
-    override func tearDown() {
-        HelmLog.shared.clearTail()
-        HelmLog.shared.setEnabled(false)
-        super.tearDown()
+        tailTheLog()
     }
 
     private var layoutLines: [String] {
-        HelmLog.shared.recentEntries().filter { $0.category == "layout" }.map(\.message)
+        loggedLines("layout")
     }
 
-    private func engine(selection: Selection,
+    private func engine(selection: FakeSelection,
                         table: [String: String]) -> LayoutEngine {
         let engine = LayoutEngine(
             tap: FakeTap(), typing: FakeTyping(), sources: FakeSources(current: "en"),
             translation: FakeTranslation(table: table),
             spell: FakeSpell(valid: Set(table.values)),
-            secure: FakeSecure(), selection: selection)
+            secure: FakeSecure(), activation: FakeActivation(), selection: selection)
         engine.activate()
         return engine
     }
@@ -60,11 +44,11 @@ final class TheLogDoesNotCarryWhatYouSelectTests: XCTestCase {
     /// The translation declines, and the engine says so with a count — the one
     /// shape of that line that is safe to paste into a bug report.
     func testADeclinedSelectionLogsACountAndNotTheText() async throws {
-        let selection = Selection()
+        let selection = FakeSelection()
         selection.text = selected
         let engine = engine(selection: selection, table: [:])
 
-        engine.convertSelection()
+        engine.convertSelection(selected: selected, readIn: "com.apple.Notes")
 
         XCTAssertTrue(layoutLines.contains { $0.contains("selection left alone") },
                       "no decline line was written, so this proves nothing: \(layoutLines)")
@@ -78,14 +62,14 @@ final class TheLogDoesNotCarryWhatYouSelectTests: XCTestCase {
     /// The app refuses the replacement; the warning names the app as a tag and
     /// neither side of the conversion.
     func testARefusedSelectionReplacementNamesNoTextAndNoApp() async throws {
-        let selection = Selection()
+        let selection = FakeSelection()
         selection.text = selected
         selection.accepts = false
         let engine = engine(selection: selection,
                             table: ["ghbdtn": "привет", "xbcnj": "чисто",
                                     selected: replacement])
 
-        engine.convertSelection()
+        engine.convertSelection(selected: selected, readIn: "com.apple.Notes")
 
         XCTAssertTrue(layoutLines.contains { $0.contains("refused") },
                       "no refusal line was written, so this proves nothing: \(layoutLines)")

@@ -1,28 +1,20 @@
 import XCTest
 import HelmTestSupport
-import HelmContract
 import HelmRuntime
 import HelmUI
-import Module_Disk_Engine
+@testable import Module_Disk_Engine
 @testable import Module_Disk_UI
 
 /// What emptying the basket may claim.
 ///
-/// `HelmTrash` moves the paths to `~/.Trash`, which is a folder on the same
-/// volume: the bytes changed parent and nothing else. `emptyBasket` nevertheless
-/// rebuilt the result as `freeBytes: previous.freeBytes + freed`, so the ring's
-/// pale wedge and the "free" figure beside it grew by an amount no disk had
-/// gained — and stayed wrong until the next real scan, because the number is
-/// then saved to `ScanStore` and restored on the next launch.
+/// `HelmTrash` moves the paths to `~/.Trash`, a folder on the same volume, so
+/// no space is freed and `freeBytes` stays as measured; the figure is saved to
+/// `ScanStore` and would stay wrong until the next real scan. `DiskTreePrune`
+/// takes the removed subtrees out of the tree, so what the volume is using
+/// falls by exactly what left.
 ///
-/// The honest half is the other one: `DiskTreePrune` takes the removed subtrees
-/// out of the tree, so what the volume is *using* falls by exactly what left.
-///
-/// This is not the same claim as `StopLeavesNothingBehindTests`, which reaches
-/// `emptyBasket` across a Stop. Once Stop empties the basket that test's
-/// removal is a no-op — it passes with the arithmetic never running — so the
-/// arithmetic is pinned here, on the single-volume path the button actually
-/// takes.
+/// The arithmetic is pinned here, on the single-volume path the button takes;
+/// `StopLeavesNothingBehindTests` reaches `emptyBasket` with an empty basket.
 @MainActor
 final class TrashIsNotFreedSpaceTests: XCTestCase {
 
@@ -31,21 +23,21 @@ final class TrashIsNotFreedSpaceTests: XCTestCase {
     private let big = VolumeInfo(name: "Big", path: "/Volumes/Big",
                                  totalBytes: 1000, freeBytes: 100)
 
-    /// A scanned volume with one 600-byte folder ticked, and a transport that
+    /// A scanned volume with one 600-byte folder ticked, and a work that
     /// says the move succeeded.
     private func scannedWithABasketedFolder() async -> DiskViewModel {
-        let transport = AnsweringTransport(volumes: [big])
-        transport.answer("/Volumes/Big",
+        let work = AnsweringWork(volumes: [big])
+        work.answer("/Volumes/Big",
                          with: ScanResult(root: folder("/Volumes/Big", bytes: 900,
                                                        children: [folder("/Volumes/Big/Sub",
                                                                          bytes: 600)]),
                                           freeBytes: 100, filesScanned: 10, seconds: 1))
-        transport.answerTrash(with: DiskRemoval(removed: ["/Volumes/Big/Sub"],
+        work.answerTrash(with: DiskRemoval(removed: ["/Volumes/Big/Sub"],
                                                 refused: [], freedBytes: 600))
         // A store of its own: the module's real one is the person's last scan,
         // and a harness must leave nothing behind.
         let directory = scratchDirectory("disk-trash")
-        let dvm = DiskViewModel(vm: ModuleViewModel(transport: transport),
+        let dvm = DiskViewModel(work: work,
                                 store: ScanStore(directory: directory))
         await dvm.loadVolumes()
         await dvm.scan(path: "/Volumes/Big")
@@ -83,8 +75,7 @@ final class TrashIsNotFreedSpaceTests: XCTestCase {
         XCTAssertTrue(dvm.basket.isEmpty)
     }
 
-    /// The sentence under the ring. It named an outcome that had not happened:
-    /// "Removed — 600 bytes freed" of files sitting in the Trash, whole.
+    /// The sentence under the ring names a move to the Trash, not freed space.
     func testTheBannerReportsTheMoveRatherThanFreedSpace() async {
         let dvm = await scannedWithABasketedFolder()
 

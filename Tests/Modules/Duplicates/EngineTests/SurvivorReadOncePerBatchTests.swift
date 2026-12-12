@@ -4,30 +4,21 @@ import HelmTestSupport
 
 /// One removal reads its survivor once, not once per copy.
 ///
-/// `DuplicateVerification.verify` reads both sides of every pair in full, so a
-/// group of N copies read the copy that *stays* N−1 times — tens of seconds of
-/// re-hashing one unchanging file on a real video group. `Batch` memoises the
-/// survivor's reading for the life of one removal and nothing longer; the copy
-/// being removed is read from disk on every call, always, which is the
-/// guarantee the module advertises.
+/// `Batch.verify` hashes both sides of a pair that can still be identical, so
+/// without the memo a group of N copies reads the copy that *stays* N−1 times.
+/// `Batch` memoises the survivor's reading for the life of one removal and
+/// nothing longer; the copy being removed is read from disk on every call.
 ///
 /// The counter is the assertion: these tests inject the hash and count which
 /// paths it was asked about, so "read once" is a fact about calls rather than a
 /// timing a fast disk could fake.
 final class SurvivorReadOncePerBatchTests: XCTestCase {
 
-    private var directory: URL!
-
-    override func setUpWithError() throws {
-        try super.setUpWithError()
-        directory = scratchDirectory("survivor-once")
-    }
+    private lazy var directory = scratchDirectory("survivor-once")
 
     @discardableResult
     private func write(_ name: String, _ contents: String) throws -> String {
-        let url = directory.appendingPathComponent(name)
-        try Data(contents.utf8).write(to: url)
-        return url.path
+        try writeText(name, contents, in: directory)
     }
 
     /// A hash that counts, and still answers what the real one would: the

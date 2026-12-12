@@ -28,9 +28,22 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.11.1</string>
+	<string>0.12.0</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.helm.app.launchpad</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>helm-launchpad</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>HelmUpdatePublicKey</key>
+	<string>a4l3l7NkqiYSUWbIpWe/UmnMLb0FP4TM+ptT99YkrKA=</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>LSUIElement</key>

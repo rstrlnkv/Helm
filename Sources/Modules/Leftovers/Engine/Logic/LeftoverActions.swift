@@ -32,24 +32,24 @@ public enum AskFirst: Equatable, Sendable {
 }
 
 public enum LeftoverActions {
-    /// **One argument, and it is the item.**
-    ///
-    /// This took `writable:` beside the item that already carries it, and every
-    /// caller in the app passed `item.writable` because there is nothing else to
-    /// pass. What the parameter bought was the ability to disagree: a test could
-    /// — and did — hand over an item whose own `writable` was true and ask what
-    /// the actions are when it is false, so the assertion described a shape a
-    /// scan cannot produce. `LaunchctlDisabled.canToggle` was deleted for the
-    /// same family of reason, one argument the other way round: it took a
-    /// `status` and never read it.
-    public static func available(for item: StaleItem) -> Set<LeftoverAction> {
+    /// Apple's own job, or one the scan marked protected: the one test both
+    /// `available(for:)` and `whyDeleteIsWithheld(from:)` stand on, so the page
+    /// cannot offer what the reason below says is withheld.
+    private static func isApplesOrProtected(_ item: StaleItem) -> Bool {
+        item.identifier.hasPrefix("com.apple.") || item.status == .protectedItem
+    }
+
+    /// **One argument, and it is the item.** A second parameter carrying what the
+    /// item already carries (`writable:`) would buy only the ability to disagree,
+    /// and a test could describe a shape a scan cannot produce.
+    static func available(for item: StaleItem) -> Set<LeftoverAction> {
         // **A source row is a folder the scan did not read, not a file it found.**
         // Nothing below is true of one: there is no file to move, no label to
         // switch and no owner to judge. Looking at it is the one thing left, and
         // it is what a person told «Helm did not read this folder» wants to do.
         if item.status.isSource { return [.reveal] }
         if item.kind == .systemExtension { return [.systemSettings] }
-        if item.identifier.hasPrefix("com.apple.") || item.status == .protectedItem {
+        if isApplesOrProtected(item) {
             return [.reveal]
         }
         var actions: Set<LeftoverAction> = [.reveal]
@@ -58,16 +58,13 @@ public enum LeftoverActions {
         // predicate `LeftoversEngine` guards on before it acts, so the page and the
         // engine cannot disagree about a row — and it is where «a file may claim
         // another job's label» is refused. The first half is `.unreadable`: the
-        // identifier is then the file's own name, which is right for a job that
-        // omits `Label` and an invention for one whose contents never came — and
-        // disabling an invented label writes an entry the next scan reads back as
-        // «Disabled».
+        // identifier is then the file's own name, an invention for a job whose
+        // contents never came, and disabling an invented label writes an entry the
+        // next scan reads back as «Disabled».
         // **And a label two files claim is one switch, not two.** Both copies of
-        // `com.vendor.updater` pass `mayBeSwitched` — each sits in a LaunchAgents
-        // folder and each is named after its label — so the page drew «Turn off»
-        // twice for one `launchctl disable`, on rows badged «Leftover» and «In
-        // use». `LaunchClaims` says why neither may carry it, and the row names
-        // the other file instead.
+        // `com.vendor.updater` pass `mayBeSwitched`, so «Turn off» would be drawn
+        // twice for one `launchctl disable`. `LaunchClaims` says why neither may
+        // carry it, and the row names the other file instead.
         if item.kind == .launchAgent, item.status != .unreadable,
            item.labelAlsoClaimedBy == nil,
            LaunchLabel.mayBeSwitched(label: item.identifier, path: item.path) {
@@ -79,16 +76,12 @@ public enum LeftoverActions {
 
     /// Why this row has no delete button — or nil, when it has one.
     ///
-    /// **Because «Needs an administrator to delete» was drawn where no
-    /// administrator can help.** The row's menu said it for everything without
-    /// `.delete`, and `available` withholds that from `com.apple.*` and from
-    /// `.protectedItem` too: files the rule will not release at any password. The
-    /// one line the page offers instead of a button was sending people to find
-    /// one.
+    /// **Not «Needs an administrator to delete» where no administrator can
+    /// help**: `available` withholds `.delete` from `com.apple.*` and from
+    /// `.protectedItem` too, files the rule will not release at any password.
     ///
     /// Asked of `available` rather than restating its conditions, so the two
-    /// cannot come to disagree about which rows have a button — the disagreement
-    /// `StaleItem.removable` records paying for once already.
+    /// cannot disagree about which rows have a button.
     public static func whyDeleteIsWithheld(from item: StaleItem) -> NoDelete? {
         // **A source row has no answer here, because it is not a file.** Neither
         // sentence is true of a folder the scan did not read: no administrator can
@@ -96,41 +89,30 @@ public enum LeftoverActions {
         // draws neither the button nor a reason for such a row
         // (`LeftoversSettingsPage.controls`). The invariant the other rows keep —
         // a reason exactly where the button is not — is a rule about rows that
-        // stand for files, and that is what `WhyDeleteIsWithheldTests` reads it
-        // over.
+        // stand for files.
         guard !item.status.isSource else { return nil }
         guard !available(for: item).contains(.delete) else { return nil }
         // A system extension is not a file: macOS removes it with the app that
         // installed it and SIP refuses everyone else. The row draws the button
         // that opens the pane instead of this menu, and the answer is still the
         // honest one.
-        if item.kind == .systemExtension { return .protectedByMacOS }
-        if item.identifier.hasPrefix("com.apple.") || item.status == .protectedItem {
-            return .protectedByMacOS
-        }
+        if item.kind == .systemExtension || isApplesOrProtected(item) { return .protectedByMacOS }
         // What is left is a folder Helm cannot write in, or a daemon whose
         // unloading needs root: both are things an administrator really can do.
         return .needsAdministrator
     }
 
-    /// Clearing a leftover is tidying; deleting something the Mac is currently
-    /// loading is a decision, and the app may put it back on next launch.
-    ///
-    /// Asked of `askBeforeDeleting`, so the page cannot dim the ellipsis on one
-    /// rule and word the dialog from another.
-    public static func needsConfirmation(_ item: StaleItem) -> Bool {
-        askBeforeDeleting(item) != nil
-    }
-
     /// Why Helm asks before deleting this one — or nil, when it does not ask.
     ///
-    /// The shape `whyDeleteIsWithheld` already uses, and here for the same
-    /// reason: there was one question, «It is loaded now, and the app that
-    /// installed it may put it back», and it was asked of every row that is not a
-    /// leftover. A job whose plist could not be read is one of those now, and
-    /// «loaded now» is a claim about contents Helm never got to see.
+    /// Clearing a leftover is tidying; deleting something the Mac is currently
+    /// loading is a decision, and the app may put it back on next launch. The page
+    /// asks this one rule for both the ellipsis and the dialog, so it cannot dim
+    /// one on one rule and word the other from another.
     ///
-    /// Exhaustive over the status: a fifth one must be a build error here rather
+    /// The shape `whyDeleteIsWithheld` uses: «loaded now» is a claim about
+    /// contents, and false of a job whose plist Helm never got to read.
+    ///
+    /// Exhaustive over the status: a further one must be a build error here rather
     /// than inherit whichever sentence sits nearest.
     public static func askBeforeDeleting(_ item: StaleItem) -> AskFirst? {
         switch item.status {

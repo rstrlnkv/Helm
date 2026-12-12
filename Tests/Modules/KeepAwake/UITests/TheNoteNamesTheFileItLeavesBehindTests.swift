@@ -1,5 +1,5 @@
 import HelmTestSupport
-import HelmUI
+@testable import HelmUI
 import XCTest
 @testable import Module_KeepAwake_Engine
 @testable import Module_KeepAwake_UI
@@ -13,12 +13,9 @@ import XCTest
 /// path they can reach with `sudo rm` — and if Helm is deleted while it is
 /// running, that path is the only way back to it.
 ///
-/// **The row is no longer where all of that is said, and the promise is
-/// unchanged.** The caption had grown to 606 characters in German
-/// (`TheLidCaptionFitsUnderTheSwitchTests` has the measurement); the directory
-/// stays in the row, and the rule's own path and the command that removes it
-/// moved into the explanation behind the ⓘ, which is one press away on the same
-/// row and reachable *before* the password is asked for. So this reads both
+/// The directory is in the row, and the rule's own path and the command that
+/// removes it are in the explanation behind the ⓘ, one press away on the same
+/// row and reachable before the password is asked for. So this reads both
 /// halves — the sentence and what the glyph opens — rather than one string.
 ///
 /// Per language — `AppLanguage.each`, which sets the override and puts it back

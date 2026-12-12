@@ -12,9 +12,7 @@ import HelmRuntime
 /// place by `reconcileActiveSettings` and a fourth by `deactivate`, and the two
 /// failures they can have are not symmetrical: an assertion held past the end
 /// of a session is a Mac that never sleeps while every screen says the module
-/// is idle — which is the exact shape of the clamshell defect this module has
-/// already had once, and the reason `IOKitSleepAssertions` carries a `deinit`
-/// backstop.
+/// is idle, which is why `IOKitSleepAssertions` carries a `deinit` backstop.
 ///
 /// A walk rather than one path: the interesting states are the orderings nobody
 /// draws — a module switched off mid-session, a display arriving while a timer
@@ -34,8 +32,8 @@ final class TheAssertionNeverOutlivesTheSessionTests: XCTestCase {
 
     private let render = "com.example.render"
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
+        try await super.setUp()
         store = NamespacedStore(namespace: "keep-awake", backing: InMemoryKeyValueStore())
         settings = KeepAwakeSettings(store: store)
         settings.setAppTriggers([AppTrigger(bundleID: render)])
@@ -46,15 +44,9 @@ final class TheAssertionNeverOutlivesTheSessionTests: XCTestCase {
         power = FakePower()
         apps = FakeApps()
         clock = FakeClock()
-        engine = KeepAwakeEngine(settings: settings, store: store, assertions: assertions,
-                                 displayInfo: displayInfo, displayObserver: displayObserver,
-                                 power: power, apps: apps, pointer: FakePointer(),
-                                 clamshell: FakeClamshell(), clock: clock)
-    }
-
-    private func settingsChanged() async {
-        _ = try? await engine.transport.send(
-            EngineCommand(name: KeepAwakeCommand.settingsChanged.rawValue))
+        engine = fakeEngine(settings: settings, store: store, assertions: assertions,
+                            displayInfo: displayInfo, displayObserver: displayObserver,
+                            power: power, apps: apps, clock: clock)
     }
 
     func testTheAssertionAndTheStateAgreeAfterEveryMove() async {
@@ -69,13 +61,13 @@ final class TheAssertionNeverOutlivesTheSessionTests: XCTestCase {
                                                 self.apps.fire() }),
             ("the timer runs out", { self.clock.fire(after: 30 * 60) }),
             ("stop, which silences the rule", { self.engine.stopSession() }),
-            ("a settings change while it is silenced", { await self.settingsChanged() }),
+            ("a settings change while it is silenced", { self.engine.settingsChanged() }),
             ("keep the display on", { self.store.set(true, for: KeepAwakeSettings.Key.keepDisplayOn)
-                                      await self.settingsChanged() }),
+                                      self.engine.settingsChanged() }),
             ("resume", { self.engine.resumeAutomation() }),
             ("keep the display on, off again",
              { self.store.set(false, for: KeepAwakeSettings.Key.keepDisplayOn)
-               await self.settingsChanged() }),
+               self.engine.settingsChanged() }),
             ("a session with no deadline", { self.engine.startSession(minutes: 0) }),
             ("the module is switched off", { self.engine.deactivate() }),
             ("and on again, on top of the stored session", { self.engine.activate() }),
@@ -144,7 +136,7 @@ final class TheAssertionNeverOutlivesTheSessionTests: XCTestCase {
         engine.startSession(minutes: 0)
         XCTAssertTrue(assertions.held, "precondition")
 
-        for _ in 0..<3 { await settingsChanged() }
+        for _ in 0..<3 { engine.settingsChanged() }
 
         XCTAssertTrue(assertions.held, "a settings change ended the hold on the Mac")
         XCTAssertEqual(assertions.preventCount, assertions.releaseCount + 1,

@@ -12,7 +12,7 @@ BUILD_DIR="$REPO_ROOT/build"
 # Build number = the number of commits in the history. It rises along one
 # branch and says nothing about which commit: two branches whose histories
 # hold the same count print it for different commits. The About page's
-# "build N" (its only reader: Sources/HelmApp/AboutPage.swift) is a counter,
+# "build N" (AppBuild.buildNumber reads it, AboutPage shows it) is a counter,
 # not a commit id, and a number that silently goes DOWN is worse than a
 # build that refuses to run: it reads as an older build to anyone comparing
 # one copy's About page against another's.
@@ -232,7 +232,13 @@ fi
 # what lets a caller (or a test) see an undercount without paying for a
 # release build to find out.
 echo "==> Build number: $BUILD_NO"
-# Write the distribution channel separately from the short version.
+
+# The channel this bundle belongs to, written below as HelmChannel. Versioning
+# standard rule 1 took the `-dev` suffix off dev builds, so a bare version can no
+# longer say it; AppBuild.isDev and make-dmg.sh read the key instead.
+# HELM_CHANNEL (exactly DEV, BETA or STABLE) wins; otherwise the branch decides:
+# beta is BETA, main is STABLE, any other named branch is DEV. A detached HEAD
+# names nothing, so it refuses. Before the compile, like the build number.
 if [ -n "${HELM_CHANNEL+x}" ]; then
   CHANNEL="$HELM_CHANNEL"
   case "$CHANNEL" in
@@ -268,8 +274,8 @@ SHORT_VERSION="$(
 }
 # The bundle is assembled and signed OUTSIDE the repo.
 #
-# This checkout lives under ~/Documents, which a file provider syncs, and the
-# provider stamps com.apple.FinderInfo onto directories it manages faster than
+# This checkout is meant to stay out from under a file provider (Architecture/Release.md § Signing and grants); one that
+# syncs it stamps com.apple.FinderInfo onto directories it manages faster than
 # `xattr -c` removes it. codesign refuses a bundle carrying it ("resource fork,
 # Finder information, or similar detritus not allowed"), so signing in place
 # here succeeds or fails by luck — and an unsigned bundle has no cdhash for TCC
@@ -280,16 +286,23 @@ APP_DIR="$STAGE_DIR/$APP_NAME"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
-
 echo "==> Building release binary"
 # The product, not the package. A bare `swift build -c release` builds every
 # target in the manifest, and one of them is `HelmTestSupport` — a plain target
 # that imports XCTest, which resolves out of the Xcode-only framework path. So a
 # release build needed a full Xcode install where a toolchain had been enough,
 # and HelmTestSupport.swiftmodule landed in Release beside HelmApp. Declaring
-# `products:` does not fix this by itself (measured: a bare build still builds
-# all 466 steps); naming the product is what does — 187 steps, and no harness.
-swift build -c release --product HelmApp
+# `products:` does not fix this by itself (a bare build still builds every
+# target); naming the products is what does, and no harness is built.
+# Imports checked as an error; from a fresh clone the targets HelmApp depends on compile and are checked, no test target (ARCHITECTURE.md § The boundaries).
+# One build per product: given two `--product` flags SwiftPM honours only the
+# last one (measured 2026-11-22, Swift 6.4.2, macOS 27.3: after a one-line edit to
+# a HelmApp source, two runs of the two-flag line each printed "Build complete!"
+# (0.27 s and 0.23 s) and left HelmApp's binary unchanged; `--product HelmApp`
+# alone then rebuilt it), so a dev build and a release shipped the binary from
+# before the edit.
+swift build -c release --product HelmApp --explicit-target-dependency-import-check error
+swift build -c release --product HelmLaunchpadHelper --explicit-target-dependency-import-check error
 
 echo "==> Assembling $APP_DIR (idempotent)"
 rm -rf "$APP_DIR"
@@ -301,11 +314,10 @@ cp "$APP_INFO_PLIST" "$CONTENTS_DIR/Info.plist"
 # The ring artwork the icon is built from; only the SVG is copied, the scale,
 # colours and slab in HelmAppMark.swift are copied from the icon by hand.
 cp "$REPO_ROOT/Resources/Icon/Helm.icon/Assets/helm-ring.svg" "$RESOURCES_DIR/helm-ring.svg"
-# SwiftPM resource bundles. A target that declares `resources:` gets its own
-# .bundle beside the binary, and `Bundle.module` looks for it next to the
-# executable — miss this copy and the flag artwork is simply absent at
-# runtime, with every layout quietly falling back to letters and nothing in
-# the build saying so.
+# SwiftPM resource bundles. A target with `resources:` or a `Localizable.xcstrings`
+# gets its own .bundle, and `Bundle.module` looks for it in `Contents/Resources`
+# first — miss this copy and the first lookup traps (`fatalError` in SwiftPM's
+# generated accessor).
 BUNDLE_COUNT=0
 for bundle in "$REPO_ROOT"/.build/release/*.bundle; do
   [ -e "$bundle" ] || continue
@@ -346,6 +358,30 @@ xcrun actool "$REPO_ROOT/Resources/Icon/Helm.icon" \
 cp "$ICONOUT/Assets.car" "$RESOURCES_DIR/Assets.car"
 cp "$ICONOUT/Helm.icns" "$RESOURCES_DIR/Helm.icns"
 
+# The Launchpad's Dock helper is nested under the outer signature. Give it
+# the same checked short version and build number as Helm.
+HELPER_DIR="$CONTENTS_DIR/Helpers/Helm Launchpad.app"
+HELPER_RESOURCES="$HELPER_DIR/Contents/Resources"
+mkdir -p "$HELPER_DIR/Contents/MacOS" "$HELPER_RESOURCES"
+cp "$REPO_ROOT/.build/release/HelmLaunchpadHelper" "$HELPER_DIR/Contents/MacOS/HelmLaunchpadHelper"
+cp "$REPO_ROOT/Resources/HelmLaunchpadHelper/Info.plist" "$HELPER_DIR/Contents/Info.plist"
+# The name the Dock and Finder show is the word for "Apps" in each language, from the .lproj folders; the file name stays.
+cp -R "$REPO_ROOT/Resources/HelmLaunchpadHelper/"*.lproj "$HELPER_RESOURCES/"
+printf 'APPL????' > "$HELPER_DIR/Contents/PkgInfo"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NO" "$HELPER_DIR/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" "$HELPER_DIR/Contents/Info.plist"
+HELPER_ICONOUT="$BUILD_DIR/helper-iconout"
+rm -rf "$HELPER_ICONOUT" && mkdir -p "$HELPER_ICONOUT"
+xcrun actool "$REPO_ROOT/Resources/Icon/LaunchpadHelper.icon" \
+  --compile "$HELPER_ICONOUT" \
+  --platform macosx \
+  --minimum-deployment-target 26.0 \
+  --app-icon LaunchpadHelper \
+  --output-partial-info-plist "$HELPER_ICONOUT/partial.plist" \
+  --output-format human-readable-text
+cp "$HELPER_ICONOUT/Assets.car" "$HELPER_RESOURCES/Assets.car"
+cp "$HELPER_ICONOUT/LaunchpadHelper.icns" "$HELPER_RESOURCES/LaunchpadHelper.icns"
+
 # Ad-hoc unless this Mac names an identity of its own — `signing-identity.sh`
 # says why a local build wants one and why a release must not have it.
 SIGN_IDENTITY="$(bash "$SCRIPT_DIR/signing-identity.sh")"
@@ -360,6 +396,8 @@ else
   echo "==> Signing with \"$SIGN_NAME\" ($SIGN_IDENTITY)"
 fi
 xattr -cr "$APP_DIR"
+# The helper first, then the bundle that holds it.
+codesign --force --timestamp=none --sign "$SIGN_IDENTITY" "$HELPER_DIR"
 codesign --force --deep --timestamp=none --sign "$SIGN_IDENTITY" "$APP_DIR"
 # Verified here, where the signature is intact. This check was missing: signing
 # reported success for months while producing a bundle codesign rejects.
@@ -367,7 +405,7 @@ codesign --verify --deep --strict "$APP_DIR"
 echo "==> Signature verified"
 
 # A copy in the repo for convenience only. It cannot be verified or installed
-# from — the file provider re-stamps its root the moment it lands.
+# from — a file provider, if one syncs the checkout, re-stamps its root as it lands.
 ditto "$APP_DIR" "$BUILD_DIR/$APP_NAME"
 
 echo "==> Done"

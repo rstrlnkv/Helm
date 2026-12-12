@@ -1,18 +1,20 @@
 import XCTest
 @testable import Module_Disk_Engine
 
+let caches = "/Users/test/Library/Caches"
+
+/// A cache folder's advice row, one target per child, shared by the two files
+/// about what the basket hands to the Trash.
+func cacheAdvice(_ children: [(String, Int)]) -> DiskAdvice {
+    DiskAdvice(name: "Caches", path: caches, kind: .cache,
+               targets: children.map { DiskAdvice.Target(path: caches + "/" + $0.0,
+                                                         bytes: $0.1) })
+}
+
 /// The basket holds one row per thing the person picked. What that row hands to
 /// the Trash is a different list, and these are the rules for getting from one
 /// to the other and back.
 final class DiskRemovalPlanTests: XCTestCase {
-    private let caches = "/Users/test/Library/Caches"
-
-    private func cacheAdvice(_ children: [(String, Int)]) -> DiskAdvice {
-        DiskAdvice(name: "Caches", path: caches, kind: .cache,
-                   targets: children.map { DiskAdvice.Target(path: caches + "/" + $0.0,
-                                                             bytes: $0.1) })
-    }
-
     // MARK: - Basket to targets
 
     func testACacheRowHandsOverItsContents() {
@@ -29,7 +31,7 @@ final class DiskRemovalPlanTests: XCTestCase {
     }
 
     /// A row the person picked out of the ring has no advice behind it and is
-    /// its own target — the ordinary case, and the one that must not change.
+    /// its own target.
     func testAPathWithNoAdviceIsItsOwnTarget() {
         let picked = "/Users/test/Movies/raw.mov"
         XCTAssertEqual(DiskRemovalPlan.targets(basket: [picked],
@@ -71,8 +73,7 @@ final class DiskRemovalPlanTests: XCTestCase {
                        [advice])
     }
 
-    /// The rule the view model had before targets existed, and it still holds:
-    /// an advice whose path went away with a folder above it is spent.
+    /// An advice whose path went away with a folder above it is spent.
     func testAnAdviceTakenWithAFolderAboveItIsGone() {
         let advice = DiskAdvice(name: "raw.mov", path: "/Users/test/Movies/raw.mov",
                                 bytes: 5_000_000_000, kind: .largeOld)
@@ -86,28 +87,20 @@ final class DiskRemovalPlanTests: XCTestCase {
 
     // MARK: - The bucket is not a file
 
-    private func entry(_ path: String, bytes: Int, isFolded: Bool = false) -> DiskEntry {
-        DiskEntry(name: (path as NSString).lastPathComponent, path: path, bytes: bytes,
-                  isDirectory: false, noAccess: false, children: [], isFolded: isFolded)
-    }
-
-    /// **The last place that can tell the aggregate from the file.** The folded
-    /// bucket wears the name `…` and its path is the path a real file of that
-    /// name would have; past this method everything is strings, and
-    /// `UserFileScope` and `HelmTrash` see one path with two meanings. It was the
-    /// gate that kept it out, by refusing the name — which refused the person's
-    /// own file with it.
+    /// The last place that can tell the aggregate from the file. The folded
+    /// bucket's path is the path a real file named `…` would have; past this
+    /// method everything is strings, so the bucket is dropped here by its flag.
     func testAFoldedBucketIsNeverHandedToTheTrash() {
-        let bucket = entry(caches + "/…", bytes: 400_000_000, isFolded: true)
+        let bucket = entry(caches + "/…", 400_000_000, isDirectory: false, isFolded: true)
         let question = DiskRemovalPlan.question(basket: [bucket], advice: [])
         XCTAssertEqual(question.paths, [])
         XCTAssertEqual(question.bytes, 0, "and it does not promise the bytes either")
     }
 
-    /// The control, and it is the whole point: the same path, the same name, no
-    /// flag. A rule that read the name would refuse this one too.
+    /// The control: the same path and name, no flag. A rule that read the name
+    /// would refuse this one too.
     func testAFileTheUserNamedLikeTheBucketIsHandedOverLikeAnyOther() {
-        let real = entry(caches + "/…", bytes: 400_000_000)
+        let real = entry(caches + "/…", 400_000_000, isDirectory: false)
         let question = DiskRemovalPlan.question(basket: [real], advice: [])
         XCTAssertEqual(question.paths, [caches + "/…"])
         XCTAssertEqual(question.bytes, 400_000_000)
@@ -115,8 +108,8 @@ final class DiskRemovalPlanTests: XCTestCase {
 
     /// And the bucket does not take the rest of the basket down with it.
     func testTheRowsBesideABucketStillGo() {
-        let bucket = entry(caches + "/…", bytes: 400_000_000, isFolded: true)
-        let picked = entry("/Users/test/Movies/raw.mov", bytes: 5_000_000_000)
+        let bucket = entry(caches + "/…", 400_000_000, isDirectory: false, isFolded: true)
+        let picked = entry("/Users/test/Movies/raw.mov", 5_000_000_000, isDirectory: false)
         let question = DiskRemovalPlan.question(basket: [bucket, picked], advice: [])
         XCTAssertEqual(question.paths, ["/Users/test/Movies/raw.mov"])
         XCTAssertEqual(question.bytes, 5_000_000_000)

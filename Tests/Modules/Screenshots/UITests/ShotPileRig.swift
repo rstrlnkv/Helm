@@ -1,138 +1,39 @@
 import AppKit
 import CoreGraphics
 import Foundation
-import HelmContract
 import HelmRuntime
 import HelmTestSupport
-import HelmUI
 import SwiftUI
 import ImageIO
 import XCTest
-import Module_Screenshots_Engine
+@testable import Module_Screenshots_Engine
 @testable import Module_Screenshots_UI
 
-/// The board of a scene that holds a group: it counts every write by the call that made it, one entry a list.
-final class PileBoard: ShotPasteboard, @unchecked Sendable {
-    private let lock = NSLock()
-    private var _singles = 0
-    private var _lists: [[Data]] = []
-    private var _accepts = true
-    var singles: Int { lock.withLock { _singles } }
-    var lists: [[Data]] { lock.withLock { _lists } }
-    var accepts: Bool {
-        get { lock.withLock { _accepts } }
-        set { lock.withLock { _accepts = newValue } }
-    }
-    func copy(png: Data) -> PasteOutcome {
-        lock.withLock {
-            guard _accepts else { return .refused }
-            _singles += 1
-            return .accepted
-        }
-    }
-    func copy(pngs: [Data]) -> PasteOutcome {
-        lock.withLock {
-            guard _accepts else { return .refused }
-            _lists.append(pngs)
-            return .accepted
-        }
-    }
-    func copy(text: String) -> PasteOutcome { .accepted }
-}
-
-/// The Trash as a folder of the test's: what the session moves there is really moved, and listed; it can hold a
-/// move at its door, fail it, or run something in the moment after it. Shared by the editor's and the pile's scenes.
-final class AsideTrash: ShotTrashing, @unchecked Sendable {
-    let folder: URL
-    private let lock = NSLock()
-    private var _moved: [URL] = [], _asked: [URL] = []
-    private var _holding = false, _failure: NSError?, _after: ((URL) -> Void)?
-    private let gate = DispatchSemaphore(value: 0)
-    init(_ folder: URL) { self.folder = folder }
-    /// Run in the moment between the Trash and the claim, with the path that was moved.
-    var after: ((URL) -> Void)? {
-        get { lock.withLock { _after } }
-        set { lock.withLock { _after = newValue } }
-    }
-    var moved: [URL] { lock.withLock { _moved } }
-    var asked: [URL] { lock.withLock { _asked } }
-    var failure: NSError? {
-        get { lock.withLock { _failure } }
-        set { lock.withLock { _failure = newValue } }
-    }
-    func hold() { lock.withLock { _holding = true } }
-    func release() { lock.withLock { _holding = false }; gate.signal() }
-    func trash(_ url: URL) throws {
-        lock.withLock { _asked.append(url) }
-        if lock.withLock({ _holding }) { gate.wait() }
-        if let failure { throw failure }
-        try FileManager.default.moveItem(at: url, to: folder.appendingPathComponent(UUID().uuidString))
-        lock.withLock { _moved.append(url) }
-        after?(url)
-    }
-}
-
-private final class PileShutter: ShutterPlaying, @unchecked Sendable { func play() {} }
-
-private struct PileNoPreferences: CapturePreferences {
-    func location() -> RawSetting { RawSetting(nil) }
-    func symbolicHotkeys() -> SymbolicHotkeysReading { .absent }
-    func uiSounds() -> RawSetting { RawSetting(nil) }
-}
-
-/// The freeze, which can be held open: the editor is then still being opened.
-final class PileFrames: ScreenCapturing, @unchecked Sendable {
-    let freeze: Freeze
-    private let lock = NSLock()
-    private var holding = false
-    private var waiting: CheckedContinuation<Void, Never>?
-    var isHeld: Bool { lock.withLock { waiting != nil } }
-    init(_ freeze: Freeze) { self.freeze = freeze }
-    func hold() { lock.withLock { holding = true } }
-    func release() {
-        let next: CheckedContinuation<Void, Never>? = lock.withLock { holding = false; defer { waiting = nil }; return waiting }
-        next?.resume()
-    }
-    func access() -> CaptureAccess { .granted }
-    func requestAccess() {}
-    func freeze(cursor: Bool) async -> FreezeOutcome {
-        if lock.withLock({ holding }) {
-            await withCheckedContinuation { continuation in lock.withLock { waiting = continuation } }
-        }
-        return .frozen(freeze)
-    }
-    func window(_ id: UInt32, cursor: Bool, shadow: Bool) async -> WindowShot { .gone }
-}
-
 /// A controller as the running app builds it, over real files in a scratch folder, a toast with no window whose clock
-/// never steps by itself, a Trash that is a folder, and an overlay that is built and never ordered in: the group's
+/// never steps by itself (a test that passes its own clock steps it), a Trash that is a folder, and an overlay that is built and never ordered in: the group's
 /// controls are pressed through the model, as the views press them.
 @MainActor
 final class PileScene {
     let controller: CaptureController
     let toast: ShotToast
-    let board = PileBoard()
+    let board = CountingBoard(groups: true)
     let trash: AsideTrash
-    let capture: PileFrames
+    let capture: FakeScreen
     let desktop: URL
     let frames: [FrozenDisplay]
-    private final class Box { var overlay: CaptureOverlay?; var count = 0 }
-    private let box = Box()
+    final class Box { var overlay: CaptureOverlay?; var count = 0 }
+    let box = Box()
+    let store: NamespacedStore
     var editors: Int { box.count }
     var overlay: CaptureOverlay? { box.overlay }
 
-    init(_ test: XCTestCase, name: String) throws {
-        var frames: [FrozenDisplay] = []
-        for (index, screen) in NSScreen.screens.enumerated() {
-            let number = try XCTUnwrap(screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32)
-            let context = try XCTUnwrap(CGContext(data: nil, width: 1000, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
-                                                  space: CGColorSpaceCreateDeviceRGB(),
-                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-            context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
-            context.fill(CGRect(x: 0, y: 0, width: 1000, height: 800))
-            frames.append(FrozenDisplay(id: DisplayID(number), frame: CGRect(x: 100_000 * CGFloat(index), y: 0, width: 1000, height: 800),
-                                        scale: 1, image: try XCTUnwrap(context.makeImage())))
-        }
+    /// The defaulted ports are the rig's own fixed ones, named here: `CountingBoard` (`board`), `CountingShutter` and the toast's
+    /// never-ticking clock. A test that needs another passes it: `pasteboard` stands in for `board` where a test counts its
+    /// own kind of write (then `board` stays unused), `shutter` replaces the silent one, `clock` gives the toast a clock
+    /// the test steps.
+    init(_ test: XCTestCase, name: String, target: SaveTarget = .desktop, thumbnail: Bool = true,
+         pasteboard: (any ShotPasteboard)? = nil, shutter: any ShutterPlaying = CountingShutter(), clock: StepClock? = nil) throws {
+        let frames = try OverlayRig.frames(ground: CGColor(red: 1, green: 0, blue: 0, alpha: 1))
         self.frames = frames
         let home = test.scratchDirectory(name)
         desktop = home.appendingPathComponent("Desktop", isDirectory: true)
@@ -140,23 +41,25 @@ final class PileScene {
         try FileManager.default.createDirectory(at: desktop, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: aside, withIntermediateDirectories: true)
         trash = AsideTrash(aside)
-        capture = PileFrames(Freeze(displays: frames.map { .image($0) }, windows: []))
+        capture = FakeScreen(outcome: .frozen(Freeze(displays: frames.map { .image($0) }, windows: [])))
         let store = NamespacedStore(namespace: ScreenshotsEngine.moduleID, backing: InMemoryKeyValueStore())
-        store.set(true, for: ScreenshotsSettings.Key.thumbnail)
-        store.set(SaveTarget.desktop.rawValue, for: ScreenshotsSettings.Key.saveTarget)
-        let session = CaptureSession(capture: capture, writer: FileShotWriter(), trash: trash, pasteboard: board,
-                                     preferences: PileNoPreferences(), shutter: PileShutter(), textReader: NoTextReader(),
+        self.store = store
+        store.set(thumbnail, for: ScreenshotsSettings.Key.thumbnail)
+        store.set(target.rawValue, for: ScreenshotsSettings.Key.saveTarget)
+        let session = CaptureSession(capture: capture, writer: FileShotWriter(), trash: trash, pasteboard: pasteboard ?? board,
+                                     preferences: NoPreferences(), shutter: shutter, textReader: NoTextReader(),
                                      settings: { ScreenshotsSettings.read(store) }, naming: { .english },
                                      locations: ScreenshotsLocations(home: home, desktop: desktop))
-        toast = ShotToast(tick: { _ in try await Task.sleep(for: .seconds(1_000_000)) }, windowed: false)
+        toast = clock.map(ShotToastRig.toast) ?? ShotToast(tick: { _ in try await Task.sleep(for: .seconds(1_000_000)) }, windowed: false)
         let box = box
-        controller = CaptureController(owner: ModuleViewModel(transport: LocalTransport()), store: store, session: session,
+        controller = CaptureController(store: store, session: session,
                                        presentOverlay: { overlay in box.count += 1; box.overlay = overlay; return overlay.build() },
-                                       pins: PinBoard(present: { _ in }, screens: { [] }), toast: toast)
+                                       toast: toast)
+        test.addTeardownBlock { @MainActor [self] in teardown() }
     }
 
-    func teardown() {
-        controller.teardown()
+    private func teardown() {
+        controller.cancel()
         toast.dismiss()
     }
 
@@ -168,13 +71,27 @@ final class PileScene {
     @discardableResult
     func take(width: Int, height: Int = 300) async throws -> ShotToastModel.Shot {
         let before = toast.model.shots.count
-        await controller.handOff(CapturedShot(image: try ShotToastRig.picture(width: width, height: height), kind: .area))
+        await controller.handOff(try ShotToastRig.picture(width: width, height: height))
         let shot = try XCTUnwrap(toast.model.shots.last, "no shot after a hand-off")
         XCTAssertNotNil(shot.file, "the shot has no file")
         XCTAssertNotNil(shot.reading, "the shot has no reading, so it cannot be edited")
         XCTAssertEqual(toast.model.shots.count, min(before + 1, 20))
         return shot
     }
+
+    /// The text of the refusal the toast is telling, nil where it tells none.
+    var refusalBody: String? {
+        if case .refusal(_, let body, _)? = toast.model.refusal { body } else { nil }
+    }
+
+    /// The width in pixels of a picture written to the board.
+    static func width(of png: Data) throws -> Int {
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData, nil), "a write that is no picture")
+        return try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil)).width
+    }
+
+    /// The names in a folder, flat and sorted.
+    static func names(_ folder: URL) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() }
 
     func press(_ shot: ShotToastModel.Shot) {
         toast.model.focus = shot.id
@@ -184,9 +101,7 @@ final class PileScene {
     func draw(_ overlay: CaptureOverlay) {
         let display = display(of: overlay)
         overlay.perform(.tool(.rectangle))
-        overlay.mouseDown(on: display, at: CGPoint(x: 300, y: 300), flags: [])
-        overlay.mouseDragged(on: display, at: CGPoint(x: 500, y: 450), flags: [])
-        overlay.mouseUp(on: display)
+        OverlayRig.drag(overlay, on: display, from: CGPoint(x: 300, y: 300), to: CGPoint(x: 500, y: 450))
     }
 }
 
