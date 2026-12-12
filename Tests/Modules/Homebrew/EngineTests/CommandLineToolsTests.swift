@@ -2,7 +2,7 @@ import XCTest
 @testable import Module_Homebrew_Engine
 
 /// The pure half of the wait for Apple's tools: whether they are on the Mac,
-/// and what one tick concludes. Nothing here starts a process or reads a disk —
+/// and what one tick concludes. Nothing here starts a process or reads a disk;
 /// the engine's side of the wait is `InstallWaitsForApplesToolsTests`.
 final class CommandLineToolsTests: XCTestCase {
 

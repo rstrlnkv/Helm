@@ -1,4 +1,3 @@
-import Foundation
 import HelmRuntime
 import HelmUI
 
@@ -6,11 +5,9 @@ import HelmUI
 /// breaks the invariant.
 @MainActor
 enum PanelLayoutStore {
-    /// **Not `panelLayout`.** That key is in `ObsoleteDefaults.retired` — a
-    /// grid the app had once and rolled back — so it is deleted at every launch
-    /// and a layout stored under it would live exactly until the next start.
-    /// The name also carried a different format, and a value left on somebody's
-    /// disk would decode as nothing at all.
+    /// **Not `panelLayout`.** That key is in `ObsoleteDefaults.retired`, so it
+    /// is deleted at every launch, and a value left under it holds another
+    /// format that would decode as nothing.
     static let key = "panelWidgets"
 
     /// Always reconciled, never trusted: the bytes were written by a build that
@@ -18,26 +15,21 @@ enum PanelLayoutStore {
     /// has to appear the first time the panel is opened rather than after
     /// somebody happens to rearrange something.
     ///
-    /// `offered` is the ids this build can draw right now, in the order the
-    /// person arranged them — the sidebar's arrangement, which is the one
-    /// order Helm has.
+    /// `offered` is the ids this build can draw right now, in the sidebar's
+    /// arrangement. It orders a first layout and the ids arriving in a later
+    /// one; a stored layout keeps its own order.
     static func read(from store: NamespacedStore, offered: [String],
                      sizes: [String: PanelWidgetSize] = [:]) -> PanelLayout {
-        let stored = store.data(key).flatMap {
-            try? JSONDecoder().decode(PanelLayout.self, from: $0)
-        }
+        let stored = store.readJSON(PanelLayout.self, for: key)
         guard let stored else { return PanelLayout.seeded(from: offered, sizes: sizes) }
         return stored.reconciled(arriving: offered)
     }
 
     /// Written on every change, not on «Done».
     ///
-    /// There is no Done in this editor: the panel closes when it loses focus,
-    /// which is most of the ways out of it. A layout that only saved on a
-    /// button somebody never pressed would be a panel that forgets what you
-    /// just did every time you look away from it.
+    /// The editor has a Done, but the panel can close without it being pressed:
+    /// a click outside, Escape, the icon's own click.
     static func write(_ layout: PanelLayout, to store: NamespacedStore) {
-        guard let data = try? JSONEncoder().encode(layout) else { return }
-        store.set(data, for: key)
+        store.writeJSON(layout, for: key)
     }
 }

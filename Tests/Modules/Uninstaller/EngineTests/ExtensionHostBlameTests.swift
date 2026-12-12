@@ -3,44 +3,16 @@ import XCTest
 import HelmTestSupport
 @testable import Module_Uninstaller_Engine
 
-/// When a bundle refuses to move, the engine decides whether to blame an active
-/// system extension by testing the app's bundle id against the extension hosts
-/// with `hasPrefix`. A bundle id is dot-separated, and `hasPrefix` does not know
-/// that: "at.obdev.littlesnitchmini" starts with "at.obdev.littlesnitch". This
-/// is the identifier form of a path pasted onto its parent without the
-/// separator — the same shape as a path joined onto "/".
-///
-/// The cost is not cosmetic. `.activeSystemExtension` and
-/// `.needsFullDiskAccess` drive different buttons on the failure sheet, so the
-/// wrong verdict sends the user to disable an extension that is not theirs
-/// while the real remedy stays hidden.
-private final class BlamingTrash: TrashPort, @unchecked Sendable {
-    func trashItem(_ url: URL) -> TrashOutcome {
-        // 513 = NSFileWriteNoPermissionError, what macOS returns for a bundle
-        // it will not move.
-        TrashOutcome(succeeded: false, errorCode: 513, message: "denied")
-    }
-}
 private struct HostsExtension: SystemExtensionPort {
     let hosts: Set<String>
-    /// A tool that answered. The silence — `nil` — is
-    /// `ASilentToolIsNotNoExtensionsTests`' subject, and it is a state
-    /// this file must not be able to plant by accident.
+    /// A tool that answered. The silence (`nil`) is
+    /// `ASilentToolIsNotNoExtensionsTests`' subject, not to be planted here.
     func activeExtensionHosts() -> Set<String>? { hosts }
 }
-private struct AnyFS: FileSystemPort {
-    func exists(_ url: URL) -> Bool { true }
-    func size(_ url: URL) -> Int { 0 }
-    func glob(_ pattern: URL) -> [URL] { [] }
-    func children(of url: URL) -> [URL] { [] }
-}
-private struct NoLister: AppLister {
-    func installedApps() -> [InstalledApp] { [] }
-    func appSizes(_ apps: [InstalledApp]) -> [String: Int] { [:] }
-    func installedBundleIDs() -> Set<String> { [] }
-    func isKnownToSystem(bundleID: String) -> Bool { false }
-}
-
+/// A refused bundle is blamed on a live system extension only when its id is
+/// the host's or extends it past a dot: "at.obdev.littlesnitchmini" starts with
+/// "at.obdev.littlesnitch" and is another product. The two reasons drive
+/// different buttons on the failure sheet.
 final class ExtensionHostBlameTests: XCTestCase {
     private var root: URL!
 
@@ -50,17 +22,12 @@ final class ExtensionHostBlameTests: XCTestCase {
 
     /// Writes a minimal app bundle whose Info.plist the engine can read.
     private func makeApp(named name: String, bundleID: String) throws -> String {
-        let app = root.appendingPathComponent("\(name).app")
-        let contents = app.appendingPathComponent("Contents")
-        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
-        try (["CFBundleIdentifier": bundleID] as NSDictionary)
-            .write(to: contents.appendingPathComponent("Info.plist"))
-        return app.path
+        try writeAppBundle(root.appendingPathComponent("\(name).app"), id: bundleID)
     }
 
     private func engine(hosts: Set<String>) -> UninstallerEngine {
-        UninstallerEngine(home: root, apps: NoLister(), fs: AnyFS(),
-                          trash: BlamingTrash(), running: NoRunning(),
+        UninstallerEngine(home: root, apps: FakeApps(), fs: FakeFS(everyPathExistsAt: 0),
+                          trash: RefusesEverything(), running: NoRunning(),
                           extensions: HostsExtension(hosts: hosts))
     }
 

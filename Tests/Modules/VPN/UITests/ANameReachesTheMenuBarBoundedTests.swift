@@ -4,7 +4,6 @@
 import Combine
 import HelmContract
 import HelmRuntime
-import HelmUI
 import XCTest
 @testable import Module_VPN_Engine
 @testable import Module_VPN_UI
@@ -19,12 +18,10 @@ import XCTest
 final class ANameReachesTheMenuBarBoundedTests: XCTestCase {
 
     private func appearance(name: String) -> StatusAppearance {
-        let descriptor = VPNDescriptor()
-        let host = ModuleViewModel(transport: LocalTransport())
-        descriptor.viewModel(host).setForTesting(
-            automation: VPNAutomation(at: Date(), name: name, kind: .connected),
-            notice: .menuBar)
-        return descriptor.statusAppearance(host)
+        let model = VPNViewModel(work: FakeVPNWork(), settings: seededVPNSettings(notice: .menuBar))
+        model.setForTesting(
+            automation: VPNAutomation(at: Date(), name: name, kind: .connected))
+        return VPNDescriptor().statusAppearance(model)
     }
 
     func testAnOrdinaryNameIsStillTheName() {

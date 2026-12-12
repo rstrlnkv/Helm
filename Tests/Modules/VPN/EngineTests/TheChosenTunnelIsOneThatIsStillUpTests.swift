@@ -89,8 +89,7 @@ final class TheChosenTunnelIsOneThatIsStillUpTests: XCTestCase {
 
     /// The engine refuses a measurement on a tunnel this is false of and the
     /// page draws a sentence instead of the button for the same tunnel. One
-    /// predicate, so the two cannot disagree about which tunnel a fifteen-second
-    /// run belongs to.
+    /// predicate, so the two cannot disagree about which tunnel a run belongs to.
     func testOnlyTheRoutedVerdictCarriesTheDefaultRoute() {
         XCTAssertTrue(VPNExitVerdict.throughTunnel(countryCode: "NL").carriesTheDefaultRoute)
         XCTAssertTrue(VPNExitVerdict.throughTunnel(countryCode: nil).carriesTheDefaultRoute)

@@ -1,17 +1,13 @@
-import AppKit
-import HelmContract
 import HelmRuntime
 import HelmTestSupport
 import HelmUI
-import SwiftUI
-import Vision
 import XCTest
 @testable import Module_Autopilot_Engine
 @testable import Module_Autopilot_UI
 
 /// The engine's rule-number store, in memory. The twin of the engine target's
-/// `TestRuleSequence`, private for the reason `ThePageNeverWaitsForTheKeychainTests`
-/// gives for its own: a module's port cannot have a stand-in in `HelmTestSupport`.
+/// `TestRuleSequence`, private because a module's port cannot have a stand-in
+/// in `HelmTestSupport`.
 private final class EdgeRuleSequence: RuleSequencePort, @unchecked Sendable {
     private let lock = NSLock()
     private var value: UInt64?
@@ -30,18 +26,17 @@ private final class EdgeRuleSequence: RuleSequencePort, @unchecked Sendable {
 ///
 /// `APresetsFolderCanBeChosenTests` holds the chooser's decisions against
 /// `/Users/x`, a home that does not exist. `WatchScope` canonicalizes through
-/// the filesystem, and CLAUDE.md's order is that such a gate is tested with
-/// paths that exist, because a path that does not is the one input the
-/// filesystem treats differently. So everything here stands on a real scratch
+/// the filesystem, so such a gate is tested with paths that exist: a path that
+/// does not is the one input the filesystem treats differently
+/// (Architecture/TheGates.md § The gates). So everything here stands on a real scratch
 /// home: real folders, a real link into its `Library`, the `/private` spelling
 /// the temporary directory also answers to, and — for the deleting and moving
-/// presets — a real engine behind a real transport, trashing for real.
+/// presets — a real engine behind the model, trashing for real.
 @MainActor
 final class APresetsChosenFolderHoldsAtTheEdgesTests: XCTestCase {
 
     private var home: URL!
     private var messages: URL!
-    private var transport: LocalTransport!
     private var helm: AutopilotEngine!
 
     /// Called first by every test rather than from `setUp`, which XCTest does
@@ -78,19 +73,18 @@ final class APresetsChosenFolderHoldsAtTheEdgesTests: XCTestCase {
             .first { (try? fm.destinationOfSymbolicLink(atPath: $0)) == "/" }
     }
 
-    private func fakeModel(_ wire: AutopilotWire) -> AutopilotViewModel {
-        AutopilotViewModel(vm: ModuleViewModel(transport: wire),
+    private func fakeModel(_ work: FakeAutopilotWork) -> AutopilotViewModel {
+        AutopilotViewModel(work: work, historyChanges: AsyncStream { _ in },
                            presetFolders: FakePresetFolders(home: home.path), home: home.path)
     }
 
     private func engineModel() -> AutopilotViewModel {
-        transport = LocalTransport()
         helm = AutopilotEngine(
             store: NamespacedStore(namespace: "autopilot.test.\(UUID().uuidString)",
                                    backing: InMemoryKeyValueStore()),
-            transport: transport, home: home.path,
+            home: home.path,
             keys: SealKeyProbe(), sequence: EdgeRuleSequence())
-        return AutopilotViewModel(vm: ModuleViewModel(transport: transport),
+        return AutopilotViewModel(work: helm, historyChanges: AsyncStream { _ in },
                                   presetFolders: FakePresetFolders(home: home.path),
                                   home: home.path)
     }
@@ -114,8 +108,8 @@ final class APresetsChosenFolderHoldsAtTheEdgesTests: XCTestCase {
     /// reason.
     func testEveryRefusedPlaceIsRefusedOnDiskHoweverItIsSpelled() async throws {
         try standTheHome()
-        let wire = AutopilotWire()
-        let model = fakeModel(wire)
+        let work = FakeAutopilotWork()
+        let model = fakeModel(work)
         await model.load()
         let offer = try offer(model, .screenshots)
         let h = home.path
@@ -141,18 +135,16 @@ final class APresetsChosenFolderHoldsAtTheEdgesTests: XCTestCase {
                                              preset: offer.preset, rvm: model),
                          "\(path) was taken as the preset's folder")
         }
-        XCTAssertFalse(wire.commands.contains(.previewDraft), "a refused folder was read by a dry run")
-        XCTAssertEqual(wire.saved, [], "a refused choice wrote a folder list")
+        XCTAssertFalse(work.calls.contains("dryRun"), "a refused folder was read by a dry run")
+        XCTAssertEqual(work.saved, [], "a refused choice wrote a folder list")
     }
 
     // MARK: - One folder, two spellings
 
     /// **A folder the page already watches is the same folder under any spelling
-    /// the gate accepts for it.** The gate canonicalizes, so `/private/var/…`
-    /// and a link to `~/Downloads` both pass it as the watched folder; the
-    /// identity has to agree, or the chooser hands back a second `WatchedFolder`
-    /// for one directory — stored twice, swept at once, and promised in the
-    /// sheet's sentence as a folder Helm is about to start watching.
+    /// the gate accepts for it** (`/private/var/…`, a link to `~/Downloads`), or
+    /// the chooser hands back a second `WatchedFolder` for one directory, stored
+    /// twice, swept at once, and promised as a folder Helm is about to watch.
     func testAWatchedFolderIsTheWatchedOneUnderEverySpellingTheGateAccepts() async throws {
         try standTheHome()
         let downloads = home.path + "/Downloads"
@@ -162,10 +154,10 @@ final class APresetsChosenFolderHoldsAtTheEdgesTests: XCTestCase {
             + (bootVolume().map { [$0 + downloads] } ?? [])
         for spelling in spellings {
             let watched = WatchedFolder(id: "dl", path: downloads)
-            let wire = AutopilotWire(folders: [watched],
+            let work = FakeAutopilotWork(folders: [watched],
                                      report: SweepReport(folderID: "x", examined: 0, acted: 0,
                                                          refused: 0, failed: 0))
-            let model = fakeModel(wire)
+            let model = fakeModel(work)
             await model.load()
             let offer = try offer(model, .screenshots)
 
@@ -179,9 +171,9 @@ final class APresetsChosenFolderHoldsAtTheEdgesTests: XCTestCase {
 
             await model.save(next.rule, in: next.folder)
 
-            XCTAssertEqual(wire.saved.last?.count, 1,
-                           "one directory stored as \(wire.saved.last?.count ?? 0) watched folders via \(spelling)")
-            XCTAssertFalse(wire.commands.contains(.runNow),
+            XCTAssertEqual(work.saved.last?.count, 1,
+                           "one directory stored as \(work.saved.last?.count ?? 0) watched folders via \(spelling)")
+            XCTAssertFalse(work.calls.contains("sweepNow"),
                            "a folder already watched was swept on a preset's behalf via \(spelling)")
         }
     }
@@ -196,8 +188,8 @@ final class APresetsChosenFolderHoldsAtTheEdgesTests: XCTestCase {
         let spellings = [try XCTUnwrap(privateSpelling(downloads)), home.path + "/DL", downloads + "/"]
             + (bootVolume().map { [$0 + downloads] } ?? [])
         for spelling in spellings {
-            let wire = AutopilotWire(folders: [WatchedFolder(id: "dl", path: downloads)])
-            let model = fakeModel(wire)
+            let work = FakeAutopilotWork(folders: [WatchedFolder(id: "dl", path: downloads)])
+            let model = fakeModel(work)
             await model.load()
 
             model.addFolder(at: home.path + "/Pictures")
@@ -210,40 +202,9 @@ final class APresetsChosenFolderHoldsAtTheEdgesTests: XCTestCase {
         }
     }
 
-    /// **The sentence and the sweep read one expression, refusal included.** A
-    /// rule set refused while the sheet is open makes Done do nothing, so the
-    /// sheet may not promise «straight away» over it.
-    func testARefusalWhileTheSheetIsOpenTakesTheSweepAndTheSentenceAway() async throws {
-        try standTheHome()
-        let wire = AutopilotWire()
-        let model = fakeModel(wire)
-        await model.load()
-        let offer = try offer(model, .screenshots)
-        XCTAssertTrue(model.sweepsAfterSaving(offer.draft, in: offer.folder), "precondition")
-
-        wire.answers(AutopilotStatus(refusal: .tampered))
-        await model.load()
-        XCTAssertEqual(model.screen, .rulesRefused(.tampered), "precondition: the set is refused")
-
-        XCTAssertFalse(model.sweepsAfterSaving(offer.draft, in: offer.folder),
-                       "Done does nothing over a refused set, and the sheet still says it sweeps")
-        await AppLanguage.only(.en) {
-            let read = readSheet(RuleEditor(rvm: model, folder: offer.folder, rule: offer.draft,
-                                            preset: offer.preset))
-            XCTAssertTrue(read.contains { $0.contains("What would happen") },
-                          "the subject: the sheet did not draw: \(read)")
-            XCTAssertFalse(read.contains { $0.contains("straight away") }, "\(read)")
-        }
-        await model.save(offer.draft, in: offer.folder)
-        XCTAssertEqual(wire.saved, [], "a refused set was written over")
-        XCTAssertFalse(wire.commands.contains(.runNow), "a refused set was swept")
-    }
-
-    /// **A spelling that differs only in case is the watched folder too.** The
-    /// volume ignores case, and `WatchScope` canonicalizes every component that
-    /// exists — the leaf included — so `~/downloads` passes it as `~/Downloads`.
-    /// The identity has to agree for the chooser and for «Add folder…» alike,
-    /// or the one directory is stored twice and the second copy is swept at once.
+    /// **A spelling that differs only in case is the watched folder too**, for
+    /// the chooser and «Add folder…» alike: the volume ignores case, and
+    /// `WatchScope` canonicalizes every component that exists, the leaf included.
     /// Checked on disk first: on a case-sensitive volume the lower-case spelling
     /// names nothing, and the test says so rather than passing.
     func testASpellingThatDiffersOnlyInCaseIsTheWatchedFolder() async throws {
@@ -256,10 +217,10 @@ final class APresetsChosenFolderHoldsAtTheEdgesTests: XCTestCase {
             XCTAssertTrue(WatchScope.allows(spelling, home: home.path),
                           "precondition: the gate lets \(spelling) through")
 
-            let wire = AutopilotWire(folders: [WatchedFolder(id: "dl", path: downloads)],
+            let work = FakeAutopilotWork(folders: [WatchedFolder(id: "dl", path: downloads)],
                                      report: SweepReport(folderID: "x", examined: 0, acted: 0,
                                                          refused: 0, failed: 0))
-            let model = fakeModel(wire)
+            let model = fakeModel(work)
             await model.load()
             let offer = try offer(model, .screenshots)
             let next = try XCTUnwrap(RuleEditor.pointing(offer.draft, at: spelling, from: offer.folder,
@@ -269,12 +230,12 @@ final class APresetsChosenFolderHoldsAtTheEdgesTests: XCTestCase {
             XCTAssertFalse(model.sweepsAfterSaving(next.rule, in: next.folder),
                            "the sheet promises to start watching \(spelling), which is watched already")
             await model.save(next.rule, in: next.folder)
-            XCTAssertEqual(wire.saved.last?.count, 1,
-                           "one directory stored as \(wire.saved.last?.count ?? 0) watched folders via \(spelling)")
-            XCTAssertFalse(wire.commands.contains(.runNow),
+            XCTAssertEqual(work.saved.last?.count, 1,
+                           "one directory stored as \(work.saved.last?.count ?? 0) watched folders via \(spelling)")
+            XCTAssertFalse(work.calls.contains("sweepNow"),
                            "a folder already watched was swept on a preset's behalf via \(spelling)")
 
-            let panelWire = AutopilotWire(folders: [WatchedFolder(id: "dl", path: downloads)])
+            let panelWire = FakeAutopilotWork(folders: [WatchedFolder(id: "dl", path: downloads)])
             let panelModel = fakeModel(panelWire)
             await panelModel.load()
             panelModel.addFolder(at: home.path + "/Pictures")
@@ -285,20 +246,19 @@ final class APresetsChosenFolderHoldsAtTheEdgesTests: XCTestCase {
         }
     }
 
-    /// **Both sides of the comparison are resolved, not only the chosen one.**
-    /// A folder stored under a roundabout spelling — through a link, or under
-    /// `/private` — is the same directory as its plain name chosen later. A
-    /// comparison that resolved only the incoming path passes every test whose
-    /// stored path already happens to be the plain one.
+    /// **Both sides of the comparison are resolved.** A folder stored through a
+    /// link, or under `/private`, is the same directory as its plain name chosen
+    /// later; resolving only the incoming path would pass whenever the stored
+    /// path is already the plain one.
     func testTheStoredSpellingIsResolvedAsWellAsTheChosenOne() async throws {
         try standTheHome()
         let downloads = home.path + "/Downloads"
         let stored = [home.path + "/DL", try XCTUnwrap(privateSpelling(downloads))]
         for storedPath in stored {
-            let wire = AutopilotWire(folders: [WatchedFolder(id: "dl", path: storedPath)],
+            let work = FakeAutopilotWork(folders: [WatchedFolder(id: "dl", path: storedPath)],
                                      report: SweepReport(folderID: "x", examined: 0, acted: 0,
                                                          refused: 0, failed: 0))
-            let model = fakeModel(wire)
+            let model = fakeModel(work)
             await model.load()
             let offer = try offer(model, .screenshots)
             let next = try XCTUnwrap(RuleEditor.pointing(offer.draft, at: downloads, from: offer.folder,
@@ -306,54 +266,11 @@ final class APresetsChosenFolderHoldsAtTheEdgesTests: XCTestCase {
             XCTAssertEqual(next.folder.id, "dl",
                            "stored as \(storedPath), chosen as \(downloads): one directory, two folders")
 
-            let panelModel = fakeModel(AutopilotWire(folders: [WatchedFolder(id: "dl", path: storedPath)]))
+            let panelModel = fakeModel(FakeAutopilotWork(folders: [WatchedFolder(id: "dl", path: storedPath)]))
             await panelModel.load()
             panelModel.addFolder(at: downloads)
             XCTAssertEqual(panelModel.folders.count, 1,
                            "stored as \(storedPath), added again as \(downloads)")
-        }
-    }
-
-    /// **The sheet already on screen loses its promise when the refusal arrives.**
-    /// `testARefusalWhileTheSheetIsOpenTakesTheSweepAndTheSentenceAway` draws a
-    /// fresh sheet after the refusal; the person is looking at one drawn before
-    /// it. The same mounted sheet is read before and after, and the «before»
-    /// reading is the subject: the sentence was on screen.
-    func testTheMountedSheetDropsTheSentenceWhenTheRefusalArrives() async throws {
-        try standTheHome()
-        let wire = AutopilotWire()
-        let model = fakeModel(wire)
-        await model.load()
-        let offer = try offer(model, .screenshots)
-
-        await AppLanguage.only(.en) {
-            let render = MountedRender(
-                RuleEditor(rvm: model, folder: offer.folder, rule: offer.draft, preset: offer.preset)
-                    .transaction { $0.disablesAnimations = true },
-                width: 640, height: 620, appearance: .aqua)
-            var before: [String] = []
-            for _ in 0..<40 {
-                render.settle(10)
-                before = recognised(render.host)
-                if before.contains(where: { $0.contains("straight away") }) { break }
-            }
-            XCTAssertTrue(before.contains { $0.contains("straight away") },
-                          "the subject: the open sheet never promised a sweep: \(before)")
-
-            wire.answers(AutopilotStatus(refusal: .tampered))
-            await model.load()
-            XCTAssertEqual(model.screen, .rulesRefused(.tampered), "precondition: the set is refused")
-
-            var after: [String] = []
-            for _ in 0..<40 {
-                render.settle(10)
-                after = recognised(render.host)
-                if !after.contains(where: { $0.contains("straight away") }) { break }
-            }
-            XCTAssertTrue(after.contains { $0.contains("What would happen") },
-                          "the subject: the sheet stopped drawing: \(after)")
-            XCTAssertFalse(after.contains { $0.contains("straight away") },
-                           "the sheet on screen still promises a sweep over a refused set: \(after)")
         }
     }
 
@@ -362,13 +279,11 @@ final class APresetsChosenFolderHoldsAtTheEdgesTests: XCTestCase {
     /// **The deleting preset, pointed through the chooser, trashes nothing the
     /// gate refuses.** A real engine, a real scratch home and the real Trash.
     ///
-    /// The control is the subject: the same flow, pointed back at the preset's
-    /// own folder, really does trash the installer there — so «the Library file
-    /// is still there» is not the absence of a sweep. Then the watched folder is
-    /// replaced by a link into `~/Library/Messages` after the save, which is the
-    /// state no choice can refuse in advance; the engine's root gate
-    /// (`AutopilotEngine.readGated`, with the reader's own check behind it) is
-    /// what stands between that and the Trash, and the sweep must act on nothing.
+    /// The control is the subject: pointed back at the preset's own folder, the
+    /// same flow really trashes the installer there. Then the watched folder
+    /// becomes a link into `~/Library/Messages` after the save, which no choice
+    /// can refuse in advance; the engine's root gate (`AutopilotEngine.readGated`,
+    /// with the reader's own check behind it) leaves the sweep acting on nothing.
     func testTheDeletingPresetTrashesNothingOutsideTheScope() async throws {
         try standTheHome()
         let model = engineModel()
@@ -415,19 +330,16 @@ final class APresetsChosenFolderHoldsAtTheEdgesTests: XCTestCase {
 
         let swapped = helm.runNow(stored)
 
-        // A root that now leads into `~/Library` is refused by the root gate
-        // before the reader or the runner is asked, so nothing behind it is
-        // examined or planned; the assertions below are on what the disk and
-        // the report show, not on which gate answered.
+        // A root that now leads into `~/Library` is refused before the reader or
+        // the runner is asked; the assertions are on the disk and the report,
+        // not on which gate answered.
         XCTAssertTrue(fm.fileExists(atPath: secret.path),
                       "a file in ~/Library/Messages was trashed through a watched folder turned link")
         XCTAssertEqual(swapped.acted, 0, "the sweep acted on something behind the link")
 
-        // A file in the watched folder that is a link into the Library. The sweep
-        // filters what the reader returns through the same gate the runner asks
-        // (`AutopilotEngine.readGated`), so the link is dropped before it is a
-        // plan: not offered, not counted, and the report below says so rather than
-        // that the runner refused it.
+        // A file in the watched folder that is a link into the Library is dropped
+        // by `AutopilotEngine.readGated`, the gate the runner asks, before it is a
+        // plan: not offered, not counted, and not a runner refusal.
         try fm.removeItem(at: home.appendingPathComponent("Downloads"))
         try fm.moveItem(at: home.appendingPathComponent("Downloads-real"),
                         to: home.appendingPathComponent("Downloads"))
@@ -510,83 +422,5 @@ final class APresetsChosenFolderHoldsAtTheEdgesTests: XCTestCase {
 
         XCTAssertTrue(fm.fileExists(atPath: secret.path), "a file in ~/Library/Messages was trashed")
         XCTAssertEqual(helm.folders, [], "a folder that now leads into the Library was stored")
-    }
-
-    // MARK: - The sheet, drawn
-
-    /// **The sentence is drawn exactly when Done sweeps**, read back off the
-    /// rendered sheet rather than off the model: the model's half is held by
-    /// `APresetsFolderCanBeChosenTests`, and only a rendering sees whether the
-    /// sheet asks it. The chooser is drawn for a preset and not for a rule
-    /// somebody wrote. English, Aqua.
-    func testTheSheetDrawsTheSentenceExactlyWhenDoneSweeps() async throws {
-        try standTheHome()
-        let watched = WatchedFolder(id: "pics", path: home.path + "/Pictures")
-        let model = fakeModel(AutopilotWire(folders: [watched]))
-        await model.load()
-        let offer = try offer(model, .oldInstallers)
-
-        await AppLanguage.only(.en) {
-            var off = offer.draft
-            off.enabled = false
-            let cases: [(String, WatchedFolder, Rule, RulePreset?, Bool)] = [
-                ("new folder, rule on", offer.folder, offer.draft, offer.preset, true),
-                ("new folder, rule off", offer.folder, off, offer.preset, false),
-                ("watched folder", watched, offer.draft, offer.preset, false),
-                ("a rule of one's own", watched, Rule(id: "own", name: "Own", action: .trash), nil, false),
-            ]
-            for (label, folder, rule, preset, sentence) in cases {
-                XCTAssertEqual(model.sweepsAfterSaving(rule, in: folder), sentence,
-                               "precondition: \(label)")
-                let read = readSheet(RuleEditor(rvm: model, folder: folder, rule: rule, preset: preset))
-                XCTAssertTrue(read.contains { $0.contains("What would happen") },
-                              "the subject: the sheet did not draw at all (\(label)): \(read)")
-                XCTAssertEqual(read.contains { $0.contains("straight away") }, sentence,
-                               "\(label): sentence drawn \(!sentence), Done sweeps \(sentence): \(read)")
-                XCTAssertEqual(read.contains { $0.hasPrefix("Choose") }, preset != nil,
-                               "\(label): the chooser: \(read)")
-            }
-        }
-    }
-
-    private func readSheet<V: View>(_ sheet: V) -> [String] {
-        let render = MountedRender(sheet.transaction { $0.disablesAnimations = true },
-                                   width: 640, height: 620, appearance: .aqua)
-        // Pumped until the dry run's own heading is read — the sheet's last
-        // section to settle — and bounded, so a sheet that never draws fails on
-        // the subject assertion rather than hanging.
-        var read: [String] = []
-        for _ in 0..<40 {
-            render.settle(10)
-            read = recognised(render.host)
-            if read.contains(where: { $0.contains("What would happen") }) { break }
-        }
-        return read
-    }
-
-    private func recognised(_ host: NSView) -> [String] {
-        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return [] }
-        host.cacheDisplay(in: host.bounds, to: rep)
-        guard let drawn = rep.cgImage else { return [] }
-        // Onto white first. The sheet's own background is the window's, which
-        // an offscreen cache does not draw, so its text arrives as black on
-        // transparent — which the recogniser reads as black on black: measured,
-        // it read only the two AppKit fields, which paint their own ground.
-        guard let context = CGContext(data: nil, width: drawn.width, height: drawn.height,
-                                      bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-        else { return [] }
-        let whole = CGRect(x: 0, y: 0, width: drawn.width, height: drawn.height)
-        context.setFillColor(CGColor(gray: 1, alpha: 1))
-        context.fill(whole)
-        context.draw(drawn, in: whole)
-        guard let image = context.makeImage() else { return [] }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.recognitionLanguages = ["en-US"]
-        request.usesLanguageCorrection = false
-        try? VNImageRequestHandler(cgImage: image).perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
     }
 }

@@ -8,11 +8,8 @@ struct ScreenshotsSettingsPage: View {
     /// holds of the same shortcuts.
     enum Tab: String, CaseIterable { case capturing, editor, system }
 
-    @ObservedObject private var model: ScreenshotsPageModel
+    @ObservedObject private var model: ScreenshotsViewModel
     private let store: NamespacedStore
-    /// Whether a folder may be written into: the one question a capture asks the
-    /// disk that raises a protected-folder prompt. A seam so a test can count it.
-    private let writable: (String) -> Bool
 
     @State private var tab = Tab.capturing
     @State private var screenRecording: PermissionState = .granted
@@ -43,13 +40,10 @@ struct ScreenshotsSettingsPage: View {
     @StateObject private var screenKey: HelmHotkeyRecorder
     @StateObject private var panelKey: HelmHotkeyRecorder
 
-    /// `tab` is the one the page opens on: the window's switcher moves it afterwards, and a test names the tab it reads.
-    init(vm: ModuleViewModel, store: NamespacedStore, tab: Tab = .capturing,
-         writable: @escaping (String) -> Bool = { FileManager.default.isWritableFile(atPath: $0) }) {
-        model = ScreenshotsPageModel.shared(vm: vm)
+    init(model: ScreenshotsViewModel) {
+        self.model = model
+        let store = model.store
         self.store = store
-        self.writable = writable
-        _tab = State(initialValue: tab)
         let settings = ScreenshotsSettings.read(store)
         _target = State(initialValue: settings.saveTarget)
         _otherFolder = State(initialValue: settings.otherFolder)
@@ -57,11 +51,15 @@ struct ScreenshotsSettingsPage: View {
         _thumbnail = State(initialValue: settings.thumbnail)
         _shutterSound = State(initialValue: settings.shutterSound)
         _showCursor = State(initialValue: settings.showCursor)
-        _ink = State(initialValue: AnnotationColor(rawValue: store.string(ScreenshotsSettings.Key.editorColor, default: "")))
+        _ink = State(initialValue: Self.storedInk(store))
         _shownItems = State(initialValue: Set(PaletteItems.visible(store)))
         _areaKey = StateObject(wrappedValue: Self.recorder(.area, store))
         _screenKey = StateObject(wrappedValue: Self.recorder(.fullScreen, store))
         _panelKey = StateObject(wrappedValue: Self.recorder(.panel, store))
+    }
+
+    private static func storedInk(_ store: NamespacedStore) -> AnnotationColor? {
+        AnnotationColor(rawValue: store.string(ScreenshotsSettings.Key.editorColor, default: ""))
     }
 
     private static func recorder(_ hotkey: ScreenshotsHotkey, _ store: NamespacedStore) -> HelmHotkeyRecorder {
@@ -85,7 +83,7 @@ struct ScreenshotsSettingsPage: View {
             }
         }
         .formStyle(.grouped)
-        .helmWindowToolbar(toolbarContent, token: ScreenshotsDescriptor.id.rawValue)
+        .helmHeaderContent(headerContent)
         .helmIdlesOffScreen()
         .helmTracksScreenRecording($screenRecording)
         .task { model.refresh() }
@@ -119,7 +117,7 @@ struct ScreenshotsSettingsPage: View {
         if thumbnail != settings.thumbnail { thumbnail = settings.thumbnail }
         if shutterSound != settings.shutterSound { shutterSound = settings.shutterSound }
         if showCursor != settings.showCursor { showCursor = settings.showCursor }
-        let picked = AnnotationColor(rawValue: store.string(ScreenshotsSettings.Key.editorColor, default: ""))
+        let picked = Self.storedInk(store)
         if ink != picked { ink = picked }
         let shown = Set(PaletteItems.visible(store))
         if shownItems != shown { shownItems = shown }
@@ -129,12 +127,12 @@ struct ScreenshotsSettingsPage: View {
 
     /// The switcher's three segments. **The dot on the system tab is `holdsSystemKeys`**, the reading beside the one that
     /// offers «Use ⇧⌘3 and ⇧⌘4» (`offersToUseSystemKeys`), so the tab and the page below it cannot say different things.
-    private var toolbarContent: HelmPageToolbarContent {
+    private var headerContent: HelmHeaderContent {
         let holds = Self.holdsSystemKeys(model.state.boxes)
-        return HelmPageToolbarContent(
-            tabs: [HelmToolbarTab(id: Tab.capturing.rawValue, title: ScStr.tabCapturing, symbol: "camera.viewfinder"),
-                   HelmToolbarTab(id: Tab.editor.rawValue, title: ScStr.tabEditor, symbol: "pencil.tip.crop.circle"),
-                   HelmToolbarTab(id: Tab.system.rawValue, title: ScStr.systemSection, symbol: "command",
+        return HelmHeaderContent(
+            tabs: [HelmHeaderTab(id: Tab.capturing.rawValue, title: ScStr.tabCapturing, symbol: "camera.viewfinder"),
+                   HelmHeaderTab(id: Tab.editor.rawValue, title: ScStr.tabEditor, symbol: "pencil.tip.crop.circle"),
+                   HelmHeaderTab(id: Tab.system.rawValue, title: ScStr.systemSection, symbol: "command",
                                   needsAttention: holds, attentionNote: holds ? ScStr.stillOn : nil)],
             selectedTab: Binding(get: { tab.rawValue }, set: { tab = Tab(rawValue: $0) ?? tab }))
     }
@@ -146,10 +144,7 @@ struct ScreenshotsSettingsPage: View {
     /// none — and about no other.
     private func judge() {
         guard [.desktop, .documents, .other].contains(target) else { judged = nil; return }
-        var settings = ScreenshotsSettings.defaults
-        settings.saveTarget = target
-        settings.otherFolder = otherFolder
-        judged = SaveLocation.folder(for: settings, macOS: nil, locations: .system, writable: writable)?.refused
+        judged = SaveLocation.folder(for: shownSettings, macOS: nil, locations: .system)?.refused
     }
 
     // MARK: - Shortcuts
@@ -166,19 +161,19 @@ struct ScreenshotsSettingsPage: View {
                           taken: HotkeyStatus.isTaken(ScreenshotsHotkey.panel.slot),
                           note: conflictNote(.panel))
         } header: {
-            HelmSectionTitle(ScStr.shortcuts)
+            HelmSectionTitle(HelmWord.keyboardShortcuts)
         }
     }
 
-    /// The combination a shortcut holds **now**: what was recorded, or — for a
-    /// store nothing was ever recorded into — the one it ships with. Nil for one
-    /// that was cleared.
+    /// The combination a shortcut holds **now**: what was recorded, or the default while the store holds no key
+    /// (Architecture/Screenshots.md § The settings page). Nil for one that was cleared.
     static func combination(of hotkey: ScreenshotsHotkey, in store: NamespacedStore) -> (keyCode: Int, modifiers: Int)? {
-        guard store.object("\(hotkey.storePrefix)KeyCode") != nil else {
+        let keys = HotkeyStoreKeys(prefix: hotkey.storePrefix)
+        guard store.object(keys.keyCode) != nil else {
             return (hotkey.fallback.keyCode, hotkey.fallback.modifiers)
         }
-        let key = store.int("\(hotkey.storePrefix)KeyCode", default: -1)
-        let modifiers = store.int("\(hotkey.storePrefix)Modifiers", default: 0)
+        let key = store.int(keys.keyCode, default: -1)
+        let modifiers = store.int(keys.modifiers, default: 0)
         guard key >= 0, modifiers > 0 else { return nil }
         return (key, modifiers)
     }
@@ -196,7 +191,7 @@ struct ScreenshotsSettingsPage: View {
 
     // MARK: - The system's own
 
-    /// The boxes the section draws: the two Helm replaces always, and a
+    /// The boxes the section draws: the boxes Helm replaces always (`SystemBox.replaced`), and a
     /// clipboard twin (29, 31) only while it holds a combination Helm holds — recorded here or shipped as the default.
     /// The conflict note says «Untick it below first» for any box macOS holds, so
     /// the box it means has to be below — and a twin that conflicts with nothing
@@ -212,7 +207,12 @@ struct ScreenshotsSettingsPage: View {
     private var drawnBoxes: [SystemBoxReading] {
         _ = shortcutsRevision
         return Self.drawnBoxes(model.state.boxes,
-                               against: ScreenshotsHotkey.allCases.compactMap { Self.combination(of: $0, in: store) })
+                               against: heldCombinations)
+    }
+
+    /// The combinations the three shortcuts hold now.
+    private var heldCombinations: [(keyCode: Int, modifiers: Int)] {
+        ScreenshotsHotkey.allCases.compactMap { Self.combination(of: $0, in: store) }
     }
 
     private var bothOff: Bool { Self.offersToUseSystemKeys(model.state.boxes) }
@@ -278,11 +278,12 @@ struct ScreenshotsSettingsPage: View {
     struct BoxStatus: View {
         let state: BoxState
         let warns: Bool
+        @Environment(\.helmTraits) private var traits
 
         var body: some View {
             Text(ScreenshotsSettingsPage.say(state))
                 .font(HelmText.rowDetail)
-                .foregroundStyle(warns ? HelmSignal.warning : HelmText.quiet)
+                .foregroundStyle(warns ? HelmSignal.warning(increased: traits.increasedContrast) : HelmText.quiet)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
@@ -291,14 +292,11 @@ struct ScreenshotsSettingsPage: View {
     /// The box is held against the combination a shortcut here holds **now**.
     private func conflicts(_ reading: SystemBoxReading) -> Bool {
         _ = shortcutsRevision
-        return Self.conflicts(reading, with: ScreenshotsHotkey.allCases.compactMap { Self.combination(of: $0, in: store) })
+        return Self.conflicts(reading, with: heldCombinations)
     }
 
     /// **Warning ink is for a conflict and for nothing else.** A box that is on is
-    /// macOS's ordinary state — it is on in every install that has not moved a
-    /// shortcut — and painting it in the warning colour put the brightest thing on
-    /// a page that accuses nothing, over a pair of shortcuts that did not collide.
-    /// It is a warning only when a combination Helm holds is the one the box holds.
+    /// macOS's ordinary state, so it is a warning only when a combination Helm holds is the one the box holds.
     static func conflicts(_ reading: SystemBoxReading,
                           with combinations: [(keyCode: Int, modifiers: Int)]) -> Bool {
         combinations.contains {
@@ -337,8 +335,8 @@ struct ScreenshotsSettingsPage: View {
         }
     }
 
-    /// What the button writes, as data so a test can ask without a recorder.
-    static func systemKeys(for boxes: [SystemBoxReading])
+    /// What the button writes.
+    private static func systemKeys(for boxes: [SystemBoxReading])
         -> [(ScreenshotsHotkey, (keyCode: Int, modifiers: Int, label: String))] {
         var out: [(ScreenshotsHotkey, (keyCode: Int, modifiers: Int, label: String))] =
             [(.fullScreen, systemScreenKey), (.area, systemAreaKey)]
@@ -372,6 +370,8 @@ struct ScreenshotsSettingsPage: View {
                         EditorSwatch(color: color, selected: ink == color) {
                             ink = color
                             store.set(color.rawValue, for: ScreenshotsSettings.Key.editorColor)
+                            // `editorInk`, read before this key, would hide this pick.
+                            store.set(nil, for: ScreenshotsSettings.Key.editorInk)
                         }
                     }
                 }
@@ -380,8 +380,7 @@ struct ScreenshotsSettingsPage: View {
                 HStack(spacing: HelmSpace.s4) {
                     let choices = paletteChoices
                     Text(ScStr.toolsShown(choices.filter { shownItems.contains($0.item) }.count, of: choices.count))
-                        .font(HelmText.rowDetail)
-                        .foregroundStyle(HelmText.quiet)
+                        .helmQuietDetail()
                     Button(ScStr.choose) { choosing = true }
                         .controlSize(.small)
                         .popover(isPresented: $choosing) { toolList }
@@ -468,22 +467,29 @@ struct ScreenshotsSettingsPage: View {
     /// stored, so the page never shows a choice the engine does not hold.
     private func targetChanged(to value: SaveTarget) {
         chosenRefused = false
-        // The bar chose «Other…» and the mirror followed: it is already stored.
-        if value == .other, ScreenshotsSettings.read(store).saveTarget == .other { return }
-        guard value == .other else {
-            store.set(value.rawValue, for: ScreenshotsSettings.Key.saveTarget)
-            return
-        }
-        switch Self.askForFolder() {
-        case .chosen(let path):
+        switch Self.storeTarget(value, in: store) {
+        case nil: return
+        case .chosen(let path)?:
             otherFolder = path
-            store.set(path, for: ScreenshotsSettings.Key.otherFolder)
-            store.set(value.rawValue, for: ScreenshotsSettings.Key.saveTarget)
             return
-        case .refused: chosenRefused = true
-        case .cancelled: break
+        case .refused?: chosenRefused = true
+        case .cancelled?: break
         }
         target = ScreenshotsSettings.read(store).saveTarget
+    }
+
+    /// The store side of `targetChanged`: nil when the target went in (or was already `.other`, the bar's choice the
+    /// mirror followed), else what the folder question came back with; only a `.chosen` folder is written.
+    static func storeTarget(_ value: SaveTarget, in store: NamespacedStore,
+                            ask: @MainActor () -> FolderChoice = askForFolder) -> FolderChoice? {
+        if value == .other, ScreenshotsSettings.read(store).saveTarget == .other { return nil }
+        guard value == .other else {
+            store.set(value.rawValue, for: ScreenshotsSettings.Key.saveTarget)
+            return nil
+        }
+        let choice = ask()
+        if case .chosen(let path) = choice { ScreenshotsSettings.chooseOtherFolder(path, in: store) }
+        return choice
     }
 
     private func chooseAnother() {
@@ -518,15 +524,8 @@ struct ScreenshotsSettingsPage: View {
     /// as long as it is up — accepted: a panel of an inactive app is not reliably
     /// answered. Nil when cancelled.
     private static func chooseFolder() -> String? {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = ScStr.chooseFolder
-        NSApp.activate(ignoringOtherApps: true)
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
-        return url.path
+        FolderPicker.choose(prompt: ScStr.chooseFolder, startingAt: nil,
+                            canCreate: true, activate: true)?.path
     }
 
     // MARK: - The folder
@@ -535,11 +534,16 @@ struct ScreenshotsSettingsPage: View {
     /// the clipboard, which has none. The disk's verdict is `judged`, and a body
     /// asks the disk nothing.
     private var shownFolder: SaveFolder? {
+        let macOS: Any? = model.state.folder.isEmpty ? nil : model.state.folder
+        return SaveLocation.shownFolder(for: shownSettings, macOS: macOS, locations: .system)
+    }
+
+    /// The defaults with the target and folder the page shows now: all the folder's judgement reads.
+    private var shownSettings: ScreenshotsSettings {
         var settings = ScreenshotsSettings.defaults
         settings.saveTarget = target
         settings.otherFolder = otherFolder
-        let macOS: Any? = model.state.folder.isEmpty ? nil : model.state.folder
-        return SaveLocation.shownFolder(for: settings, macOS: macOS, locations: .system)
+        return settings
     }
 
     @ViewBuilder private var folderSection: some View {
@@ -548,8 +552,7 @@ struct ScreenshotsSettingsPage: View {
                 HelmSettingRow(ScStr.folder, note: folderNote(folder)) {
                     HStack(spacing: HelmSpace.s4) {
                         Text(Self.shown(folder.url.path))
-                            .font(HelmText.rowDetail)
-                            .foregroundStyle(HelmText.quiet)
+                            .helmQuietDetail()
                             .lineLimit(1)
                             .truncationMode(.middle)
                         if target == .other {

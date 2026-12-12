@@ -6,48 +6,35 @@ import HelmTestSupport
 /// space it puts beside a mark, are looked up in macOS's own bundles rather
 /// than remembered — the same rule the units and the pane names follow.
 ///
-/// `Quoted` already carries that ruling for a name it wraps at runtime
-/// (`L10n.swift`), and the `.lproj` files went their own way regardless: the
-/// 0.8.0 entries quoted Spanish with `“…”` and the 0.9.0 entries with `«…»`,
-/// which is one file disagreeing with itself about a language. Counted in
-/// Finder's own `.lproj`: es 424 `“…”` against 0 `«…»`, pt-BR 419 against 0.
+/// `Quoted` (`L10n.swift`) carries that ruling for a name it wraps at runtime,
+/// and this holds every catalog to it, so no file quotes one language two ways.
+/// All eight languages are checked: a held-out language is a guard that cannot
+/// fail. The corner brackets are seeded into the union below because no
+/// language's `Quoted` produces them, so nothing else would make them foreign.
 ///
-/// Japanese was held out of this for one release, and the exclusion was the
-/// reason the file could stay 118/118 on 「…」 while `Quoted` answered “…” for
-/// the same language: the filter dropped it from the offender loop *and* from
-/// the union, so it neither obeyed the ruling nor made 「…」 foreign to anyone.
-/// A held-out language is a guard that cannot fail. All eight are checked now,
-/// and the corner brackets stay seeded below because no language's `Quoted`
-/// produces them, so nothing else would put them in the union.
-///
-/// Both predicates below also read every inline table (CLAUDE.md's one
-/// exception to "every string lives in `.lproj`") — a French value written at
-/// a call site is still a French value, and the mark and spacing rules do not
-/// know or care which file it came out of.
+/// Both predicates read every catalog through `ModuleCatalogs`: a value is
+/// judged by its marks and its spaces, whichever file it came out of.
 final class PunctuationIsTerminologyTests: XCTestCase {
 
-    private func table(for language: AppLanguage) throws -> [String: String] {
-        let path = try XCTUnwrap(Localized.stringsFile(for: language)?.path,
-                                 "no Localizable.strings for \(language.rawValue)")
-        let dict = try XCTUnwrap(NSDictionary(contentsOfFile: path) as? [String: String],
-                                 "\(language.rawValue).lproj did not parse")
-        XCTAssertGreaterThan(dict.count, 100, "\(language.rawValue).lproj carries almost nothing")
-        return dict
+    /// Every symbol's value in `language`, named `Module.symbol` — one entry per symbol, so two symbols
+    /// that share a placeholder-bearing English are both judged.
+    private func values(for language: AppLanguage) throws -> [(name: String, value: String)] {
+        let entries = try ModuleCatalogs.entries(for: language)
+        XCTAssertGreaterThan(entries.count, 1000, "\(language.rawValue): \(entries.count) value(s) — the catalogs were not read")
+        XCTAssertTrue(entries.contains { $0.module == "HelmUI" }, "the kit's catalog was not read")
+        return entries.map { ($0.name, $0.value) }
     }
 
     /// A language's own marks, asked of `Quoted` rather than written down here.
     ///
-    /// `Quoted` is the ruling — eight languages, each counted in macOS's
-    /// bundles, with the counts in its doc comment — and a second copy of it in
-    /// a test is a second thing to keep in step. Wrapping the empty string
-    /// leaves exactly the pair, plus French's unbreakable spaces, which are the
-    /// other test's subject.
+    /// `Quoted` is the ruling, so a second copy of it here would be a second
+    /// thing to keep in step. Wrapping the empty string leaves exactly the pair,
+    /// plus French's unbreakable spaces, which are the other test's subject.
     private func marks(of language: AppLanguage) -> Set<Character> {
         Set(Quoted("", language: language).filter { !$0.isWhitespace })
     }
 
-    /// Every mark `text` carries that is not among `language`'s own — the
-    /// predicate both the `.lproj` test and the inline-table test apply.
+    /// Every mark `text` carries that is not among `language`'s own.
     private func foreignMarks(in text: String, language: AppLanguage,
                               every: Set<Character>) -> Set<Character> {
         let foreign = every.subtracting(marks(of: language))
@@ -55,7 +42,7 @@ final class PunctuationIsTerminologyTests: XCTestCase {
     }
 
     /// Every mark any of the eight writes, plus the corner brackets, which none
-    /// of them do — three Chinese values had them, and Japanese had 118.
+    /// of them do.
     private var everyMark: Set<Character> {
         AppLanguage.allCases.reduce(into: Set<Character>(["「", "」"])) { $0.formUnion(marks(of: $1)) }
     }
@@ -64,9 +51,9 @@ final class PunctuationIsTerminologyTests: XCTestCase {
         let every = everyMark
         var offenders: [(AppLanguage, Character, String)] = []
         for language in AppLanguage.allCases {
-            for (key, value) in try table(for: language) {
+            for (name, value) in try values(for: language) {
                 for mark in foreignMarks(in: value, language: language, every: every) {
-                    offenders.append((language, mark, key))
+                    offenders.append((language, mark, name))
                 }
             }
         }
@@ -78,50 +65,13 @@ final class PunctuationIsTerminologyTests: XCTestCase {
                         .joined(separator: "\n"))
     }
 
-    /// The same rule read off every inline table's literals instead of the
-    /// `.lproj` files — the key, when there is one, stands in as `.en` because
-    /// it is the same English the `.lproj` test reads as a value elsewhere.
-    func testNoInlineTableQuotesWithAnotherLanguagesMarks() throws {
-        let every = everyMark
-        let tables = try InlineTables.tables(under: "Sources")
-        XCTAssertGreaterThanOrEqual(tables.count, InlineTables.floor,
-                                    "only \(tables.count) table(s) found — InlineTables is not reading Sources")
-        var offenders: [(String, AppLanguage, Character, String)] = []
-        for table in tables {
-            if let key = table.key {
-                for mark in foreignMarks(in: key, language: .en, every: every) {
-                    offenders.append((table.path, .en, mark, key))
-                }
-            }
-            for row in table.rows {
-                for literal in row.literals {
-                    for mark in foreignMarks(in: literal.value, language: row.language, every: every) {
-                        offenders.append(("\(table.path):\(row.line)", row.language, mark, literal.value))
-                    }
-                }
-            }
-        }
-        XCTAssertTrue(offenders.isEmpty,
-                      "\(offenders.count) inline value(s) quote with a mark their language does not use:\n"
-                      + offenders
-                        .map { "  \($0.0) \($0.1.rawValue) \($0.2) in \"\($0.3.prefix(60))…\"" }
-                        .sorted()
-                        .joined(separator: "\n"))
-    }
-
     /// French's space is a character, and the wrong one breaks the line.
     ///
-    /// macOS French is 413 for 413 on the unbreakable space inside guillemets
-    /// and writes 129 before a colon and 121 before a question mark with never
-    /// an ordinary one. An ordinary space there is not merely the wrong
-    /// character: it is a *breaking* one, so the name can end up on the line
-    /// below the mark that opened it, and the colon can start a line by itself.
-    ///
-    /// Cleanly expressible because French is the only language of the eight
-    /// that spaces its punctuation at all, and because nothing in the file
-    /// quotes an untranslated English label — the one value that names a macOS
-    /// setting writes it in French inside French marks. Neither pattern has a
-    /// legitimate occurrence to excuse.
+    /// macOS French puts an unbreakable space inside guillemets and before a
+    /// colon or a question mark, never an ordinary one, which would break the
+    /// line between a name and its mark. Cleanly expressible, because French is
+    /// the only one of the eight that spaces its punctuation, and neither
+    /// pattern has a legitimate occurrence to excuse.
     private func frenchSpacingOffences(in value: String) -> [String] {
         let breaking: Character = " "        // U+0020
         let unbreakable: Character = "\u{00A0}"
@@ -145,9 +95,9 @@ final class PunctuationIsTerminologyTests: XCTestCase {
 
     func testFrenchSpacesItsPunctuationTheWayMacOSDoes() throws {
         var offenders: [String] = []
-        for (key, value) in try table(for: .fr) {
+        for (name, value) in try values(for: .fr) {
             for offence in frenchSpacingOffences(in: value) {
-                offenders.append("\(offence) in \"\(key.prefix(50))…\"")
+                offenders.append("\(offence) in \(name)")
             }
         }
         XCTAssertTrue(offenders.isEmpty,
@@ -156,27 +106,42 @@ final class PunctuationIsTerminologyTests: XCTestCase {
                       + offenders.sorted().joined(separator: "\n").prefix(4000))
     }
 
-    /// The same rule read off every inline table's French row.
-    func testFrenchInlineTablesSpaceTheirPunctuationTheWayMacOSDoes() throws {
-        let tables = try InlineTables.tables(under: "Sources")
-        let frenchRows = tables.flatMap { $0.rows }.filter { $0.language == .fr }
-        XCTAssertGreaterThanOrEqual(frenchRows.count, InlineTables.floor,
-                                    "only \(frenchRows.count) French row(s) found — InlineTables is not "
-                                    + "reading Sources")
-        var offenders: [String] = []
-        for table in tables {
-            for row in table.rows where row.language == .fr {
-                for literal in row.literals {
-                    for offence in frenchSpacingOffences(in: literal.value) {
-                        offenders.append("\(table.path):\(row.line) \(offence) in "
-                                        + "\"\(literal.value.prefix(50))…\"")
-                    }
+    /// **No catalog writes «ё», the changelog's apart.** Russian words in the kit's, the host's and every
+    /// module's catalog are spelled with «е» (`Еще`, not `Ещё`), the way the system's own lists spell them
+    /// (the owner: kit and host too). `Changelog.xcstrings` is out by name: it is shipped text, and no
+    /// changelog text is composed here. `yoOffences` takes catalogs, so the fixture below proves it can fail.
+    static func yoOffences(in catalogs: [ModuleCatalogs.Catalog]) -> [String] {
+        var out: [String] = []
+        for catalog in catalogs where catalog.module != "Changelog" {
+            for (symbol, values) in catalog.strings {
+                for (language, value) in values where value.contains(where: { "ёЁ".contains($0) }) {
+                    out.append("\(catalog.module).\(symbol) \(language): \(value.prefix(50))")
                 }
             }
         }
-        XCTAssertTrue(offenders.isEmpty,
-                      "\(offenders.count) French inline value(s) use an ordinary space where macOS "
-                      + "uses an unbreakable one:\n"
-                      + offenders.sorted().joined(separator: "\n").prefix(4000))
+        return out.sorted()
+    }
+
+    func testTheYoReadingFindsEveryCatalogsYoButTheChangelogs() {
+        let yo = ["a": ["ru": "Ещё"]]
+        let ok = ["a": ["ru": "Еще"]]
+        func catalog(_ strings: [String: [String: String]], _ module: String) -> ModuleCatalogs.Catalog {
+            .init(module: module, path: "", strings: strings, states: [:])
+        }
+        XCTAssertEqual(Self.yoOffences(in: [catalog(yo, "X")]).count, 1)
+        XCTAssertEqual(Self.yoOffences(in: [catalog(ok, "X")]), [])
+        XCTAssertEqual(Self.yoOffences(in: [catalog(yo, "HelmUI")]).count, 1)
+        XCTAssertEqual(Self.yoOffences(in: [catalog(yo, "HelmApp")]).count, 1)
+        XCTAssertEqual(Self.yoOffences(in: [catalog(yo, "Changelog")]), [],
+                       "the changelog's catalog is outside this guard")
+    }
+
+    func testNoCatalogButTheChangelogWritesYo() throws {
+        let catalogs = try ModuleCatalogs.all()
+        XCTAssertGreaterThanOrEqual(catalogs.count, 13, "the catalogs were not read")
+        XCTAssertTrue(catalogs.allSatisfy { $0.strings.values.contains { $0["ru"] != nil } },
+                      "a catalog carries no Russian, so «no ё» is said of nothing")
+        let offences = Self.yoOffences(in: catalogs)
+        XCTAssertTrue(offences.isEmpty, "\(offences.count) value(s) write ё:\n" + offences.prefix(40).joined(separator: "\n"))
     }
 }

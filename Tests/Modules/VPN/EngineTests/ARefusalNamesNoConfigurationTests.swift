@@ -1,19 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Helm
 
+import HelmTestSupport
 import XCTest
 import HelmRuntime
 @testable import Module_VPN_Engine
 
-/// `ARefusalMustNotCarryTheNameTests` proves the tool's sentence loses **the
-/// name the command was about**. It is not the only name the tool can print.
-///
-/// `scutil` explains a refusal, and the explanation is often about a *different*
-/// configuration — the one already holding the interface, the one whose gateway
-/// answered — and that name went into the diagnostic file in clear. One
-/// configuration named in the file is the whole of what redaction exists to keep
-/// out of it: it announces an employer or a provider, and the file is the thing
-/// a person attaches to a bug report.
+/// A refusal's text names no configuration, not only the one the command was
+/// about (`ARefusalMustNotCarryTheNameTests`). `scutil` often explains a refusal
+/// by a *different* configuration, the one holding the interface or the one
+/// whose gateway answered, and any configuration named in the diagnostic file
+/// announces an employer or a provider.
 final class ARefusalNamesNoConfigurationTests: XCTestCase {
 
     private let asked = "Contoso Field Office"
@@ -23,7 +20,8 @@ final class ARefusalNamesNoConfigurationTests: XCTestCase {
         let reply = VPNCommandReply.of(.init(status: 0, output: output),
                                        name: name, knownNames: known)
         guard case .refused(let text) = reply else {
-            throw XCTSkip("expected a refusal, got \(reply)")
+            XCTFail("expected a refusal, got \(reply)")
+            throw NSError(domain: "fixture", code: 1, userInfo: [NSLocalizedDescriptionKey: "expected a refusal, got \(reply)"])
         }
         return text
     }
@@ -52,10 +50,9 @@ final class ARefusalNamesNoConfigurationTests: XCTestCase {
     /// of the network configuration store and the rule was written from a text
     /// field, so the two can differ byte for byte while naming one configuration.
     ///
-    /// This passes today because `replacingOccurrences` without `.literal`
-    /// compares canonically — which is a property of Foundation and not of
-    /// anything written here, so it is pinned: adding `.literal` for speed would
-    /// silently put the name back in the file.
+    /// `replacingOccurrences` without `.literal` compares canonically. That is
+    /// Foundation's property, not ours, so it is pinned: `.literal` would put the
+    /// name back in the file.
     func testTheNameIsFoundInEitherNormalization() throws {
         let precomposed = "Ёлка"                    // U+0451
         let decomposed = "Е\u{0308}лка"             // Е + combining diaeresis
@@ -72,12 +69,9 @@ final class ARefusalNamesNoConfigurationTests: XCTestCase {
         XCTAssertFalse(printedPrecomposed.contains(precomposed), "«\(printedPrecomposed)»")
     }
 
-    /// Through the engine, which is what fills the list of names and writes the
-    /// file. Without this the sweep could be perfect and wired to nothing.
+    /// Through the engine, which fills the list of names and writes the file.
     func testTheEngineHandsOverEveryNameItKnows() {
-        HelmLog.shared.setEnabled(true)
-        defer { HelmLog.shared.setEnabled(false); HelmLog.shared.clearTail() }
-        HelmLog.shared.clearTail()
+        tailTheLog()
 
         let runner = FakeRunner()
         runner.listOutput = ["Available network connection services:",
@@ -85,20 +79,19 @@ final class ARefusalNamesNoConfigurationTests: XCTestCase {
                              "* (Connected) 22222222-2222-2222-2222-222222222222 IKEv2 \"\(other)\" [IKEv2]"]
             .joined(separator: "\n")
         runner.replies = [asked: "cannot start \(asked): \(other) holds the interface"]
-        let engine = VPNEngine(settings: VPNSettings(store: NamespacedStore(
-                                    namespace: "vpn", backing: InMemoryKeyValueStore())),
+        let engine = VPNEngine(settings: VPNSettings.inMemory(),
                                runner: runner, apps: FakeApps(),
                                interfaces: FakeInterfaces(), exit: FakeExit(), speed: FakeSpeed(),
                                work: .inline)
         engine.refresh()
 
-        engine.connect(asked)
+        engine.connect(asked, auto: false)
 
-        let lines = HelmLog.shared.recentEntries().filter { $0.category == "vpn" }
-        XCTAssertTrue(lines.contains { $0.message.contains("refused") },
+        let lines = loggedLines("vpn")
+        XCTAssertTrue(lines.contains { $0.contains("refused") },
                       "precondition: the refusal reached the log at all")
-        XCTAssertFalse(lines.contains { $0.message.contains(other) },
+        XCTAssertFalse(lines.contains { $0.contains(other) },
                        "a second configuration is named in the diagnostic file: "
-                       + "\(lines.map(\.message))")
+                       + "\(lines)")
     }
 }

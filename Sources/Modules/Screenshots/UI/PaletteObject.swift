@@ -3,21 +3,18 @@ import HelmUI
 import Module_Screenshots_Engine
 
 /// One object of the editor's palette — the pen, the marker, the pencil, the eraser, the ruler or the spotlight — drawn from the layers of
-/// `PaletteObjects.xcassets`: the body, the tip's silhouette filled with the live ink colour (a template image, so the
+/// `PaletteObjects.xcassets`: the body, the tip's silhouette filled with its own tool's colour (a template image, so the
 /// colour is the palette's and not a recoloured picture), and the tip's highlight over it; the eraser, the ruler and the spotlight have a body only. The artwork carries no
 /// shadow, because macOS drops an SVG filter without a word; the two drop shadows of the source files (down 2 and 4 pt,
 /// blur σ 2 and 4) are two native `.shadow`s here.
 ///
 /// **σ to radius.** The source blur is an SVG `stdDeviation`; a SwiftUI `.shadow` takes the blur *radius*, which this
-/// takes to be twice σ, as a CSS `blur()` is — 4 and 8 pt. What was measured: the designer confirmed radius = 2σ in the
-/// light appearance by photograph against `palette-light@3x.png`; the dark one was compared only by the peak darkness
-/// of the shadow. The opacity is 6 % in light, as the source says; in dark it is 8 %, where the dark source files say
-/// 16 %: the 8 % was set from the designer's photograph against `palette-dark@3x.png`.
+/// takes to be twice σ, as a CSS `blur()` is — 4 and 8 pt. The opacity is 6 % in light, as the source says; in dark it
+/// is 8 %, not the dark source files' 16 %, matched to the designer's photograph.
 ///
 /// The chosen object stands `lift` higher; the palette cuts what hangs below it. The lift is
-/// `HelmMotion.interface` unless `HelmMotion.travels` says the person asked for stillness, and then it is a cut. The
-/// cell is the palette's height and the object hangs from it by the offset its artwork needs, read off the mockup
-/// (`palette-frames/ctx-light.png`) by eye, a pt or two either way.
+/// `HelmMotion.interface` unless `HelmMotion.moves` says the person asked for stillness, and then it is a cut. The
+/// cell is the palette's height and the object hangs from it by the offset its artwork needs, set by eye, a pt or two either way.
 struct PaletteObject: View {
     /// What the object is: a drawing tool's, or the eraser's or the ruler's, which are no `AnnotationTool`: the first is a mode of the
     /// editor and the second a switch.
@@ -33,7 +30,7 @@ struct PaletteObject: View {
     @Environment(\.colorScheme) private var scheme
 
     static let lift: CGFloat = 10
-    /// The cell's width, the one table: 38 is the mockup's `.obj` width — the body's 22 pt and 8 pt of shadow field either side — and
+    /// The cell's width, the one table: 38 is the body's 22 pt and 8 pt of shadow field either side (22 + 8 + 8), and
     /// 51 is the ruler's, whose body is 35 pt across with the same 8 pt of field either side (35 + 8 + 8). No step of the ladder has either.
     static func width(for kind: Kind) -> CGFloat { kind == .ruler ? 51 : 38 }
 
@@ -53,7 +50,7 @@ struct PaletteObject: View {
         }
     }
 
-    /// How far the artwork's canvas hangs below the top of the cell, so that the tips stand at the heights the mockup has.
+    /// How far the artwork's canvas hangs below the top of the cell, which sets each tip's height in the row.
     private var hang: CGFloat {
         switch kind {
         case .eraser, .ruler: 22
@@ -73,7 +70,7 @@ struct PaletteObject: View {
 
     /// Read fresh on each draw, as `HelmMotion` does.
     private var travel: Animation? {
-        HelmMotion.travels(reduceMotion: HelmMotion.reduceMotion) ? HelmMotion.interface : nil
+        HelmMotion.moves(reduceMotion: HelmMotion.reduceMotion) ? HelmMotion.interface : nil
     }
 
     var body: some View {

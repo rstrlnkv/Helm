@@ -1,13 +1,13 @@
 import Foundation
 import HelmRuntime
+import HelmTestSupport
 import XCTest
 @testable import Module_KeepAwake_Engine
 
-/// The nudge tells the rest of the app it was Helm, and nothing held it.
+/// The nudge tells the rest of the app it was Helm.
 ///
-/// Moving the pointer resets the system idle counter — measured in the engine's
-/// own comment at 284,97 s to 0,30 s — and this module's default interval is
-/// five minutes, which is exactly `ScanSchedule.idleThreshold`. So anything
+/// Moving the pointer resets the system idle counter, and this module's default
+/// interval is five minutes, which is exactly `ScanSchedule.idleThreshold`. So anything
 /// deciding "has the person left" from that counter alone finds the Mac
 /// permanently busy, and **no background scan ever runs** for anybody with this
 /// switch on. `ScanCoordinator` subtracts what it hears on
@@ -15,9 +15,8 @@ import XCTest
 /// posts it.
 ///
 /// Three parts in three targets — the name in `HelmRuntime`, the post here, the
-/// listener in `HelmApp` — and no test touched any of them. The failure is
-/// silent in the worst way: Keep Awake goes on working perfectly, and a
-/// different module quietly stops.
+/// listener in `HelmApp`. The failure is silent: Keep Awake goes on working
+/// perfectly, and a different module quietly stops.
 final class PointerNudgeIsAnnouncedTests: XCTestCase {
 
     private var backing: InMemoryKeyValueStore!
@@ -38,12 +37,7 @@ final class PointerNudgeIsAnnouncedTests: XCTestCase {
         pointer.bounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
         clock = FakeClock()
         store.set(true, for: "jiggleEnabled")
-        engine = KeepAwakeEngine(settings: settings, store: store,
-                                 assertions: FakeAssertions(),
-                                 displayInfo: FakeDisplayInfo(),
-                                 displayObserver: FakeDisplayObserver(),
-                                 power: FakePower(), apps: FakeApps(),
-                                 pointer: pointer, clamshell: FakeClamshell(), clock: clock)
+        engine = fakeEngine(settings: settings, store: store, pointer: pointer, clock: clock)
     }
 
     /// Fires the jiggle timer once, at the interval the settings ask for.
@@ -54,15 +48,15 @@ final class PointerNudgeIsAnnouncedTests: XCTestCase {
     }
 
     func testAJiggleAnnouncesItself() {
-        var heard = 0
+        let heard = LockedCount()
         let token = NotificationCenter.default.addObserver(
-            forName: .helmPointerNudged, object: nil, queue: nil) { _ in heard += 1 }
+            forName: .helmPointerNudged, object: nil, queue: nil) { _ in heard.bump() }
         defer { NotificationCenter.default.removeObserver(token) }
 
         jiggleOnce()
 
         XCTAssertEqual(pointer.moved.count, 1, "precondition: the pointer was actually moved")
-        XCTAssertEqual(heard, 1,
+        XCTAssertEqual(heard.value, 1,
                        "the pointer moved and nothing was told — every background scan in "
                        + "the app now sees a Mac that is never idle")
     }
@@ -72,28 +66,28 @@ final class PointerNudgeIsAnnouncedTests: XCTestCase {
     /// `ScanCoordinator` discount idleness that Helm never disturbed.
     func testNothingIsAnnouncedWhenThereIsNoMoveToMake() {
         pointer.bounds = nil          // no screen contains the pointer
-        var heard = 0
+        let heard = LockedCount()
         let token = NotificationCenter.default.addObserver(
-            forName: .helmPointerNudged, object: nil, queue: nil) { _ in heard += 1 }
+            forName: .helmPointerNudged, object: nil, queue: nil) { _ in heard.bump() }
         defer { NotificationCenter.default.removeObserver(token) }
 
         jiggleOnce()
 
         XCTAssertTrue(pointer.moved.isEmpty, "precondition: there was no move to make")
-        XCTAssertEqual(heard, 0, "a nudge was announced that never happened")
+        XCTAssertEqual(heard.value, 0, "a nudge was announced that never happened")
     }
 
     /// And it is not announced when the feature is off, which is its default.
     func testAJiggleThatIsSwitchedOffAnnouncesNothing() {
         store.set(false, for: "jiggleEnabled")
-        var heard = 0
+        let heard = LockedCount()
         let token = NotificationCenter.default.addObserver(
-            forName: .helmPointerNudged, object: nil, queue: nil) { _ in heard += 1 }
+            forName: .helmPointerNudged, object: nil, queue: nil) { _ in heard.bump() }
         defer { NotificationCenter.default.removeObserver(token) }
 
         jiggleOnce()
 
         XCTAssertTrue(pointer.moved.isEmpty)
-        XCTAssertEqual(heard, 0)
+        XCTAssertEqual(heard.value, 0)
     }
 }

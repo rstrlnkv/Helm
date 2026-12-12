@@ -7,12 +7,10 @@ import HelmRuntime
 /// Whether a per-app rule may act on the instance that is actually running.
 ///
 /// **A bundle identifier is a claim, not an identity.** `RunningApps` reports
-/// `CFBundleIdentifier`, which is a string in a plist any file can carry, and the
-/// rules acted on it alone: a bundle anybody can build, carrying a mapped
-/// identifier, raised a tunnel by launching and took it down by quitting. The
-/// teardown was then booked as `.disconnected` — a rule doing as it was asked —
-/// which also cleared the books that let the *later* real absence be reported as a
-/// drop, so the person was not told either time.
+/// `CFBundleIdentifier`, which is a string in a plist any file can carry. Acted
+/// on alone, a bundle anybody can build could raise a tunnel by launching and
+/// take it down by quitting, booked as a rule doing as asked, so the person
+/// would not be told.
 ///
 /// The check happens at **launch** and the quit is refused by consequence:
 /// `VPNAutoConnectCore` only undoes launches it recorded, and at quit time there
@@ -21,9 +19,8 @@ import HelmRuntime
 /// identifier can stop the *real* app's rule from firing, which is a nuisance in
 /// the safe direction and not a way to move somebody's traffic.
 ///
-/// A verdict rather than a `Bool`: the log line and the settings row each have to
-/// say which refusal this was, and «the rule did nothing» with no reason is the
-/// failure ARCHITECTURE.md § VPN was written about.
+/// A verdict rather than a `Bool`: the log line has to say which refusal this
+/// was (Architecture/VPN.md).
 public enum VPNRuleTrust {
 
     /// Exhaustive, and switched over without a `default` wherever it is read: a
@@ -32,9 +29,9 @@ public enum VPNRuleTrust {
     public enum Verdict: String, Equatable, Sendable {
         /// The running instance is signed as the app the person picked.
         case act
-        /// The rule predates identities. It refuses, and the row asks for the app
-        /// to be chosen again — which records the identity and disturbs nothing
-        /// else about the rule.
+        /// The rule carries no identity. It refuses; choosing the app again in the
+        /// rules popover records the identity and disturbs nothing else about the
+        /// rule.
         case noIdentityRecorded
         /// The app the person picked carries no signature to bind to. Kept,
         /// because they asked for it, and inert, because an unsigned bundle's
@@ -49,12 +46,33 @@ public enum VPNRuleTrust {
 
     /// - Parameter running: the identity of the instance carrying the rule's
     ///   bundle identifier, or nil when there is nothing to read. The two
-    ///   rule-level verdicts do not depend on it, which is what lets the settings
-    ///   page ask this same function with `nil`.
-    public static func judge(rule: VPNAppRule, running: CodeIdentity?) -> Verdict {
-        guard let recorded = rule.identity else { return .noIdentityRecorded }
-        guard recorded.isVerifiable else { return .appNotSigned }
+    ///   rule-level verdicts do not depend on it. The engine, at a launch, is
+    ///   the only caller.
+    static func judge(rule: VPNAppRule, running: CodeIdentity?) -> Verdict {
+        let recorded: CodeIdentity
+        switch bound(rule) {
+        case .refused(let verdict): return verdict
+        case .identity(let identity): recorded = identity
+        }
         guard let running, running.isVerifiable else { return .runningInstanceUnreadable }
         return running == recorded ? .act : .mismatch
+    }
+
+    /// The refusal that stands before anything is running: `.noIdentityRecorded` or
+    /// `.appNotSigned`, nil when the rule may yet act. **`judge` asks this first, and
+    /// the engine publishes it** (`StatePayload.ruleRefusals`), so the rules popover's
+    /// note and the log line of a launch that did nothing come from one expression.
+    static func refusal(of rule: VPNAppRule) -> Verdict? {
+        if case .refused(let verdict) = bound(rule) { return verdict }
+        return nil
+    }
+
+    /// The identity the rule is bound to, or the refusal that stands before anything
+    /// runs: the one place that unwraps it and the one place that refuses.
+    private enum Bound { case identity(CodeIdentity), refused(Verdict) }
+
+    private static func bound(_ rule: VPNAppRule) -> Bound {
+        guard let recorded = rule.identity else { return .refused(.noIdentityRecorded) }
+        return recorded.isVerifiable ? .identity(recorded) : .refused(.appNotSigned)
     }
 }

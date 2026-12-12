@@ -1,4 +1,3 @@
-import Foundation
 import HelmRuntime
 import HelmUI
 
@@ -23,20 +22,21 @@ enum SidebarLayoutStore {
     /// somebody happens to rearrange something.
     static func read(from store: NamespacedStore,
                      registry: [(String, ModuleCategory)]) -> SidebarLayout {
-        let stored = store.data(key).flatMap {
-            try? JSONDecoder().decode(SidebarLayout.self, from: $0)
-        }
-        // No layout yet: seed, then honour the flat order the person may have
-        // arranged before sections existed. Dropping it would be the upgrade
-        // rearranging their sidebar for them. Once a layout exists the flat key
-        // is history and is not consulted again.
+        let stored = store.readJSON(SidebarLayout.self, for: key)
+        // No layout yet: seed, then honour a flat order the person may have
+        // stored under the older key, so an upgrade does not rearrange their
+        // sidebar. Once a layout exists the flat key is not consulted again.
         let base = stored ?? migrated(from: store.stringArray("moduleOrder"), registry: registry)
         return base.reconciled(with: registry)
     }
 
+    /// The person's layout as the app's own store and registry hold it.
+    static func current() -> SidebarLayout {
+        read(from: AppSettings.store, registry: registry())
+    }
+
     static func write(_ layout: SidebarLayout, to store: NamespacedStore) {
-        guard let data = try? JSONEncoder().encode(layout) else { return }
-        store.set(data, for: key)
+        store.writeJSON(layout, for: key)
     }
 
     /// The seeded arrangement, with each section's modules put in the order the

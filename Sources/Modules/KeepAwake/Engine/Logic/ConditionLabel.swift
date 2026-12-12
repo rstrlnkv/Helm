@@ -10,11 +10,9 @@ import Foundation
 /// before what their hardware happens to be doing.
 ///
 /// No names anywhere — these are enum cases, not the app or display a rule names,
-/// so the line satisfies the rule that the log carries no names by construction.
+/// so the line carries no names by construction.
 enum ConditionLabel {
 
-    /// The fixed order. Adding a case to `ActiveCondition` without adding it here
-    /// is caught by `ConditionLabelTests`, which walks `allCases`.
     private static let order: [(ActiveCondition, String)] = [
         (.manual, "manual"),
         (.timer, "timer"),

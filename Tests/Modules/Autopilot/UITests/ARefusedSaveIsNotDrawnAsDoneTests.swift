@@ -1,42 +1,26 @@
-import HelmContract
 import HelmRuntime
-import HelmUI
 import XCTest
-import Module_Autopilot_Engine
+@testable import Module_Autopilot_Engine
 @testable import Module_Autopilot_UI
 
 /// **The rule set can stop being Helm's while the page is open, and nothing
-/// tells the page.**
+/// tells the page.** The rules are JSON in a plist any process running as the
+/// user can rewrite, and `SealedRules.write` refuses to save over a set it did
+/// not write, so a save can be turned down at any moment by something the page
+/// never saw happen.
 ///
-/// The refusal is a live external fact: the rules are JSON in a plist any
-/// process running as this user can rewrite, and `SealedRules.write` refuses to
-/// save over a set it did not write — deliberately, because «the refusal must
-/// not be the thing that destroys the rules». So a save can be turned down at
-/// any moment by something the page never saw happen.
-///
-/// What the page has instead is `refusal`, read once at load and consulted by
-/// `save()` as `guard refusal == nil`, which is CLAUDE.md's family by name: a
-/// local flag standing in for a live external fact, with no reverse channel from
-/// the port that knows. And there is no channel to have: `AutopilotEvent` has
-/// exactly one case, `history`; `AutopilotCommand.setFolders` is answered with
-/// `Data()` whether the write landed or was refused, so even the two save paths
-/// that *are* `async` and awaited cannot learn; and nothing re-reads the status
-/// after a write.
-///
-/// The result is the one thing a settings page must never do: show somebody
-/// their own configuration as saved when the engine dropped it. Every later edit
-/// is refused too, silently, for as long as the page stays open — and the card
-/// that offers the one way out (`discardRefusedRules`) is on the screen the page
-/// is not drawing.
-///
-/// The module already has the shape of the answer and uses it one method away:
-/// `discardRefusedRules()` sends and then `await load()`s. This is the same
-/// gesture on the write path.
+/// `refusal` is a local flag standing in for that live fact
+/// (Architecture/ModulePattern.md § Ports and logic), and `AutopilotWork.save`
+/// answers nothing whether the write landed or was refused. So the page asks
+/// again after every write, as `discardRefusedRules()` does; otherwise it would
+/// draw somebody's configuration as saved when the engine dropped it, refuse
+/// every later edit in silence, and keep the card that offers the way out off
+/// the screen.
 @MainActor
 final class ARefusedSaveIsNotDrawnAsDoneTests: XCTestCase {
 
-    private func model(on wire: AutopilotWire) -> AutopilotViewModel {
-        AutopilotViewModel(vm: ModuleViewModel(transport: wire),
+    private func model(on work: FakeAutopilotWork) -> AutopilotViewModel {
+        AutopilotViewModel(work: work, historyChanges: AsyncStream { _ in },
                            presetFolders: FakePresetFolders([:]),
                            home: NSHomeDirectory())
     }
@@ -51,51 +35,43 @@ final class ARefusedSaveIsNotDrawnAsDoneTests: XCTestCase {
                       enabled: true, rules: [], depth: 1)
     }
 
-    /// The control, and it has to come first: this same gesture over a rule set
-    /// the engine accepts hands the rule over and leaves the page on the folder
-    /// list, so the assertion below is about a page that would otherwise stay
-    /// there.
-    ///
-    /// Asserted on **what was sent** rather than on what the page lists
-    /// afterwards. `AutopilotWire` records a save without applying it, which is
-    /// a state the real engine cannot be in — it accepted the write, so its next
-    /// `folders` holds it — and a control resting on that echo would fail for
-    /// the fake's reasons the moment the page learned to re-read after a write.
+    /// The control, first: the same gesture over a rule set the engine accepts
+    /// hands the rule over and leaves the page on the folder list. Asserted on
+    /// **what was sent**, not on what the page lists afterwards: the page
+    /// re-reads after a write, and `FakeAutopilotWork` applies a save it was not
+    /// refused, so the list is the fake's echo rather than evidence of the page.
     func testARuleSavedOverARuleSetTheEngineAcceptsIsHandedOver() async {
-        let wire = AutopilotWire()
-        let rvm = model(on: wire)
-        await rvm.firstLoad?.value
+        let work = FakeAutopilotWork()
+        let rvm = model(on: work)
+        await rvm.appear()
 
         await rvm.save(rule, in: folder)
 
-        XCTAssertEqual(wire.saved.last?.count, 1, "the premise: the folder was sent")
-        XCTAssertEqual(wire.saved.last?.first?.rules.map(\.id), ["r"],
+        XCTAssertEqual(work.saved.last?.count, 1, "the premise: the folder was sent")
+        XCTAssertEqual(work.saved.last?.first?.rules.map(\.id), ["r"],
                        "the premise: with the rule in it")
         XCTAssertNotEqual(rvm.screen, .rulesRefused(.tampered),
                           "a page whose save was taken must not draw the refusal")
     }
 
-    /// And the same gesture when the engine refused it.
-    ///
-    /// The engine's half is `ARefusedRuleSetIsNotOverwrittenTests`: the write is
-    /// turned down and the stored rules survive. This is the half a person sees
-    /// — and what they see is the folder they just added, listed, on a page that
-    /// still believes the rules are running.
+    /// The same gesture when the engine refused it draws the refusal. The
+    /// engine's half, the stored rules surviving, is
+    /// `ARefusedRuleSetIsNotOverwrittenTests`.
     func testAPageWhoseSaveWasRefusedDoesNotGoOnDrawingItAsSaved() async {
-        let wire = AutopilotWire()
-        let rvm = model(on: wire)
-        await rvm.firstLoad?.value
+        let work = FakeAutopilotWork()
+        let rvm = model(on: work)
+        await rvm.appear()
         XCTAssertNil(rvm.refusal, "the premise: the page opened on a rule set that was running")
 
         // Something rewrites the plist while the page is open. From here the
         // engine refuses every write and hands out `[]` — the same two answers
         // `SealedRules` gives for a rule set it did not write.
-        wire.answers(AutopilotStatus(refusal: .tampered))
-        wire.holds([WatchedFolder]())
+        work.answers(AutopilotStatus(refusal: .tampered))
+        work.holds([WatchedFolder]())
 
         await rvm.save(rule, in: folder)
 
-        XCTAssertTrue(wire.commands.contains(.setFolders),
+        XCTAssertTrue(work.calls.contains("save"),
                       "the premise: the page did send the save that was refused")
         XCTAssertEqual(rvm.screen, .rulesRefused(.tampered), """
             the page is still drawing the folder list after a write the engine refused, so \
@@ -105,25 +81,20 @@ final class ARefusedSaveIsNotDrawnAsDoneTests: XCTestCase {
             """)
     }
 
-    /// The mechanism behind it, stated separately so the finding above cannot be
-    /// read as being about one gesture: after a write, the page asks nothing.
-    ///
-    /// A refusal is a fact about the store, and the only thing that ever reports
-    /// it is `AutopilotCommand.status` — which the page sends when it loads and
-    /// never again on this path. `discardRefusedRules()` is the counter-example
-    /// in the same file: it sends, then loads.
+    /// After any write the page asks `AutopilotWork.readStatus`, the only thing
+    /// that reports a refusal, so the test above is not about one gesture.
     func testAWriteIsNeverFollowedByAskingWhatBecameOfIt() async {
-        let wire = AutopilotWire()
-        let rvm = model(on: wire)
-        await rvm.firstLoad?.value
+        let work = FakeAutopilotWork()
+        let rvm = model(on: work)
+        await rvm.appear()
 
         await rvm.save(rule, in: folder)
-        let afterTheSave = wire.commands.drop { $0 != .setFolders }
+        let afterTheSave = work.calls.drop { $0 != "save" }
 
-        XCTAssertTrue(afterTheSave.contains(.status), """
+        XCTAssertTrue(afterTheSave.contains("readStatus"), """
             nothing after the write asks the engine what it did with it — \(Array(afterTheSave)) \
-            — and the engine answers setFolders with empty Data whether it saved or refused, so \
-            there is nothing in the reply either
+            — and the engine's save answers nothing whether it saved or refused, so \
+            there is nothing in the answer either
             """)
     }
 }

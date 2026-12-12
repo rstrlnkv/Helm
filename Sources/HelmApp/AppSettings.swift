@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import HelmRuntime
 import HelmUI
+import Module_Disk_UI
 
 extension Notification.Name {
     /// Posted when the host menu-bar icon style changes so the status item redraws.
@@ -10,20 +11,14 @@ extension Notification.Name {
     /// every read, so what needs telling is not the values but the views: a
     /// window already drawn keeps whatever it built.
     static let helmLanguageChanged = Notification.Name("helmLanguageChanged")
-    /// Posted when `AppSettings.alwaysCollapseSearch` changes, so
-    /// `SettingsToolbar` rests every bar's search field again. Declared here
-    /// rather than beside `helmPageBarStyleChanged` in `HelmUI`: nothing
-    /// outside the host listens for it.
-    static let helmAlwaysCollapseSearchChanged = Notification.Name("helmAlwaysCollapseSearchChanged")
 }
 
 /// App-level (not per-module) settings, e.g. the menu-bar icon shape.
 @MainActor enum AppSettings {
     /// The literal stays a literal, and `StoreNamespacesAreModuleIdsTests` says
-    /// why: it is the host's own namespace, it names no module, and it is the
-    /// one place that scan has left to find. A migration that needs the same
-    /// namespace over another store asks this one for it (`over(_:)`) rather
-    /// than spelling «app» a second time.
+    /// why: it is the host's own namespace and names no module. A migration
+    /// that needs the same namespace over another store asks this one for it
+    /// (`over(_:)`) rather than spelling «app» a second time.
     static let store = NamespacedStore(namespace: "app", backing: UserDefaults.standard)
 
     /// Light, dark, or the system's choice. Applied to `NSApp`, which covers
@@ -36,74 +31,114 @@ extension Notification.Name {
         }
     }
 
-    /// Whether the sidebar draws each module on its own colour or as a plain
-    /// glyph. Defaulted through `SidebarStyle(stored:)` rather than a literal
-    /// here, so the fallback for an unknown value is written once and tested
-    /// once — see `SidebarStyleTests`.
-    static var sidebarStyle: SidebarStyle {
-        get { SidebarStyle(stored: store.string(SidebarStyle.storageKey, default: "")) }
-        set {
-            store.set(newValue.rawValue, for: SidebarStyle.storageKey)
-            NotificationCenter.default.post(name: .helmSidebarStyleChanged, object: nil)
-        }
+    /// The stored look of the window's bar (`HelmBarAppearance`): flat unless Liquid Glass is stored. 
+    /// Nothing unattended reads it, so it is not sealed; the two functions
+    /// take the store the property hands them.
+    static var barAppearance: HelmBarAppearance {
+        get { barAppearance(in: store) }
+        set { setBarAppearance(newValue, in: store) }
     }
 
-    /// How the switchers in the settings window's toolbar label their segments
-    /// (`ToolbarSwitcherStyle`), chosen from the toolbar's own right-click
-    /// menu (`SettingsToolbar.barMenuItems`). One answer for every page: a
-    /// switcher that read as words on one page and as glyphs on the next
-    /// would be two controls.
-    static var toolbarSwitcherStyle: ToolbarSwitcherStyle {
-        get { ToolbarSwitcherStyle(stored: store.string(ToolbarSwitcherStyle.storageKey, default: "")) }
-        set {
-            store.set(newValue.rawValue, for: ToolbarSwitcherStyle.storageKey)
-            NotificationCenter.default.post(name: .helmToolbarSwitcherStyleChanged, object: nil)
-        }
+    static func barAppearance(in store: NamespacedStore) -> HelmBarAppearance {
+        HelmBarAppearance(stored: store.string(HelmBarAppearance.storageKey, default: ""))
     }
 
-    /// Which of the two shapes the page header takes in the window's toolbar
-    /// (`PageBarStyle`) — a real setting now, and no longer gated to dev
-    /// builds: the owner has chosen `moduleName`'s shape (the plate and name
-    /// at the toolbar's leading edge) for the shipping layout, and
-    /// `PageBarStyle.init(stored:)` defaults an empty store to it, so this
-    /// answers `moduleName` on every Mac that has never touched the row. The
-    /// other shape stays reachable — a Mac that already has `windowTitle`
-    /// written keeps reading it, and the two drafts are still what
-    /// `GeneralSettingsPage`'s picker offers, in Appearance rather than in the
-    /// developer section it used to sit in.
+    static func setBarAppearance(_ value: HelmBarAppearance, in store: NamespacedStore) {
+        store.set(value.rawValue, for: HelmBarAppearance.storageKey)
+        NotificationCenter.default.post(name: .helmBarAppearanceChanged, object: nil)
+    }
+
+    /// How the header row names its page (`PageBarStyle`): with its plate unless Without Icon is stored.
+    /// Nothing unattended reads it, so it is not sealed. A write equal to the stored value is refused, so
+    /// nothing is posted for it.
     static var pageBarStyle: PageBarStyle {
-        get { PageBarStyle(stored: store.string(PageBarStyle.storageKey, default: "")) }
-        set {
-            store.set(newValue.rawValue, for: PageBarStyle.storageKey)
-            NotificationCenter.default.post(name: .helmPageBarStyleChanged, object: nil)
-        }
+        get { pageBarStyle(in: store) }
+        set { setPageBarStyle(newValue, in: store) }
     }
 
-    /// **Whether the settings window's search rests as AppKit's magnifier at
-    /// every width**, rather than as a field wherever the bar has room for
-    /// one — chosen from the toolbar's own right-click menu
-    /// (`SettingsToolbar.barMenuItems`). Off unless somebody turns it on, so
-    /// a Mac that never opens that menu keeps today's bar. A `Bool` is bounded
-    /// by its type, and nothing unattended reads it, so it is not sealed.
-    /// "Always" means "whenever the field is empty and nobody is editing it":
-    /// a query left in the field keeps it open (`SettingsToolbar.restSearch`).
+    static func pageBarStyle(in store: NamespacedStore) -> PageBarStyle {
+        PageBarStyle(stored: store.string(PageBarStyle.storageKey, default: ""))
+    }
+
+    static func setPageBarStyle(_ value: PageBarStyle, in store: NamespacedStore) {
+        guard value != pageBarStyle(in: store) else { return }
+        store.set(value.rawValue, for: PageBarStyle.storageKey)
+        NotificationCenter.default.post(name: .helmHeaderChoicesChanged, object: nil)
+    }
+
+    /// How the header row's tabs are labelled (`HeaderTabLabels`): by text unless another is stored.
+    /// Nothing unattended reads it, so it is not sealed; writes equal to the stored value are refused.
+    static var tabLabels: HeaderTabLabels {
+        get { tabLabels(in: store) }
+        set { setTabLabels(newValue, in: store) }
+    }
+
+    static func tabLabels(in store: NamespacedStore) -> HeaderTabLabels {
+        HeaderTabLabels(stored: store.string(HeaderTabLabels.storageKey, default: ""))
+    }
+
+    static func setTabLabels(_ value: HeaderTabLabels, in store: NamespacedStore) {
+        guard value != tabLabels(in: store) else { return }
+        store.set(value.rawValue, for: HeaderTabLabels.storageKey)
+        NotificationCenter.default.post(name: .helmHeaderChoicesChanged, object: nil)
+    }
+
+    /// Whether the header search starts as a magnifier even when the pane has room for an inline field.
+    /// On unless somebody turns it off in the row's right-click menu (`HeaderBarMenu`). Nothing unattended reads
+    /// it, so it is not sealed. A write equal to the value read posts nothing. The key stays here for
+    /// `ObsoleteDefaultsTests`' scan.
     static var alwaysCollapseSearch: Bool {
-        get { store.bool("alwaysCollapseSearch", default: false) }
-        set {
-            store.set(newValue, for: "alwaysCollapseSearch")
-            NotificationCenter.default.post(name: .helmAlwaysCollapseSearchChanged, object: nil)
-        }
+        get { alwaysCollapseSearch(in: store) }
+        set { setAlwaysCollapseSearch(newValue, in: store) }
+    }
+
+    static func alwaysCollapseSearch(in store: NamespacedStore) -> Bool {
+        store.bool("alwaysCollapseSearch", default: HelmHeaderChoices.standard.collapseSearch)
+    }
+
+    static func setAlwaysCollapseSearch(_ value: Bool, in store: NamespacedStore) {
+        guard value != alwaysCollapseSearch(in: store) else { return }
+        store.set(value, for: "alwaysCollapseSearch")
+        NotificationCenter.default.post(name: .helmHeaderChoicesChanged, object: nil)
+    }
+
+    /// The three choices as the header row reads them.
+    static var headerChoices: HelmHeaderChoices {
+        HelmHeaderChoices(pageBar: pageBarStyle, tabLabels: tabLabels,
+                          collapseSearch: alwaysCollapseSearch)
+    }
+
+    /// **Whether the settings window's sidebar is folded to the rail**, as a person last left it
+    /// (`SettingsShellViewController.flipSidebar`). A stored string, or a number other than 0 and 1, reads as
+    /// expanded; a stored number 1 reads as folded. Read once, when a window is built, and nothing unattended reads it, so it is not
+    /// sealed; the two functions take the store `SettingsShellViewController` holds (`AppSettings.store`).
+    static func sidebarCollapsed(in store: NamespacedStore) -> Bool {
+        store.bool("sidebarCollapsed", default: false)
+    }
+
+    static func setSidebarCollapsed(_ value: Bool, in store: NamespacedStore) {
+        store.set(value, for: "sidebarCollapsed")
+    }
+
+    static func sidebarWidth(in store: NamespacedStore) -> CGFloat {
+        let value = CGFloat(store.double("sidebarWidth", default: Double(ShellGeometry.defaultSidebarWidth)))
+        return value.clampedIfFinite(to: ShellGeometry.sidebarWidthRange) ?? ShellGeometry.defaultSidebarWidth
+    }
+
+    static func setSidebarWidth(_ width: CGFloat, in store: NamespacedStore) {
+        guard let width = width.clampedIfFinite(to: ShellGeometry.sidebarWidthRange),
+              width != sidebarWidth(in: store) else { return }
+        store.set(Double(width), for: "sidebarWidth")
     }
 
     /// The language the interface is drawn in, or nil for the Mac's own.
     ///
     /// **Dev builds only** — `AppBuild.isDev` gates the row that writes it, and
-    /// `apply()` below refuses to read a stored value on any other build, so a
+    /// `applyStoredLanguage()` below refuses to read a stored value on any other build, so a
     /// beta that once ran a dev build cannot come up in Japanese.
     ///
     /// It exists because checking a translation against the running app
-    /// otherwise costs a logout: eight languages, and the only way to see the
-    /// seventh was to change the Mac's own preference and start again.
+    /// otherwise costs changing the Mac's own preference and a logout.
     static var language: AppLanguage? {
         get { AppLanguage.override }
         set {
@@ -129,7 +164,7 @@ extension Notification.Name {
     }
 
     /// nil = follow the build type (dev builds log, stable builds don't);
-    /// true/false = the user overrode it in Diagnostics.
+    /// true/false = the user overrode it in the Log page's toolbar menu.
     static var loggingOverride: Bool? {
         get {
             // -1 = follow the build type, 0/1 = explicit user choice.
@@ -143,10 +178,10 @@ extension Notification.Name {
 
     /// What is off before anybody has said anything.
     ///
-    /// Declared once because three readers want it: the getter's own "nothing
-    /// stored" answer, the consent section on the General page, and the tests
-    /// that hold the two together.
-    static let defaultDisabledScans: Set<String> = ["disk"]
+    /// Declared once because two readers want it: the getter's own "nothing
+    /// stored" answer (the warm read that never waits for the keychain goes
+    /// through the getter), and the tests that hold them together.
+    static let defaultDisabledScans: Set<String> = [DiskDescriptor.id.rawValue]
 
     /// Background scans the person switched off, by module id.
     ///
@@ -155,7 +190,7 @@ extension Notification.Name {
     /// enable flags use.
     ///
     /// Disk starts in it. The other two answer a question the person asked by
-    /// installing the module; Disk builds and refreshes an 8 MB index of every
+    /// installing the module; Disk builds and refreshes an index of every
     /// filename on the volume, on machines whose owner never ran a disk scan.
     ///
     /// **Sealed, because it decides whether an unattended reader reads at all.**
@@ -167,12 +202,9 @@ extension Notification.Name {
     static var disabledScans: Set<String> {
         get {
             guard let stored = store.object("disabledScans") as? [String] else {
-                // Nothing stored, and this is where the seal's one door used to
-                // stand open: `.adopt` is granted while the keychain item does
-                // not exist, and returning here never created it. So no
-                // installation ever spent its own first use, and the first value
-                // the app saw — `defaults write com.helm.app disabledScans
-                // -array`, a full-volume walk switched on unattended — was
+                // Nothing stored: create the key now, or `.adopt` would stay
+                // granted and the first value written from outside (a
+                // full-volume walk switched on with `defaults write`) would be
                 // adopted and sealed as Helm's own. Day one is Helm's.
                 scanGuard.establishKey()
                 return defaultDisabledScans
@@ -208,10 +240,9 @@ extension Notification.Name {
     /// **The getter above cannot be read from the thread that draws**, and this
     /// type is `@MainActor`, so every reader of it is on that thread. Verifying
     /// the seal needs the key, the key comes from the login keychain, and on an
-    /// ad-hoc build a keychain read is a modal authorization dialog: measured on
-    /// the owner's Mac as `HelmApp_2026-08-19-235500_MacBook.hang`, 19,09 s of a
-    /// settings window that could not answer a mouse-up while `warmKey()` sat in
-    /// securityd (`SealKeyCache` § Two locks has the other half of that story).
+    /// ad-hoc build a keychain read is a modal authorization dialog that holds
+    /// the thread until answered (`SealKeyCache`'s doc comment has the locking
+    /// side of it).
     ///
     /// Nil is **«not yet»**, a third answer beside `.sealed` and `.broken`, and
     /// the screens hold it as `Set<String>?` for exactly that reason: an empty
@@ -244,10 +275,9 @@ extension Notification.Name {
     ///
     /// Behind `SettingsSealKey.overScanSettings`, so the keychain is asked once for the
     /// whole process rather than once per verdict: the getter above is read on
-    /// every coordinator tick and, until 2026-08-15, inside the settings
-    /// window's own construction — where the round trip is a modal
-    /// authorization dialog on every ad-hoc build. `warmKey()` is how a screen
-    /// pays for it off the main thread before it needs the answer.
+    /// every coordinator tick, and the round trip is a modal authorization
+    /// dialog on an ad-hoc build. `warmKey()` is how a screen pays for it off
+    /// the main thread before it needs the answer.
     ///
     /// **Shared with the duplicate finder's guard, rather than a cache of its
     /// own.** It is the same item, and a cache serialises only the callers that
@@ -255,11 +285,9 @@ extension Notification.Name {
     /// is a second dialog for anyone who answers the first with "Allow".
     static var scanGuard = SettingGuard(keys: SettingsSealKey.overScanSettings)
 
-    /// When each background scan last **completed** — came back with a report.
-    ///
-    /// The comment used to say this while the coordinator wrote it at the start
-    /// of every attempt, which is what made the day's second run unreachable:
-    /// see `lastScanAttemptAt`.
+    /// When each background scan last **completed**, with a report. Never
+    /// written for an attempt (`lastScanAttemptAt`), or the day's second run
+    /// could never come.
     static var lastScanAt: [String: Date] {
         get { store.doubleTable("lastScanAt").mapValues(Date.init(timeIntervalSince1970:)) }
         set { store.set(newValue.mapValues(\.timeIntervalSince1970), for: "lastScanAt") }
@@ -294,54 +322,14 @@ extension Notification.Name {
     }
 
     /// The three buttons at the foot of the panel, each its own switch.
-    /// `PanelFooterSetting` holds their keys, their default and the migration
-    /// out of the one key they spent a build folded into.
-    static var showSettingsButton: Bool {
-        get { PanelFooterSetting.shows(.settings, in: store) }
-        set { show(.settings, newValue) }
+    /// `PanelFooterSetting` holds their keys and their default.
+    static func shows(_ button: PanelFooterSetting.Button) -> Bool {
+        PanelFooterSetting.shows(button, in: store)
     }
 
-    static var showPanelEditButton: Bool {
-        get { PanelFooterSetting.shows(.edit, in: store) }
-        set { show(.edit, newValue) }
-    }
-
-    static var showQuitButton: Bool {
-        get { PanelFooterSetting.shows(.quit, in: store) }
-        set { show(.quit, newValue) }
-    }
-
-    private static func show(_ button: PanelFooterSetting.Button, _ on: Bool) {
+    static func setShows(_ button: PanelFooterSetting.Button, _ on: Bool) {
         store.set(on, for: button.rawValue)
         NotificationCenter.default.post(name: .helmMenuBarStyleChanged, object: nil)
-    }
-
-    /// How the panel's tabs are labelled. App-wide rather than per tab: it is a
-    /// question about the strip, and a strip where one tab shows a word and the
-    /// next shows a symbol is not a strip. `TabStripFit` turns the answer into
-    /// what a tab actually wears, which is not always the same thing.
-    static var tabLabelStyle: TabLabelStyle {
-        get { TabLabelStyle(stored: store.string("tabLabelStyle", default: "")) }
-        set {
-            store.set(newValue.rawValue, for: "tabLabelStyle")
-            NotificationCenter.default.post(name: .helmMenuBarStyleChanged, object: nil)
-        }
-    }
-
-    /// Reads what the retired keys still have to say, then lets them go.
-    ///
-    /// **One function because the order is the whole of it.** The unfold reads
-    /// `showPanelFooter`, which `ObsoleteDefaults` is about to delete, so a purge
-    /// that ran first would hand every panel the default instead of the
-    /// arrangement its owner chose — and two calls at the call site is an
-    /// ordering somebody has to remember. There is nothing to remember here.
-    ///
-    /// **The store is a parameter, never a default.** A forgetful call taking
-    /// `UserDefaults.standard` would make every test of this an edit of the
-    /// settings the test is about.
-    static func migrateAndPurge(in backing: KeyValueStore) {
-        PanelFooterSetting.restore(in: store.over(backing))
-        ObsoleteDefaults.purge(from: backing)
     }
 
     /// The shape Helm wears in the menu bar. Typed, so the fallback for a value
@@ -354,13 +342,8 @@ extension Notification.Name {
         }
     }
 
-    /// The same, and it is the reason this one is typed too. It read
-    /// `default: "small"` here while `MenuBarIconSize(stored:)` fell back to
-    /// `.extraSmall`: 15 pt and «L» against 13 pt and «M», two defaults for one
-    /// setting. Nobody saw it, because the only reader always passed a non-empty
-    /// string — and the next person to follow `sidebarStyle`'s pattern, which is
-    /// written one property above, would have moved everybody from L to M
-    /// without touching a number. The answer is `MenuBarIconSize`'s, once.
+    /// The same: typed, so the default is `MenuBarIconSize`'s and there is no
+    /// second one here to disagree with it.
     static var menuBarIconSize: MenuBarIconSize {
         get { MenuBarIconSize(stored: store.string("menuBarIconSize", default: "")) }
         set {

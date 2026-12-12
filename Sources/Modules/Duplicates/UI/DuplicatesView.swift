@@ -13,12 +13,11 @@ import SwiftUI
 struct DuplicatesView: View {
     @ObservedObject var dvm: DuplicatesViewModel
     /// The row the keyboard is on. A List with no selection has no focusable
-    /// rows at all: arrow keys did nothing, and the row that stays — an image,
-    /// a name and a badge, no control anywhere — could not be reached at all.
+    /// rows, so the row that stays, which holds no control, could not be reached.
     @State private var selection: String?
     /// The copy being previewed in the sheet, nil when it is closed.
     /// A String rather than a URL because the selection is one, and
-    /// `DuplicatePreview.target` is what turns it into a file to show.
+    /// `DuplicateSelection.surviving` is what checks it still names a file to show.
     @State private var previewPath: String?
 
     var body: some View {
@@ -61,7 +60,7 @@ struct DuplicatesView: View {
         // at nothing.
         .onChange(of: dvm.groups) { _, groups in
             selection = DuplicateSelection.surviving(selection, in: groups)
-            if DuplicatePreview.target(selection: previewPath, in: groups) == nil {
+            if DuplicateSelection.surviving(previewPath, in: groups) == nil {
                 previewPath = nil
             }
         }
@@ -71,18 +70,18 @@ struct DuplicatesView: View {
             if let path = previewPath {
                 VStack(spacing: 0) {
                     QuickLookSheet(url: URL(fileURLWithPath: path))
-                        .frame(minWidth: 640, minHeight: 420)
+                        .frame(minWidth: QuickLookSheet.minimumSize.width,
+                               minHeight: QuickLookSheet.minimumSize.height)
                     Divider()
                     HStack {
                         Text((path as NSString).lastPathComponent)
-                            .font(HelmText.rowDetail)
-                            .foregroundStyle(HelmText.quiet)
+                            .helmQuietDetail()
                             .lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        Button(DupStr.close) { previewPath = nil }
+                        Button(HelmWord.close) { previewPath = nil }
                             .keyboardShortcut(.cancelAction)
                     }
-                    .padding(12)
+                    .padding(HelmSpace.s5)
                 }
             }
         }
@@ -96,8 +95,8 @@ struct DuplicatesView: View {
     private func preview(_ path: String?) {
         if previewPath != nil {
             previewPath = nil
-        } else if let url = DuplicatePreview.target(selection: path, in: dvm.groups) {
-            previewPath = url.path
+        } else if let surviving = DuplicateSelection.surviving(path, in: dvm.groups) {
+            previewPath = surviving
         }
     }
 
@@ -109,18 +108,15 @@ struct DuplicatesView: View {
                 .font(HelmText.groupLabel)
             // What the group is worth, not only what it is: «21 MB × 2» invites
             // multiplying, and for a clone pair the product is space the disk
-            // will not give back. `wasted` is the clone-aware fold every other
-            // figure on the page already uses, and the tail is the total line's
-            // own sentence, so the two cannot drift apart. It yields with the
-            // reason — the buttons stay pinned.
+            // will not give back. `wasted` is the clone-aware fold the page's
+            // other figures use, and the tail is the total line's own sentence.
+            // It yields with the reason; the buttons stay pinned.
             Text(DupStr.onceEmptied(Bytes(group.wasted)))
                 .font(HelmText.rowDetail)
                 .foregroundStyle(HelmText.faint)
                 .lineLimit(1)
             // Why, in the header rather than in a tooltip on the badge: a
-            // tooltip needs a pointer to rest on a pill, and the one that was
-            // there said «the copy that was there first» about every group in
-            // every language, which the policy made plainly untrue.
+            // tooltip needs a pointer to rest on a pill.
             if let grounds {
                 Text(DupStr.keptBecause(grounds))
                     .font(HelmText.rowDetail)
@@ -131,15 +127,13 @@ struct DuplicatesView: View {
             // Only where there is something to put back. A control that undoes
             // a choice nobody made is a control that has to explain itself.
             //
-            // Both buttons pinned: unpinned, the first thing a narrow pane
-            // compressed was «Restore the recommendation»'s own words, while
-            // the reason above sat whole — the reason is the part with
+            // Both buttons pinned: the reason above is the part with
             // `lineLimit(1)`, so the reason is the part that yields.
-            // `TheGroupHeaderKeepsItsButtonsTests` holds the arithmetic.
             if grounds == .byHand {
                 Button(DupStr.restoreRecommendation) { dvm.restoreRecommendation(for: group) }
                     .controlSize(.small)
                     .fixedSize()
+                    .disabled(dvm.busy)
             }
             Button(DupStr.markGroupExtras) { dvm.basketExtras(of: group) }
                 .controlSize(.small)
@@ -150,7 +144,7 @@ struct DuplicatesView: View {
     private func row(in group: DuplicateGroup, path: String, stays: Bool,
                      chosen: Bool) -> some View {
         let keep = { dvm.keep(path, in: group) }
-        return HStack(spacing: 8) {
+        return HStack(spacing: HelmSpace.s4) {
             // The way into choosing this copy, and on the row it is about. The
             // checkmark is not a control: that copy already stays, and a button
             // that does nothing when pressed is a control that lies. On the
@@ -158,18 +152,19 @@ struct DuplicatesView: View {
             // action below carry, which is why all three read one string.
             if stays {
                 Image(systemName: "checkmark.circle")
-                    // The token, not SwiftUI's green: that one measures 2.22:1
-                    // in light mode against `HelmSignal.success`'s 4.58:1.
+                    // The token, not SwiftUI's green, which is too faint for
+                    // text contrast in light mode.
                     .foregroundStyle(HelmSignal.success)
                     .accessibilityHidden(true)
             } else {
                 KeepThisCopyButton(keep: keep)
+                    .disabled(dvm.busy)
             }
             VStack(alignment: .leading, spacing: HelmSpace.s1) {
                 Text((path as NSString).lastPathComponent)
                     .lineLimit(1).truncationMode(.middle)
                 Text(Redact.path((path as NSString).deletingLastPathComponent))
-                    .font(.caption2).foregroundStyle(HelmText.faint)
+                    .font(HelmText.smallPrint).foregroundStyle(HelmText.faint)
                     .lineLimit(1).truncationMode(.middle)
             }
             .accessibilityElement(children: .combine)
@@ -189,30 +184,33 @@ struct DuplicatesView: View {
                 // the pixels. A checkbox that silently refuses to check is a
                 // control that lies, so out-of-scope paths are disabled and say
                 // why instead.
-                Toggle("\(DupStr.markRow): \((path as NSString).lastPathComponent)",
+                Toggle(HelmBasket.mark(name: (path as NSString).lastPathComponent),
                        isOn: basketBinding(path))
                     .toggleStyle(.checkbox)
                     .labelsHidden()
-                    .disabled(!UserFileScope.isRemovable(path))
+                    .disabled(dvm.busy || !UserFileScope.isRemovable(path))
                     .help(UserFileScope.isRemovable(path) ? DupStr.markRow
-                                                           : DupStr.systemItem)
+                                                           : DupStr.systemFile)
             }
         }
         .contextMenu {
             if !stays {
                 Button(DupStr.keepThisCopy) { keep() }
+                    .disabled(dvm.busy)
             }
             Button(DupStr.quickLook) { preview(path) }
-            Button(DupStr.reveal) { reveal(path) }
+            Button(HelmWord.showInFinder) { reveal(path) }
         }
         // The same actions where VoiceOver can reach them, since the menu
         // above needs a right-click.
+        // Left out while a removal runs, since an accessibility action cannot
+        // be dimmed and one that cannot be taken would be a control that lies.
         .accessibilityActions {
-            if !stays {
+            if !stays && !dvm.busy {
                 Button(DupStr.keepThisCopy) { keep() }
             }
             Button(DupStr.quickLook) { preview(path) }
-            Button(DupStr.reveal) { reveal(path) }
+            Button(HelmWord.showInFinder) { reveal(path) }
         }
     }
 
@@ -223,24 +221,28 @@ struct DuplicatesView: View {
 
 /// The circle that chooses this copy as the one to keep.
 ///
-/// **A pixel from the status glyph beside it.** The copy that already stays wears
-/// a green `checkmark.circle`; an empty grey `circle` is what marks the ones that
-/// do not — and at rest the second reads as a second status icon rather than a
-/// button. On hover it fills with the same green the outcome wears, so the
-/// pointer previews «press and this becomes the kept one» and the control reads
-/// as pressable. Its own view for the `@State` a hover needs, which a row-drawing
-/// method cannot hold.
+/// At rest the empty grey `circle` reads as a status icon beside the kept
+/// copy's green `checkmark.circle`, so on hover it fills with the same green:
+/// the pointer previews «press and this becomes the kept one». Its own view for
+/// the `@State` a hover needs, which a row-drawing method cannot hold.
+
 private struct KeepThisCopyButton: View {
     let keep: () -> Void
     @State private var hovering = false
+    // `.plain` has no disabled look of its own; the kit's is `HelmButtonStyle`'s,
+    // so this reads the flag and does the same: faint ink, no hover preview
+    // (`.onHover` still fires on a disabled control).
+    @Environment(\.isEnabled) private var enabled
 
-    private var symbol: String { hovering ? "circle.fill" : "circle" }
+    private var lit: Bool { hovering && enabled }
+    private var symbol: String { lit ? "circle.fill" : "circle" }
 
     var body: some View {
         Button(action: keep) {
             Image(systemName: symbol)
                 .helmSymbolSwap(symbol)
-                .foregroundStyle(hovering ? HelmSignal.success : HelmText.quiet)
+                .foregroundStyle(!enabled ? HelmText.faint
+                                          : lit ? HelmSignal.success : HelmText.quiet)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)

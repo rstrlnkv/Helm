@@ -17,66 +17,56 @@ public enum UpdateCheck {
         case available(Release)
         /// The running build is a prerelease newer than anything the channel
         /// publishes: 0.7.2-dev.34 against a Beta channel whose newest is
-        /// 0.7.1. Carries what the channel does have.
-        ///
-        /// This used to read as `.upToDate`, because `isNewer` compares numeric
-        /// cores and 0.7.1 is not newer than 0.7.2 — so the About page told the
-        /// one person definitely running an unreleased build that they were on
+        /// 0.7.1. Carries what the channel does have. Not `.upToDate`, which
+        /// would tell the person running an unreleased build that they are on
         /// the latest version.
         case ahead(newest: String)
         case error
     }
 
-    /// Which GitHub releases a user opts into.
-    ///
-    /// The slower of the two channels is `beta`, not "stable": Helm has not
-    /// reached 1.0, and a channel called stable promises something no release
-    /// so far has earned. It is the same endpoint either way — the name is a
-    /// claim made to the user, and this one is true.
-    public enum Channel: String, Sendable, CaseIterable {
-        case beta, dev
+    /// Subscription and installed phase are independent. Unset preferences
+    /// retain the old Latest-only audience without opting into prereleases.
+    public enum Channel: String, Sendable, CaseIterable, Codable {
+        case stable, beta, dev
 
-        /// Beta reads the single "latest" release (GitHub already excludes
-        /// prereleases there); dev reads the list so prereleases are visible.
         public func endpoint(repo: String) -> String {
+            "https://api.github.com/repos/\(repo)/releases?per_page=100"
+        }
+
+        public static func stored(_ raw: String?) -> Channel {
+            raw.flatMap(Channel.init(rawValue:)) ?? .stable
+        }
+
+        var rank: Int {
             switch self {
-            case .beta: return "https://api.github.com/repos/\(repo)/releases/latest"
-            case .dev: return "https://api.github.com/repos/\(repo)/releases?per_page=20"
+            case .stable: 2
+            case .beta: 1
+            case .dev: 0
             }
         }
 
-        /// Reads a persisted value, including the one written before the
-        /// channel was renamed. An unreadable setting means the safer channel,
-        /// never the faster one.
-        public static func stored(_ raw: String?) -> Channel {
-            switch raw {
-            case "dev": return .dev
-            default: return .beta   // "beta", the legacy "stable", nil, garbage
-            }
-        }
+        public func includes(_ phase: Channel) -> Bool { phase.rank >= rank }
     }
 
     /// When the last check happened, from the stored `lastUpdateCheck` — or
     /// `nil` for a number that is not a moment this app checked at.
     ///
-    /// The subtraction it feeds used to be `now - last` on two `Int`s, in
-    /// `checkOnLaunch`, which `AppDelegate` calls at launch:
-    /// `<integer>-9223372036854775808</integer>` **overflows** it and the app
-    /// terminates before anything is drawn. Done here rather than at the
-    /// arithmetic because the About page reads the same key to say "checked 2
-    /// hours ago", and the two were free to disagree about what a stored
-    /// number means.
+    /// A moment rather than arithmetic on the raw `Int`: `now - last` on
+    /// `<integer>-9223372036854775808</integer>` **overflows**, at launch, before
+    /// anything is drawn. Here rather than at the arithmetic because the About
+    /// page reads the same key, and the two must agree on what a stored number
+    /// means.
     ///
-    /// A stamp in the future is refused with the negative ones, and it is the
-    /// half that never crashes: taken at face value it keeps "checked
-    /// recently" true until the clock catches up, so `Int.max` in that key is
-    /// an app that quietly never looks for an update again.
+    /// A stamp in the future is refused too: taken at face value it keeps
+    /// "checked recently" true until the clock catches up, so `Int.max` would
+    /// mean never looking for an update again.
     public static func lastChecked(stored seconds: Int, now: Date) -> Date? {
         guard seconds > 0 else { return nil }
         let when = Date(timeIntervalSince1970: TimeInterval(seconds))
         return when <= now ? when : nil
     }
 
+    // Historical response readers for compatibility tests only. Never authorize an install here.
     private struct GHAsset: Decodable { let name: String; let browser_download_url: String }
     private struct GHRelease: Decodable {
         let tag_name: String
@@ -87,7 +77,7 @@ public enum UpdateCheck {
         let draft: Bool?
     }
 
-    public static func evaluate(statusCode: Int, data: Data, currentVersion: String,
+    static func evaluate(statusCode: Int, data: Data, currentVersion: String,
                                 currentBuild: Int? = nil) -> Outcome {
         if let early = earlyOutcome(statusCode) { return early }
         guard let gh = try? JSONDecoder().decode(GHRelease.self, from: data) else { return .error }
@@ -106,7 +96,7 @@ public enum UpdateCheck {
 
     /// Evaluates a releases LIST response (dev channel): the newest published
     /// release the channel accepts wins. Drafts never count.
-    public static func evaluateList(statusCode: Int, data: Data,
+    static func evaluateList(statusCode: Int, data: Data,
                                     currentVersion: String, currentBuild: Int? = nil,
                                     channel: Channel, packagedChannel: String? = nil) -> Outcome {
         if let early = earlyOutcome(statusCode) { return early }
@@ -170,9 +160,9 @@ public enum UpdateCheck {
                       packagedChannel: packagedChannel) else {
             // Only a prerelease reports being ahead. A *final* release ahead of
             // its own channel is a state the release flow does not produce
-            // (ARCHITECTURE.md § Release: everything ships to dev first), and
-            // treating it as one would put a notice on every ordinary user's
-            // About page the day a channel lags.
+            // (Architecture/Release.md § Channels and publishing), and treating
+            // it as one would put a notice on every ordinary user's About page
+            // the day a channel lags.
             guard UpdateVersion.prereleaseOrdinal(currentVersion) != nil,
                   UpdateVersion.isNewer(currentVersion, than: gh.tag_name)
             else { return .upToDate }

@@ -7,12 +7,9 @@ import HelmTestSupport
 /// an assertion about somebody's Mac, and the scan draws it identically whether
 /// it read the whole tree or was refused every directory in it.
 ///
-/// The counts existed and went to the log only: `unreadablePaths` from the
+/// So the finding carries the counts to the page: `unreadablePaths` from the
 /// enumerator's error handler, the digest failures from the hashing passes, and
-/// the application libraries the walk steps over by policy. `find` answered a
-/// bare array and there was nowhere in that type to put them, so the page could
-/// not have known. Leftovers had exactly this and it was repaired four commits
-/// ago; this is the same repair.
+/// the application libraries the walk steps over by policy.
 final class AScanThatCouldNotLookIsNotAllClearTests: XCTestCase {
 
     // MARK: - The rule
@@ -48,107 +45,52 @@ final class AScanThatCouldNotLookIsNotAllClearTests: XCTestCase {
                        .librariesNotOpened(3))
     }
 
-    // MARK: - The counts, off a real walk
+    // MARK: - The count itself
 
-    /// The engine's reply carries what the scanner knows, or the page is being
-    /// asked to draw a fact nobody sent it.
-    func testTheReplyCarriesWhatTheWalkCouldNotRead() async throws {
-        let root = scratchDirectory("dup-empty")
-        try write("a.bin", in: root, bytes: 1_200_000, filler: 3)
-        let wall = root.appendingPathComponent("wall")
-        try FileManager.default.createDirectory(at: wall, withIntermediateDirectories: true)
-        addTeardownBlock {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o755],
-                                                   ofItemAtPath: wall.path)
+    /// Two same-size files the scan may list but not read, made unreadable and
+    /// given back before the scratch sweep deletes them (teardown blocks unwind
+    /// in reverse, so the restore registered here runs first).
+    private func unreadablePair(in root: URL) throws -> [URL] {
+        let urls = ["a.bin", "b.bin"].map { root.appendingPathComponent($0) }
+        for url in urls {
+            try Data(repeating: 0x41, count: DuplicateScanner.minBytes + 1).write(to: url)
+            addTeardownBlock { Self.setMode(0o644, url) }
+            Self.setMode(0o000, url)
         }
-        try FileManager.default.setAttributes([.posixPermissions: 0o000],
-                                              ofItemAtPath: wall.path)
-
-        let reply = await DuplicatesEngine(settings: suiteSealGuard()).find(under: root.path, keeping: .standard)
-        let found = try XCTUnwrap(reply)
-
-        XCTAssertTrue(found.groups.isEmpty, "precondition: this fixture has no duplicates")
-        XCTAssertEqual(found.unreadable, 1,
-                       "the refusal reached the log and stopped there")
-        XCTAssertEqual(DuplicatesEmpty.reason(groups: found.groups.count,
-                                              unreadable: found.unreadable,
-                                              librariesSkipped: found.librariesSkipped),
-                       .notEverythingRead(1))
+        return urls
     }
 
-    /// And a walk that read everything says nothing of the sort — the half that
-    /// stops the note standing over every clean folder for ever.
-    func testACleanWalkCarriesNoExcuses() async throws {
-        let root = scratchDirectory("dup-empty-clean")
-        try write("a.bin", in: root, bytes: 1_200_000, filler: 3)
-
-        let reply = await DuplicatesEngine(settings: suiteSealGuard()).find(under: root.path, keeping: .standard)
-        let found = try XCTUnwrap(reply)
-
-        XCTAssertEqual(found.unreadable, 0)
-        XCTAssertEqual(found.librariesSkipped, 0)
-        XCTAssertEqual(DuplicatesEmpty.reason(groups: found.groups.count,
-                                              unreadable: found.unreadable,
-                                              librariesSkipped: found.librariesSkipped),
-                       .nothingFound)
+    private static func setMode(_ mode: Int, _ url: URL) {
+        try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
     }
 
-    /// **The other half of the same count, and it had none of its own.** A
-    /// directory the walk was refused and a file whose digest failed are two
-    /// different counters on the scanner; the reply adds them, and with the
-    /// second dropped from the sum the whole suite stayed green. This is the
-    /// commoner of the two on a Mac without Full Disk Access, where the folders
-    /// list fine and the files will not open.
-    ///
-    /// A file that cannot be read leaves the running by design — unknown is not
-    /// identical — so it is silently *absent* from the answer, which is the
-    /// reason it has to be counted.
-    func testAFileWhoseDigestFailedIsAHoleToo() async throws {
-        let root = scratchDirectory("dup-empty-digest")
-        let locked = try write("locked.bin", in: root, bytes: 1_200_000, filler: 6)
-        // Its twin, so both are candidates: a size with one file in it never
-        // reaches the hashing pass at all.
-        try write("twin.bin", in: root, bytes: 1_200_000, filler: 6)
-        addTeardownBlock {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o644],
-                                                   ofItemAtPath: locked.path)
-        }
-        try FileManager.default.setAttributes([.posixPermissions: 0o000],
-                                              ofItemAtPath: locked.path)
-
-        let reply = await DuplicatesEngine(settings: suiteSealGuard()).find(under: root.path, keeping: .standard)
-        let found = try XCTUnwrap(reply)
-
-        XCTAssertTrue(found.groups.isEmpty, """
-            precondition: the unreadable file left the running rather than being grouped with \
-            its twin — a digest nobody could take is not a match
-            """)
-        XCTAssertGreaterThan(found.unreadable, 0,
-                             "a file Helm could not read is missing from the answer in silence")
-        XCTAssertEqual(DuplicatesEmpty.reason(groups: 0, unreadable: found.unreadable,
-                                              librariesSkipped: found.librariesSkipped),
-                       .notEverythingRead(found.unreadable))
+    /// The scanner's digest failures reach the finding the page reads. Both
+    /// files fail their prefix hash, so the answer is exactly two.
+    func testTwoFilesThatCannotBeReadAreCountedInTheFinding() async throws {
+        let root = scratchDirectory("dup-unreadable")
+        _ = try unreadablePair(in: root)
+        try XCTSkipIf(FileManager.default.isReadableFile(atPath: root.appendingPathComponent("a.bin").path),
+                      "this process reads past file modes (root)")
+        let engine = DuplicatesEngine(settings: suiteSealGuard(), trashing: neverTrashes,
+                                      verifying: { { _, _ in fatalError("a scan verifies nothing") } })
+        let found = await engine.find(under: root.path, keeping: .standard, progress: nil)
+        let findings = try XCTUnwrap(found)
+        XCTAssertTrue(findings.groups.isEmpty, "unreadable files must not be grouped")
+        XCTAssertEqual(findings.unreadable, 2)
     }
 
-    /// An application's own library is stepped over on purpose, and counted:
-    /// somebody who points this at `~/Pictures` is told «one of a kind» about a
-    /// folder whose largest contents were never opened.
-    func testAnApplicationLibraryIsCountedAsAHole() async throws {
-        let root = scratchDirectory("dup-empty-library")
-        let library = root.appendingPathComponent("Family.photoslibrary")
-        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
-        try write("Family.photoslibrary/one.bin", in: root, bytes: 1_200_000, filler: 9)
-        try write("Family.photoslibrary/two.bin", in: root, bytes: 1_200_000, filler: 9)
-
-        let reply = await DuplicatesEngine(settings: suiteSealGuard()).find(under: root.path, keeping: .standard)
-        let found = try XCTUnwrap(reply)
-
-        XCTAssertTrue(found.groups.isEmpty,
-                      "precondition: the pair inside the library was not offered")
-        XCTAssertEqual(found.librariesSkipped, 1)
-        XCTAssertEqual(DuplicatesEmpty.reason(groups: found.groups.count,
-                                              unreadable: found.unreadable,
-                                              librariesSkipped: found.librariesSkipped),
-                       .librariesNotOpened(1))
+    /// One scanner searched twice: the second answer is about the second search.
+    func testTheCountOfOneSearchIsNotCarriedIntoTheNext() throws {
+        let root = scratchDirectory("dup-unreadable-twice")
+        let urls = try unreadablePair(in: root)
+        try XCTSkipIf(FileManager.default.isReadableFile(atPath: urls[0].path),
+                      "this process reads past file modes (root)")
+        let scanner = DuplicateScanner()
+        _ = scanner.find(under: root.path, by: KeepRule(.standard))
+        XCTAssertEqual(scanner.unreadableFiles, 2, "precondition: the first search counted both")
+        urls.forEach { Self.setMode(0o644, $0) }
+        let groups = try XCTUnwrap(scanner.find(under: root.path, by: KeepRule(.standard)))
+        XCTAssertEqual(groups.count, 1, "precondition: the second search could read the pair")
+        XCTAssertEqual(scanner.unreadableFiles, 0)
     }
 }

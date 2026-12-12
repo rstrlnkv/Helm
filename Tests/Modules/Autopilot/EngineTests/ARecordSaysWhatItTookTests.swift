@@ -2,10 +2,10 @@ import XCTest
 import HelmRuntime
 @testable import Module_Autopilot_Engine
 
-/// A record that cannot be put back is a report, and this section was one.
+/// A record that cannot be put back is a report.
 ///
-/// Four things were missing, and each of them is a way an undo built on the old
-/// record would move the wrong file: the pass it belonged to, the rule's **id**
+/// A record carries four things, each a way an undo would otherwise move the
+/// wrong file: the pass it belonged to, the rule's **id**
 /// (names are not unique, and a stamp is keyed by id), who the file is, and
 /// whether it has been put back already. All four are Optional, because the
 /// store outlives the build that wrote it.
@@ -87,6 +87,19 @@ final class ARecordSaysWhatItTookTests: XCTestCase {
         }
     }
 
+    /// A file refused for lying outside the allowed folders is by definition
+    /// somewhere the person did not mean a rule to go, so the row says the reason
+    /// and the rule and nothing about the file. A refusal for any other reason
+    /// keeps its file: that one is the person's own, in plain sight.
+    func testAScopeRefusalNamesNoFileAndNoPath() throws {
+        let scope = try record(.refused(.outOfScope))
+        XCTAssertEqual(scope.file, "")
+        XCTAssertEqual(scope.path, "")
+
+        let other = try record(.refused(.missing))
+        XCTAssertEqual(other.file, "march.pdf")
+    }
+
     /// A file on a volume that will not answer. The record is still written —
     /// the history's job is to say what happened — and it simply cannot be put
     /// back, which the undo reports as `noIdentity` rather than guessing.
@@ -105,10 +118,9 @@ final class ARecordSaysWhatItTookTests: XCTestCase {
         XCTAssertFalse(moved.undone(at: when).undoable, "a returned row offered a second return")
     }
 
-    /// The store outlives the build. Every field added today is missing from a
-    /// history written yesterday, and a decoder that threw on one of them would
-    /// throw away the *whole* document — `JSONDecoder` gives up on the file, not
-    /// on the key.
+    /// The store outlives the build: a history an older build wrote lacks the
+    /// newer fields, and a decoder that threw on one would throw away the
+    /// *whole* document (`JSONDecoder` gives up on the file, not on the key).
     func testAHistoryWrittenBeforeThisBuildStillDecodes() throws {
         let json = """
         [{"at": 700000000, "rule": "Invoices", "file": "march.pdf",

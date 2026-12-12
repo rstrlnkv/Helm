@@ -10,8 +10,8 @@ import HelmTestSupport
 /// passed by the root check and by `WatchScope` — whose *destination* is the
 /// part the gate refused: a bucket folder somebody later replaced with a link
 /// into iCloud Drive's `~/Library/Mobile Documents`, or anywhere else outside
-/// the allowed folders. Nothing about such a file is a secret — its name is
-/// what the history holds for every file the same rule moved yesterday.
+/// the allowed folders. Nothing about such a file is a secret: its name is
+/// what the history holds for every other file the same rule moved.
 ///
 /// What the history makes of that sweep is what these hold: one row per file
 /// the sweep refused, each naming the file, and the pass still named after the
@@ -31,10 +31,7 @@ final class AScopeRefusalOfThePersonsOwnFileIsStillLegibleTests: XCTestCase {
         try fm.createSymbolicLink(at: home.appendingPathComponent("Pictures Sorted"),
                                   withDestinationURL: home.appendingPathComponent(
                                       "Library/Mobile Documents/Pictures"))
-        engine = AutopilotEngine(
-            store: NamespacedStore(namespace: "autopilot.test.\(UUID().uuidString)",
-                                   backing: InMemoryKeyValueStore()),
-            home: home.path, keys: TestRuleKey(), sequence: TestRuleSequence())
+        engine = AutopilotEngine.scratch(home: home.path)
     }
 
     private func folder() -> WatchedFolder {
@@ -47,8 +44,7 @@ final class AScopeRefusalOfThePersonsOwnFileIsStillLegibleTests: XCTestCase {
     }
 
     /// Three photos refused for their destination: the sweep says three, and
-    /// the history — the only place a person can find out *which* — says one
-    /// row with no name at all.
+    /// the history, the only place a person can find out *which*, names each.
     func testEachRefusedFileOfThePersonsOwnFolderIsARowWithItsName() throws {
         for name in ["beach.jpg", "dog.jpg", "cake.jpg"] {
             try write("Downloads/\(name)", in: home)

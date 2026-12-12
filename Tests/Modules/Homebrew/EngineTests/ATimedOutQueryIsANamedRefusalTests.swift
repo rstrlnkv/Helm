@@ -1,64 +1,34 @@
+import HelmTestSupport
 import XCTest
 import HelmRuntime
 @testable import Module_Homebrew_Engine
 
-/// The runner bounds a hung query now (`AQueryRunnerHasADeadlineTests`), but a
-/// deadline alone only moves the lie: every query used to hand whatever came
-/// back to a parser, so a timeout — empty stdout — became an empty list, and
-/// the page said "No packages installed." about a machine with 54 of them.
+/// The runner bounds a hung query (`AQueryRunnerHasADeadlineTests`), but a
+/// timeout's empty stdout handed to a parser would become an empty list, and
+/// the page would say "No packages installed." about a full Cellar.
 ///
-/// A query that timed out answers *nothing*, which this codebase distinguishes
-/// from an empty answer: `nil` here, zero bytes on the wire, and the view model
-/// keeps the last answer it had.
+/// A list query that timed out answers *nothing*, which this codebase
+/// distinguishes from an empty answer: `nil` here, and the view model keeps the
+/// list it had.
 final class ATimedOutQueryIsANamedRefusalTests: XCTestCase {
 
-    private struct FixedLocator: BrewLocator {
-        func brewPath() -> String? { "/opt/homebrew/bin/brew" }
-    }
-    private struct NoPrivileges: PrivilegedRunner {
-        func runAdmin(_ script: String) -> PrivilegedOutcome { .declined }
-    }
-
     /// What `ShellProcessRunner` answers once its deadline has passed.
-    private final class TimedOutRunner: ProcessRunner, @unchecked Sendable {
-        private let lock = NSLock()
-        private var _calls: [[String]] = []
-        var calls: [[String]] { lock.lock(); defer { lock.unlock() }; return _calls }
-        func run(_ launchPath: String, _ args: [String],
-                 env: [String: String]) -> (status: Int32, stdout: String) {
-            lock.lock(); _calls.append(args); lock.unlock()
-            return (HelmProcess.timedOutStatus, "")
-        }
-        /// Not `doctor`: no fake here needs to answer on the diagnostics stream.
-        func runCapturingDiagnostics(_ launchPath: String, _ args: [String], env: [String: String]) -> (status: Int32, output: String) {
-            (0, "")
-        }
-
-        func stream(_ launchPath: String, _ args: [String], env: [String: String],
-                    onLine: @escaping @Sendable (String) -> Void,
-                    onExit: @escaping @Sendable (Int32) -> Void) -> RunningProcess {
-            onExit(0)
-            return NoProcess()
-        }
-    }
-
-    private func engine(_ runner: ProcessRunner) -> HomebrewEngine {
-        HomebrewEngine(locator: FixedLocator(), runner: runner,
-                       privileged: NoPrivileges(), user: "tester")
+    private func timedOutRunner() -> ScriptedRunner {
+        ScriptedRunner(answers: [BrewAnswer([], HelmProcess.timedOutStatus, "")])
     }
 
     func testAListThatTimedOutIsNotAnEmptyMachine() {
-        XCTAssertNil(engine(TimedOutRunner()).listInstalled(),
+        XCTAssertNil(brewEngine(timedOutRunner()).listInstalled(),
                      "a hung brew list came back as \"no packages installed\"")
     }
 
     func testAnOutdatedCheckThatTimedOutIsNotAllCurrent() {
-        XCTAssertNil(engine(TimedOutRunner()).outdated(),
+        XCTAssertNil(brewEngine(timedOutRunner()).outdated(),
                      "a hung brew outdated came back as \"everything is up to date\"")
     }
 
     func testASearchThatTimedOutIsNotNoResults() {
-        XCTAssertNil(engine(TimedOutRunner()).search("wget"),
+        XCTAssertNil(brewEngine(timedOutRunner()).search("wget"),
                      "a hung brew search came back as \"no results\"")
     }
 
@@ -66,10 +36,41 @@ final class ATimedOutQueryIsANamedRefusalTests: XCTestCase {
     /// bad name, catastrophic for a timeout: each half hangs for the same full
     /// deadline, so a fifty-name batch would park the queue for hours.
     func testATimedOutDescriptionsBatchIsNotSplitAndRetried() {
-        let runner = TimedOutRunner()
-        _ = engine(runner).descriptions(names: ["a", "b", "c", "d"], isCask: false)
-        XCTAssertEqual(runner.calls.count, 1,
-                       "a timed-out desc batch was split and re-asked: \(runner.calls.count) calls, "
+        let runner = timedOutRunner()
+        _ = brewEngine(runner).descriptions(names: ["a", "b", "c", "d"], isCask: false)
+        XCTAssertEqual(runner.queries.count, 1,
+                       "a timed-out desc batch was split and re-asked: \(runner.queries.count) calls, "
                        + "each of which hangs for the whole deadline again")
+    }
+
+    /// The log is triaged for what happened to the answer: "keeping the last
+    /// answer" is true of the installed list, and false of a search, which
+    /// keeps nothing.
+    func testTheLogSaysWhatWasKeptOnlyForTheQueriesThatKeepOne() {
+        tailTheLog()
+        let e = brewEngine(timedOutRunner())
+        _ = e.search("wget")
+        _ = e.listInstalled()
+        let lines = loggedLines("homebrew")
+        XCTAssertTrue(lines.contains { $0.hasPrefix("search formulae timed out") && $0.hasSuffix("no answer") },
+                      "a search that keeps nothing was logged otherwise: \(lines)")
+        XCTAssertTrue(lines.contains { $0.hasPrefix("list formulae timed out") && $0.hasSuffix("keeping the last answer") },
+                      "the installed list was not logged as kept: \(lines)")
+    }
+
+    /// The list of queries that keep their last answer is guarded line by line:
+    /// each of `outdated`, `config` and `descriptions` is named here, so taking
+    /// one out of `HomebrewEngine.outcome(of:)` turns this red.
+    func testOutdatedConfigAndDescriptionsAreLoggedAsKept() {
+        tailTheLog()
+        let e = brewEngine(timedOutRunner())
+        _ = e.outdated()
+        _ = e.config()
+        _ = e.descriptions(names: ["a"], isCask: false)
+        let lines = loggedLines("homebrew")
+        for query in ["outdated", "config", "descriptions"] {
+            XCTAssertTrue(lines.contains { $0.hasPrefix("\(query) timed out") && $0.hasSuffix("keeping the last answer") },
+                          "\(query) was not logged as keeping the last answer: \(lines)")
+        }
     }
 }

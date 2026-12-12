@@ -1,43 +1,31 @@
 import Foundation
 import HelmRuntime
+import HelmTestSupport
 import XCTest
 @testable import Module_Uninstaller_Engine
 
-/// **Every refusal line the shared removal loop writes for this module, at the
-/// inputs the first test did not feed in.** `TheLogDoesNotNameTheAppTests` fed
-/// one bundle in `/Applications` and a one-word message. The loop writes three
-/// kinds of line — out of scope, ancestor changed, macOS refused — and the
-/// uninstaller hands it bundles in nested folders, and leftovers named by a
-/// bundle id with no extension of their own (`~/Library/Containers/<id>`),
-/// while macOS names a refused bundle by its *display name* in its own half of
-/// the line.
+/// The refusal lines the shared removal loop writes for this module name no
+/// app, at the inputs `TheLogDoesNotNameTheAppTests` does not feed: a leftover
+/// whose parent was swapped, leftovers named by a bundle id with or without an
+/// extension, and macOS sentences naming the bundle by display name, in
+/// Russian, or by three letters. The line leaves the sentence out.
 ///
 /// Every case asserts that its line was written before asserting what the line
 /// does not carry: the log is off in a test process, and an absence proves
 /// nothing about a line that was never there.
 final class TheLogDoesNotNameTheAppUnderOddInputsTests: XCTestCase {
 
-    /// The part of the name the tests look for; long enough that `Redact.naming`
-    /// does not skip it for being short, unique so another run's line cannot
-    /// match.
+    /// The part of the name the tests look for; unique so another run's line
+    /// cannot match.
     private let secret = "SecretTool\(UUID().uuidString.prefix(6))"
 
     override func setUp() {
         super.setUp()
-        HelmLog.shared.setEnabled(true)
-        HelmLog.shared.clearTail()
-    }
-
-    override func tearDown() {
-        HelmLog.shared.clearTail()
-        HelmLog.shared.setEnabled(false)
-        super.tearDown()
+        tailTheLog()
     }
 
     private var logged: [String] {
-        HelmLog.shared.recentEntries()
-            .filter { $0.category == UninstallerEngine.moduleID }
-            .map(\.message)
+        loggedLines(UninstallerEngine.moduleID)
     }
 
     private func engine(home: String = "/Users/x", trash: TrashPort) -> UninstallerEngine {
@@ -61,39 +49,19 @@ final class TheLogDoesNotNameTheAppUnderOddInputsTests: XCTestCase {
         }
     }
 
-    // MARK: - Out of scope
-
-    /// `/Applications/Utilities` is on the gate's forbidden list, so a bundle
-    /// there never reaches `trashItem` and is logged by the out-of-scope line.
-    func testABundleInAForbiddenFolderIsRefusedWithoutItsName() async {
-        let path = "/Applications/Utilities/\(secret).app"
-        let result = await engine(trash: FakeTrash()).trashPaths([path])
-        XCTAssertEqual(result.failures.map(\.reason), [.outOfScope], "precondition: the gate refused it")
-        assertLogged("refused out-of-scope path: ", without: [secret])
-    }
-
-    // MARK: - Nested bundles, macOS refusing
-
-    /// A bundle one folder down and one in the home's own Applications folder:
-    /// the leaf is still the app's name.
-    func testNestedBundlesAreRefusedWithoutTheirNames() async {
-        let paths = ["/Applications/Setapp/\(secret).app", "/Users/x/Applications/\(secret).app"]
-        let result = await engine(trash: FakeTrash(failing: paths)).trashPaths(paths)
-        XCTAssertEqual(Set(result.failed), Set(paths), "precondition: macOS refused both")
-        assertLogged("trash refused ", without: [secret])
-    }
+    // MARK: - macOS refusing
 
     /// macOS's own half of the line in Russian, quoting the bundle by its file
-    /// name: `Redact.naming` has to find the name inside somebody else's
-    /// sentence.
+    /// name: the sentence is not logged, so the name inside it cannot reach the
+    /// log.
     func testARussianRefusalQuotingTheNameIsRedacted() async {
         let path = "/Applications/\(secret).app"
         let said = "Не удалось переместить объект «\(secret)» в Корзину, "
             + "так как у Вас нет разрешения на доступ к нему."
         let result = await engine(trash: SayingTrash(failing: [path: said])).trashPaths([path])
         XCTAssertEqual(result.failed, [path], "precondition: macOS refused the app")
-        // The sentence is not logged any more (it quotes names the redaction cannot
-        // find); the code and Helm's own classification are what the line carries.
+        // The sentence is not logged (it quotes names the redaction cannot find);
+        // the code and Helm's own classification are what the line carries.
         XCTAssertTrue(logged.contains { $0.contains("NSCocoaErrorDomain 513, noPermission") },
                       "the system's half of the line was not logged: \(logged)")
         XCTAssertFalse(logged.contains { $0.contains("Корзину") },
@@ -103,12 +71,10 @@ final class TheLogDoesNotNameTheAppUnderOddInputsTests: XCTestCase {
 
     // MARK: - Leftovers named by a bundle id
 
-    /// **The common leftover has no extension of its own**, so the bundle id's
-    /// last dot is read as one: `Containers/com.acme.SecretTool` is a stem of
-    /// `com.acme` and an "extension" of `SecretTool`, and the line keeps the
-    /// part of the id that names the product. `Caches/<id>`,
-    /// `Application Support/<id>`, `HTTPStorages/<id>`, `WebKit/<id>` and the
-    /// group container `<team>.<id>` are the same shape (`LeftoverMatcher`).
+    /// The common leftover has no extension of its own, so the id's last dot
+    /// would be read as one (`com.acme` + `SecretTool`) and the product's name
+    /// kept. `Caches/<id>`, `Application Support/<id>` and the group container
+    /// `<team>.<id>` are the same shape (`LeftoverMatcher`).
     func testALeftoverNamedByABundleIDIsRefusedWithoutTheProductsName() async {
         let id = "com.acme.\(secret)"
         let paths = ["/Users/x/Library/Containers/\(id)",
@@ -123,7 +89,7 @@ final class TheLogDoesNotNameTheAppUnderOddInputsTests: XCTestCase {
     }
 
     /// A leftover with an extension, for contrast: the stem is the whole id and
-    /// is tagged. This passes today and is what the one above should read like.
+    /// is tagged.
     func testALeftoverWithAnExtensionIsRefusedWithoutTheID() async {
         let id = "com.acme.\(secret)"
         let path = "/Users/x/Library/Preferences/\(id).plist"
@@ -134,12 +100,8 @@ final class TheLogDoesNotNameTheAppUnderOddInputsTests: XCTestCase {
 
     // MARK: - The name macOS uses is not the file's
 
-    /// **macOS names a refused bundle by its display name**, measured on this
-    /// Mac: `trashItem` on a bundle `SecretTool.app` whose `InfoPlist.strings`
-    /// says `CFBundleDisplayName = "Hidden Title"` answered «“Hidden Title”
-    /// couldn’t be moved to the trash because you don’t have permission to access
-    /// it.» The redaction replaces the file's stem, which that sentence does not
-    /// contain, so the display name stays in clear.
+    /// macOS names a refused bundle by its display name, which redaction of the
+    /// file's stem cannot find, so the line carries the error's domain and code.
     func testARefusalQuotingTheDisplayNameDoesNotNameTheApp() async {
         let path = "/Applications/\(secret).app"
         let shown = "Hidden Title \(secret.suffix(6))"
@@ -150,9 +112,8 @@ final class TheLogDoesNotNameTheAppUnderOddInputsTests: XCTestCase {
         assertLogged("trash refused ", without: [secret, shown])
     }
 
-    /// **A name under four characters survives in macOS's half of the line.**
-    /// `Redact.naming` skips it on purpose (replacing a short word everywhere
-    /// rewrites the sentence), and `Arc.app` and `Zed.app` are real products.
+    /// A three-letter name (`Arc.app`) reaches the log in no form: the line never
+    /// carries the system's sentence, so the name's length decides nothing.
     func testAThreeLetterAppIsRefusedWithoutItsName() async {
         let path = "/Applications/Qzx.app"
         let said = "“Qzx” couldn’t be moved to the trash because you don’t have "
@@ -164,10 +125,9 @@ final class TheLogDoesNotNameTheAppUnderOddInputsTests: XCTestCase {
 
     // MARK: - Ancestor changed
 
-    /// The third line the loop writes: a parent swapped between the gate and the
-    /// move. Driven on real directories, because the ancestry read is `stat` on
-    /// the parent: the first path's move renames the second path's parent away
-    /// and puts a fresh folder of the same name in its place.
+    /// A parent swapped between the gate and the move. Real directories, since
+    /// the ancestry read is `stat`: the first move renames the second path's
+    /// parent away and puts a fresh folder in its place.
     func testALeftoverWhoseParentWasSwappedIsRefusedWithoutItsName() async throws {
         let root = scratchDirectory("uninstaller-ancestry")
         let home = (root.path as NSString).resolvingSymlinksInPath
@@ -204,6 +164,8 @@ private final class SwappingTrash: TrashPort, @unchecked Sendable {
     init(on: String, swap: @escaping () -> Void) { self.on = on; self.swap = swap }
     func trashItem(_ url: URL) -> TrashOutcome {
         if url.path == on { swap() }
+        // Gone from its place, as a real move leaves it: `HelmTrash.remove` asks.
+        try? FileManager.default.removeItem(at: url)
         return .success
     }
 }

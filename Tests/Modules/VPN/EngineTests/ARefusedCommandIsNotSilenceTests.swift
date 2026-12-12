@@ -1,33 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Helm
 
+import HelmTestSupport
 import XCTest
 import HelmRuntime
 @testable import Module_VPN_Engine
 
-/// `scutil --nc start` reports failure by printing a line and exiting **0**,
-/// and both call sites threw that line away — `_ = runner.run(args)`.
-///
-/// Measured on macOS 27, on the Mac this was written on:
-///
-/// ```
-/// $ scutil --nc stop "NBCom VPN"      # a real service
-/// $ echo $?
-/// 0                                  # …and no output at all
-/// $ scutil --nc start "no-such-vpn-name"
-/// No service
-/// $ echo $?
-/// 0
-/// ```
-///
-/// So a configuration renamed or deleted in System Settings — or a per-app rule
-/// left pointing at one — failed in complete silence: no log line, nothing on
-/// screen, and a tunnel that simply never came up.
-///
-/// The sibling path had already learned this. `UnreadableListTests` exists
-/// because `--nc list` answering nothing looked exactly like a Mac with no VPN,
-/// and its own comment says the runner «returns only the tool's stdout and
-/// throws the exit status away». The list was fixed; the two commands were not.
+/// `scutil --nc start` and `stop` report failure by printing a line and exiting
+/// **0** (`scutil --nc start "no-such-vpn-name"` prints `No service`, exit 0; a
+/// stop that worked prints nothing). The line is read, so a configuration
+/// renamed or deleted in System Settings, or a rule left pointing at one, does
+/// not fail in silence. `UnreadableListTests` holds the same for `--nc list`.
 final class ARefusedCommandIsNotSilenceTests: XCTestCase {
 
     // MARK: - The reading
@@ -45,9 +28,8 @@ final class ARefusedCommandIsNotSilenceTests: XCTestCase {
         XCTAssertEqual(VPNCommandReply.of(.init(status: 0, output: "no service"), name: "Office"), .noSuchService)
     }
 
-    /// Anything else is kept verbatim rather than mapped to «failed». The set
-    /// of things this tool can print is not ours to enumerate, and an unknown
-    /// message is worth more in the trail than a word we chose.
+    /// Anything else is kept verbatim rather than mapped to «failed»: what the
+    /// tool can print is not ours to enumerate.
     func testAnythingElseIsCarriedThrough() {
         XCTAssertEqual(VPNCommandReply.of(.init(status: 0, output: "Some future complaint"), name: "Office"),
                        .refused("Some future complaint"))
@@ -56,20 +38,18 @@ final class ARefusedCommandIsNotSilenceTests: XCTestCase {
     // MARK: - What the engine does with it
 
     private func engine(_ runner: FakeRunner) -> VPNEngine {
-        VPNEngine(settings: VPNSettings(store: NamespacedStore(namespace: "vpn",
-                                                               backing: InMemoryKeyValueStore())),
+        VPNEngine(settings: VPNSettings.inMemory(),
                   runner: runner, credentials: nil, apps: FakeApps(),
                   interfaces: FakeInterfaces(), exit: FakeExit(), speed: FakeSpeed(),
                   work: .inline)
     }
 
-    /// The control. An ordinary connect leaves nothing to report — otherwise
-    /// every assertion below passes on a module that reports constantly.
+    /// The control: an ordinary connect leaves nothing to report.
     func testAnOrdinaryConnectReportsNothing() {
         let runner = FakeRunner()
         runner.reply = ""
         let e = engine(runner)
-        e.connect("Office")
+        e.connect("Office", auto: false)
         XCTAssertNil(e.lastFailure)
     }
 
@@ -77,7 +57,7 @@ final class ARefusedCommandIsNotSilenceTests: XCTestCase {
         let runner = FakeRunner()
         runner.reply = "No service"
         let e = engine(runner)
-        e.connect("Old office")
+        e.connect("Old office", auto: false)
 
         XCTAssertEqual(e.lastFailure,
                        VPNFailure(name: "Old office", reason: .noSuchService, verb: .connect),
@@ -88,7 +68,7 @@ final class ARefusedCommandIsNotSilenceTests: XCTestCase {
         let runner = FakeRunner()
         runner.reply = "No service"
         let e = engine(runner)
-        e.disconnect("Old office")
+        e.disconnect("Old office", auto: false)
 
         XCTAssertEqual(e.lastFailure?.reason, .noSuchService)
     }
@@ -99,32 +79,29 @@ final class ARefusedCommandIsNotSilenceTests: XCTestCase {
         let runner = FakeRunner()
         runner.reply = "No service"
         let e = engine(runner)
-        e.connect("Old office")
+        e.connect("Old office", auto: false)
         XCTAssertNotNil(e.lastFailure, "precondition")
 
         runner.reply = ""
-        e.connect("Office")
+        e.connect("Office", auto: false)
 
         XCTAssertNil(e.lastFailure)
     }
 
-    /// The log carries the fact and not the name. Every other line this module
-    /// writes goes through `Redact.vpn`, because the diagnostic file leaves the
-    /// machine and the screen does not.
+    /// The log carries the fact and not the name: the diagnostic file leaves
+    /// the machine and the screen does not.
     func testTheLogDoesNotNameTheConfiguration() {
-        HelmLog.shared.setEnabled(true)
-        defer { HelmLog.shared.setEnabled(false); HelmLog.shared.clearTail() }
-        HelmLog.shared.clearTail()
+        tailTheLog()
 
         let runner = FakeRunner()
         runner.reply = "No service"
-        engine(runner).connect("Secret Office VPN")
+        engine(runner).connect("Secret Office VPN", auto: false)
 
-        let lines = HelmLog.shared.recentEntries().filter { $0.category == "vpn" }
+        let lines = loggedLines("vpn")
         XCTAssertFalse(lines.isEmpty, "precondition: something was logged at all")
-        XCTAssertFalse(lines.contains { $0.message.contains("Secret Office VPN") },
+        XCTAssertFalse(lines.contains { $0.contains("Secret Office VPN") },
                        "the connection's name reached the log file")
-        XCTAssertTrue(lines.contains { $0.message.contains("no such configuration") },
+        XCTAssertTrue(lines.contains { $0.contains("no such configuration") },
                       "…and the reason did not")
     }
 }

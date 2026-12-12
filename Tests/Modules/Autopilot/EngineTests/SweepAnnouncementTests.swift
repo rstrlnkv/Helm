@@ -31,7 +31,7 @@ final class SweepAnnouncementTests: XCTestCase {
         XCTAssertTrue(line.contains("run now"), "nothing says a person asked for this: \(line)")
     }
 
-    // MARK: - The hourly sentinel: conditional, as it always was
+    // MARK: - The hourly sentinel: conditional
 
     func testAnHourlySweepThatDidNothingSaysNothing() {
         XCTAssertNil(SweepAnnouncement.line(for: report(examined: 12), manual: false),
@@ -43,7 +43,7 @@ final class SweepAnnouncementTests: XCTestCase {
         let line = try XCTUnwrap(SweepAnnouncement.line(for: report(acted: 3, refused: 1,
                                                                     failed: 1, examined: 7),
                                                         manual: false))
-        // The exact wording the log has always carried, so nothing greps differently.
+        // The exact wording, so whatever greps the log still finds it.
         XCTAssertEqual(line, "swept 7, acted 3, refused 1, failed 1")
     }
 

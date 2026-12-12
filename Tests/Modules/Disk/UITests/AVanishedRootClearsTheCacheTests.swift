@@ -1,26 +1,16 @@
-import HelmContract
 import HelmTestSupport
-import HelmUI
 import XCTest
-import Module_Disk_Engine
+@testable import Module_Disk_Engine
 @testable import Module_Disk_UI
 
 /// Opening the page **deletes** the saved scan when the folder it measured has
 /// gone.
 ///
-/// That is the right thing for the app to do — `restoreLastScan` says why: a
-/// memory of a folder that no longer exists restores a breadcrumb, a "Scan
-/// again" button and an empty screen, with no way out that looks like one. It is
-/// recorded here for the other reason: it is the branch that makes
-/// `TheSuiteDoesNotReadTheUsersLastScanTests` a hazard rather than a turn of
-/// phrase. While `DiskViewModel.shared(vm:)` builds its store as `ScanStore()`,
-/// every test that renders Disk's settings page runs this branch against the
-/// person's real 8 MB cache, and one deleted folder is all it takes.
-///
-/// A claim that a suite "could delete a file" is worth nothing until the delete
-/// is watched happening, so this watches it — and asserts the fixture was
-/// restored at all first, because a page that restored nothing clears nothing
-/// and would pass this for free.
+/// `restoreLastScan` says why the app does it. It is held here because it is
+/// the branch that makes `TheSuiteDoesNotReadTheUsersLastScanTests` necessary:
+/// a test rendering Disk's page with the default `ScanStore()` would run it
+/// against wherever that store resolves. The test asserts the fixture was
+/// restored first, since a page that restored nothing clears nothing.
 @MainActor
 final class AVanishedRootClearsTheCacheTests: XCTestCase {
 
@@ -33,8 +23,11 @@ final class AVanishedRootClearsTheCacheTests: XCTestCase {
         XCTAssertNotNil(store.load(), "the fixture is not on disk, so nothing below is a test")
         try FileManager.default.removeItem(at: root)
 
-        let model = DiskViewModel(vm: ModuleViewModel(transport: LocalTransport()), store: store)
-        for _ in 0..<200 where store.load() != nil { await Task.yield() }
+        let model = DiskViewModel(work: AnsweringWork(volumes: []), store: store)
+        await model.appear()
+        await waitUntil("the saved scan of a vanished root was cleared", within: .seconds(5)) {
+            store.load() == nil
+        }
 
         XCTAssertNil(store.load(),
                      "the saved scan survived a root that has gone — if it did not, the read of "

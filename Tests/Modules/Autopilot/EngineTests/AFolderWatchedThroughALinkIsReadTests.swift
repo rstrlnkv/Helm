@@ -9,11 +9,9 @@ import HelmTestSupport
 /// Every gate in the module reads it as Downloads: `WatchScope.allows` lets it
 /// through, the root check passes it, `WatchScope.sameFolder` calls it the
 /// watched Downloads, so `PresetOffer.offered` hands a starting rule *that*
-/// folder rather than a new one. What reads the folder is the one part that
-/// does not: `FolderReader` enumerates the link itself, and an enumerator
-/// started on a link to a directory does not descend — so the dry run shows
-/// nothing, every sweep examines nothing, and the rules in it never run while
-/// the folder they name is full.
+/// folder rather than a new one. `FolderReader` must agree: an enumerator
+/// started on the link itself does not descend, so the dry run would show
+/// nothing and the rules would never run while the folder they name is full.
 ///
 /// On disk: a scratch home, a real link, a real file.
 final class AFolderWatchedThroughALinkIsReadTests: XCTestCase {
@@ -27,10 +25,7 @@ final class AFolderWatchedThroughALinkIsReadTests: XCTestCase {
         try FileManager.default.createSymbolicLink(
             at: home.appendingPathComponent("DL"),
             withDestinationURL: home.appendingPathComponent("Downloads"))
-        engine = AutopilotEngine(
-            store: NamespacedStore(namespace: "autopilot.test.\(UUID().uuidString)",
-                                   backing: InMemoryKeyValueStore()),
-            home: home.path, keys: TestRuleKey(), sequence: TestRuleSequence())
+        engine = AutopilotEngine.scratch(home: home.path)
     }
 
     /// A rule that takes the one file there — the preset's own conditions look
@@ -44,7 +39,7 @@ final class AFolderWatchedThroughALinkIsReadTests: XCTestCase {
         let offer = try XCTUnwrap(PresetOffer.offered(
             watching: [stored], paths: FakePresetFolders(home: home.path), home: home.path)
             .first { $0.preset.kind == .downloadsByKind })
-        XCTAssertFalse(offer.folderIsNew, "precondition: the offer joins the stored folder")
+        XCTAssertEqual(offer.folder.id, stored.id, "precondition: the offer joins the stored folder")
 
         var folder = offer.folder
         folder.rules = [photos]

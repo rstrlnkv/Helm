@@ -1,60 +1,14 @@
 import AppKit
-import HelmContract
 import HelmRuntime
-import HelmUI
 import Module_Screenshots_Engine
 
-/// What the overlay produced, ready for whatever comes next.
-struct CapturedShot {
-    enum Kind { case area, window, display }
-    let image: CGImage
-    let kind: Kind
-}
-
-/// The door a shortcut goes through: the host calls `begin` and nothing else.
-///
-/// **In-process, and not through the transport.** A 5K display's frozen frame is some
-/// sixty megabytes and the transport is `Data` in both directions, so a capture that
-/// crossed it would be copied at least twice for nothing. The host's action
-/// lands here directly; the engine's own wire carries the settings page's state.
-@MainActor public enum ScreenshotsCapture {
-    private static var controller: CaptureController?
-
-    /// A press. A press while a capture is already open or in flight is dropped:
-    /// the overlay is one machine, and a second freeze over the first would
-    /// photograph the overlay.
-    public static func begin(_ hotkey: ScreenshotsHotkey, vm: ModuleViewModel, store: NamespacedStore) {
-        shared(vm: vm, store: store).begin(hotkey)
-    }
-
-    /// Keyed to the host's view model, which is new on every enable, and dropped
-    /// with the module: a cached controller would be holding a session built for
-    /// an engine that is gone, and an overlay on screen when the module was
-    /// switched off would be a window nothing owns.
-    private static func shared(vm: ModuleViewModel, store: NamespacedStore) -> CaptureController {
-        if let controller, controller.owner === vm { return controller }
-        controller?.teardown()
-        let created = CaptureController(owner: vm, store: store)
-        controller = created
-        ModuleUICache.dropWhenDisabled(ScreenshotsDescriptor.id.rawValue) {
-            controller?.teardown()
-            controller = nil
-        }
-        return created
-    }
-}
-
 @MainActor final class CaptureController {
-    let owner: ModuleViewModel
     private let store: NamespacedStore
     private let session: CaptureSession
     /// Not private: a test drives the thumbnail's lifetime and the Share sheet through it.
     let toast: ShotToast
     /// The capsule's Copy in flight, held so `cancel` can reach it.
     private var copyTask: Task<Void, Never>?
-    /// Not private: a test reads what is pinned through it. The pins outlive a capture and
-    /// the module's switch ends them (`teardown`); `cancel` leaves them be.
-    let pins: PinBoard
     /// Not private: a test reads what the bar says through it, and puts no window on a screen.
     let bar: CapturePanel
     private var overlay: CaptureOverlay?
@@ -88,30 +42,26 @@ struct CapturedShot {
     /// and the running app sleeps.
     private let tick: (Duration) async throws -> Void
 
-    /// `session`, `presentOverlay`, `presentBar`, `pins`, `toast` and `tick` are seams for a test,
-    /// which builds a session over fake ports, counts the presentations and holds
-    /// the countdown still; the running app passes nothing and gets the real ones.
-    init(owner: ModuleViewModel, store: NamespacedStore, session: CaptureSession? = nil,
+    /// `session`, `presentOverlay`, `presentBar`, `toast` and `tick` are seams for a test;
+    /// the running app passes the session `ScreenshotsWork` made and gets the real ones for the rest.
+    init(store: NamespacedStore, session: CaptureSession,
          presentOverlay: @escaping (CaptureOverlay) -> Bool = { $0.present() },
          presentBar: @escaping (CapturePanel) -> Void = { $0.show() },
-         pins: PinBoard = PinBoard(), toast: ShotToast = ShotToast(),
+         toast: ShotToast = ShotToast(),
          tick: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
-        self.owner = owner
         self.store = store
         self.presentOverlay = presentOverlay
         self.presentBar = presentBar
         self.tick = tick
-        self.pins = pins
         self.toast = toast
         self.bar = CapturePanel(store: store)
-        self.session = session ?? ScreenshotsEngine.makeSession(store: store, naming: { ScStr.naming })
+        self.session = session
         bar.model.capture = { [weak self] mode in self?.capture(from: mode) }
         bar.model.cancel = { [weak self] in self?.cancel() }
         bar.model.modeChosen = { [weak self] in self?.pick(in: $0) }
-        toast.onEdit = { [weak self] in self?.editFromThumbnail() }
-        toast.onCopy = { [weak self] in self?.copyFromThumbnail() }
-        toast.onCopyAll = { [weak self] in self?.copyAllFromPile() }
-        toast.onPin = { [weak self] image, frame in self?.pins.open(image, frame: frame) }
+        toast.model.edit = { [weak self] in self?.editFromThumbnail() }
+        toast.model.copy = { [weak self] in self?.copyFromThumbnail() }
+        toast.model.copyAll = { [weak self] in self?.copyAllFromPile() }
     }
 
     /// Whether a press is in progress at any stage. A test waits on it.
@@ -233,13 +183,6 @@ struct CapturedShot {
         busy = false
     }
 
-    /// The module is going: everything `cancel` ends, and the pins too. A pin is a window the
-    /// person asked to keep, so only the module's own end closes it, never an Esc on the bar.
-    func teardown() {
-        cancel()
-        pins.closeAll()
-    }
-
     // MARK: - The full-screen shortcut
 
     private func fullScreen() async {
@@ -283,9 +226,7 @@ struct CapturedShot {
             let preselection = remembered && ScreenshotsSettings.read(store).rememberSelection
                 ? RememberedSelection.read(store)?.landing(in: freeze.frames) : nil
             let overlay = CaptureOverlay(freeze: freeze, mode: mode, preselection: preselection, store: store,
-                                    pinRoom: { [weak self] in self?.pins.hasRoom ?? false },
-                                    textTools: EditorTextTools(read: { [session] in await session.readText(freeze, display: $0, local: $1) },
-                                                               copy: { [session] in session.copyText($0) }),
+                                    textTools: textTools(over: freeze),
                                     selectionOnly: panel) { [weak self] result in
                 self?.overlayFinished(result, freeze: freeze, picked: panel)
             }
@@ -326,7 +267,7 @@ struct CapturedShot {
     }
 
     private func edit(_ shot: WrittenShot?, held: CGImage?, taking taken: ShotToastModel.Shot.ID) async {
-        let opened = await session.openEdit(of: shot, held: held, on: Self.displayUnderPointer())
+        let opened = await session.openEdit(of: shot, held: held, on: NSScreen.underPointer?.displayID)
         // The module went off while the file was read or the screen frozen: no overlay for a module that is off.
         guard !Task.isCancelled else { return }
         switch opened {
@@ -336,10 +277,8 @@ struct CapturedShot {
         case .ready(let shown):
             let editing = ShotEdit(shown: shown, original: shot)
             let overlay = CaptureOverlay(freeze: shown.freeze, picture: (shown.display, shown.rect), store: store,
-                                         pinRoom: { [weak self] in self?.pins.hasRoom ?? false },
                                          // The freeze here has the picture in it, so the text read and the boxes blurred are the picture's.
-                                         textTools: EditorTextTools(read: { [session] in await session.readText(shown.freeze, display: $0, local: $1) },
-                                                                    copy: { [session] in session.copyText($0) })) { [weak self] result in
+                                         textTools: textTools(over: shown.freeze)) { [weak self] result in
                 self?.overlayFinished(result, freeze: shown.freeze, editing: editing)
             }
             self.overlay = overlay
@@ -353,16 +292,8 @@ struct CapturedShot {
         }
     }
 
-    private static func displayUnderPointer() -> DisplayID? {
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouse) }
-        return (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32).map { DisplayID($0) }
-    }
-
-    /// `picked`: the overlay was the panel's. With no timer the panel closes at the pick and the shot is delivered as the
-    /// overlay's result says (an area is cut from its freeze, a window is asked for by its id and cut from the freeze
-    /// only where the system gives none). With a timer the overlay goes at once and the panel stays with its ring until
-    /// the last second, when it closes and the shot is taken from the screen as it is then (`timedShot`).
+    /// `picked`: the overlay was the panel's. With a timer the shot is taken by `timedShot` after the ring
+    /// (Architecture/Screenshots.md § The capture panel).
     private func overlayFinished(_ result: OverlayResult, freeze: Freeze, picked: Bool = false,
                                  editing: ShotEdit? = nil) {
         if picked {
@@ -411,33 +342,31 @@ struct CapturedShot {
                         ? await session.annotated(editing.shown, local: local, layers: layers) : nil
                 } else {
                     remember(display: display, local: local, in: freeze)
-                    image = await session.annotated(freeze, display: display, local: local, layers: layers,
-                                                    detached: exit == .pin)
+                    image = await session.annotated(freeze, display: display, local: local, layers: layers)
                 }
-                if let image, !Task.isCancelled {
+                guard !Task.isCancelled else { return }
+                if let image {
                     // No `default:`: a new exit must say here what it does, or it would be a save.
                     switch exit {
                     case .confirm, .copy, .save, .share:
-                        await handOff(CapturedShot(image: image, kind: .area),
+                        await handOff(image,
                                       saves: exit != .copy, copies: exit != .save,
                                       fileEvenFromClipboard: exit == .save, thenShare: exit == .share, editing: editing)
-                    case .pin:
-                        pin(image, display: display, local: local, in: freeze)
                     }
+                } else {
+                    failed("the edited shot could not be made (exit \(exit))")
                 }
             case .wholeDisplay(let display):
-                if let frame = freeze.frames.first(where: { $0.id == display }),
+                // Nothing selected: the whole display, which is what macOS does.
+                if let frame = freeze.frame(of: display),
                    let image = session.crop(freeze, display: display,
-                                            local: Selection.wholeDisplay(CGRect(origin: .zero, size: frame.frame.size))) {
-                    await handOff(CapturedShot(image: image, kind: .display))
+                                            local: CGRect(origin: .zero, size: frame.frame.size)) {
+                    await handOff(image)
+                } else {
+                    failed("the whole-display shot could not be made")
                 }
             case .window(let id, let shadow):
-                let picked = await session.window(id, in: freeze, shadow: shadow)
-                guard !Task.isCancelled else { return }
-                switch picked {
-                case .image(let image): await handOff(CapturedShot(image: image, kind: .window))
-                case .refused(let reason): toast.showRefusal(reason)
-                }
+                await handOffWindow(id, in: freeze, shadow: shadow)
             }
             // A cancelled delivery leaves `busy` to `cancel`, which has already cleared it:
             // a press begun since is not this one's to release.
@@ -445,27 +374,40 @@ struct CapturedShot {
         }
     }
 
-    /// What takes a picked target from the screen as it is **after** the countdown, or nil for a result that is no target.
-    /// A window is asked for again by its id, as at a click; the freeze of the pick stays for the cut a window that has
-    /// gone is saved from (a window closed during the wait is saved as it looked at the pick). An area is a rectangle of
-    /// one display, so the screen is frozen again and the same rectangle is cut from the same display, found by its UUID
-    /// as `RememberedSelection` does (by id where the system gave none). **A display that is gone, or no longer holds the
-    /// whole rectangle, is a refusal (`displayGone`), never a smaller picture than was drawn.** The old freeze is not
-    /// held through the wait.
+    /// The window asked for by its id, as at a click: handed off as taken, or the refusal the session gave.
+    private func handOffWindow(_ id: UInt32, in freeze: Freeze, shadow: Bool) async {
+        let picked = await session.window(id, in: freeze, shadow: shadow)
+        guard !Task.isCancelled else { return }
+        switch picked {
+        case .image(let image): await handOff(image)
+        case .refused(let reason): toast.showRefusal(reason)
+        }
+    }
+
+    /// The editor's text reading and copying over `freeze`, through the session.
+    private func textTools(over freeze: Freeze) -> EditorTextTools {
+        EditorTextTools(read: { [session] in await session.readText(freeze, display: $0, local: $1) },
+                        copy: { [session] in session.copyText($0) })
+    }
+
+    /// A shot the person asked for and the module could not make: a warning in the log and the toast's refusal, never silence.
+    private func failed(_ what: String) {
+        HelmLog.shared.warn(ScreenshotsEngine.moduleID, what)
+        toast.showRefusal(.captureFailed)
+    }
+
+    /// What takes a picked target from the screen as it is **after** the countdown, or nil for a result that is no target
+    /// (Architecture/Screenshots.md § The capture panel). A display found by its UUID as `RememberedSelection` does (by id where the
+    /// system gave none); one that cannot hold the whole rectangle is `displayGone`. The old freeze is not held through the wait.
     private func timedShot(of result: OverlayResult, freeze: Freeze) -> (() async -> Void)? {
         switch result {
         case .window(let id, let shadow):
             return { [self] in
-                let picked = await session.window(id, in: freeze, shadow: shadow)
-                guard !Task.isCancelled else { return }
-                switch picked {
-                case .image(let image): await handOff(CapturedShot(image: image, kind: .window))
-                case .refused(let reason): toast.showRefusal(reason)
-                }
+                await handOffWindow(id, in: freeze, shadow: shadow)
             }
         case .edited(let display, let local, _, _):
             remember(display: display, local: local, in: freeze)
-            let uuid = freeze.frames.first(where: { $0.id == display })?.uuid
+            let uuid = freeze.frame(of: display)?.uuid
             return { [self] in
                 let began = await session.begin()
                 guard !Task.isCancelled else { return }
@@ -475,7 +417,7 @@ struct CapturedShot {
                     let frame = fresh.frames.first { uuid != nil ? $0.uuid == uuid : $0.id == display }
                     if let frame, CGRect(origin: .zero, size: frame.frame.size).contains(local),
                        let image = session.crop(fresh, display: frame.id, local: local) {
-                        await handOff(CapturedShot(image: image, kind: .area))
+                        await handOff(image)
                     } else {
                         toast.showRefusal(.displayGone)
                     }
@@ -486,20 +428,11 @@ struct CapturedShot {
         }
     }
 
-    /// The picture as a window on the selection's own place: no file, no clipboard, no shutter, no toast.
-    private func pin(_ image: CGImage, display: DisplayID, local: CGRect, in freeze: Freeze) {
-        guard let frame = freeze.frames.first(where: { $0.id == display }),
-              let primary = NSScreen.screens.first else { return }
-        pins.open(image, frame: PinGeometry.opening(local: local, scale: frame.scale, imageWidth: frame.image.width,
-                                                    imageHeight: frame.image.height, display: frame.frame,
-                                                    primaryHeight: primary.frame.height))
-    }
-
     /// Written for every confirmed area while the option is on, whichever door it
     /// came through; read only by the bar's Area mode.
     private func remember(display: DisplayID, local: CGRect, in freeze: Freeze) {
         guard ScreenshotsSettings.read(store).rememberSelection,
-              let uuid = freeze.frames.first(where: { $0.id == display })?.uuid,
+              let uuid = freeze.frame(of: display)?.uuid,
               let record = RememberedSelection(display: uuid, rect: local) else { return }
         record.write(to: store)
     }
@@ -507,27 +440,22 @@ struct CapturedShot {
     // MARK: - The seam
 
     /// Where a finished picture is delivered: copied and/or saved, the shutter, the
-    /// thumbnail. A window or a whole display arrives here straight from the overlay
-    /// and does both; an area is **not** picked here any more — its seam is
-    /// `OverlayResult.edited`, which composes the editor's layers over the crop and
-    /// then calls this with the two things its exit asked for (Return asks for both
-    /// and so behaves as this always did, ⌘C only copies, ⌘S only saves). The
-    /// full-screen shortcut never came through here: it has no editor.
+    /// thumbnail. Which exit asks for what is Architecture/ScreenshotsEditor.md § Leaving the editor.
     ///
     /// `editing` marks the exit of an editor opened from the thumbnail: **a save then replaces that shot's file**,
     /// and the order of that replacement is the session's (`CaptureSession.deliver(…replacing:)`), not this
     /// type's. No shutter, since no picture was taken, and the thumbnail comes back whatever the setting says,
     /// since it is where the edit was asked for. A shot that had no file replaces nothing: it is saved as a new one,
     /// or only copied under the clipboard target, as any shot is.
-    func handOff(_ shot: CapturedShot, saves: Bool = true, copies: Bool = true,
+    func handOff(_ image: CGImage, saves: Bool = true, copies: Bool = true,
                  fileEvenFromClipboard: Bool = false, thenShare: Bool = false, editing: ShotEdit? = nil) async {
         guard !Task.isCancelled else { return }
         let settings = ScreenshotsSettings.read(store)
         if editing == nil { session.shutter() }
         // A person who asked for the Share sheet needs the thumbnail it opens at, whatever the setting says.
         let shows = settings.thumbnail || thenShare || editing != nil
-        if shows { toast.showWorking(shot.image) }
-        let delivery = await session.deliver(shot.image, saves: saves, copies: copies,
+        if shows { toast.showWorking(image) }
+        let delivery = await session.deliver(image, saves: saves, copies: copies,
                                              fileEvenFromClipboard: fileEvenFromClipboard,
                                              replacing: editing?.original)
         if !Task.isCancelled { present(delivery, showing: shows, sharing: thenShare) }
@@ -535,7 +463,7 @@ struct CapturedShot {
 
     /// The capsule's Copy: the shot's full picture to the clipboard, from memory or read back from its file.
     private func copyFromThumbnail() {
-        guard let image = toast.fullPicture() else { toast.showRefusal(.encoding); return }
+        guard let image = toast.fullPicture() else { toast.showRefusal(toast.currentFileIsGone ? .fileGone : .encoding); return }
         copyTask?.cancel()
         copyTask = Task {
             let delivery = await session.deliver(image, saves: false, copies: true)

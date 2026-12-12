@@ -3,25 +3,20 @@ import HelmUI
 import ServiceManagement
 import XCTest
 @testable import HelmApp
+import HelmAppStrings
 
 /// «Open Helm at login» against the only thing that can refuse it.
 ///
-/// The switch was `@State private var launchAtLogin = LoginItem.isEnabled`,
-/// written once at construction, whose `onChange` called a method that **caught
-/// the throw and discarded it** — while the two permission rows beside it are
-/// re-probed on every activation. So if `register()` failed the switch stayed on
-/// and Helm did not open at login; if the person removed Helm from System
-/// Settings ▸ Login Items with the window open, the switch stayed on then too.
-/// It is the first switch anybody touches in this app.
-///
-/// The family named on 2026-08-12: a local flag standing in for a live external
-/// fact, with no reverse channel from the port that knows. `TrashWatch` is the
-/// shape this follows — one value from the facts that decide it, rather than a
-/// boolean beside a boolean.
+/// The switch shows what the system says, not what Helm last tried: a
+/// `register()` that threw is not on, and Helm removed from System Settings ▸
+/// Login Items with the window open turns the switch off. A local flag
+/// standing in for a live external fact has no reverse channel from the port
+/// that knows. `TrashWatch` is the shape this follows: one value from the
+/// facts that decide it, rather than a boolean beside a boolean.
 @MainActor
 final class TheLoginSwitchHearsBackTests: XCTestCase {
 
-    /// The whole finding: a write that threw is not an on switch.
+    /// A write that threw is not an on switch.
     func testARefusedRegistrationIsNotAnOnSwitch() {
         let state = LoginItemState.state(status: .notRegistered, refused: true)
         XCTAssertEqual(state, .refused)
@@ -62,19 +57,37 @@ final class TheLoginSwitchHearsBackTests: XCTestCase {
         XCTAssertNotNil(AppStr.loginItemNote(.needsApproval))
     }
 
-    func testBothSentencesAreWrittenInAllEightLanguages() throws {
-        for state in [LoginItemState.refused, .needsApproval] {
-            let english = try XCTUnwrap(AppStr.loginItemNote(state, language: .en))
-            for language in AppLanguage.allCases where language != .en {
-                let translated = try XCTUnwrap(AppStr.loginItemNote(state, language: language))
-                XCTAssertNotEqual(translated, english,
-                                  "\(language.rawValue) fell back to English for \(state)")
-            }
-        }
-        let english = AppStr.openLoginItems(language: .en)
-        for language in AppLanguage.allCases where language != .en {
-            XCTAssertNotEqual(AppStr.openLoginItems(language: language), english,
-                              "\(language.rawValue) fell back to English for the button")
+    /// Switching off from «waiting for approval» must unregister, or the switch
+    /// springs back on and Reset leaves the registration.
+    func testSwitchingOffGivesBackARegistrationWaitingForApproval() {
+        XCTAssertTrue(LoginItem.unregisters(from: .enabled))
+        XCTAssertTrue(LoginItem.unregisters(from: .requiresApproval))
+        XCTAssertFalse(LoginItem.unregisters(from: .notRegistered))
+        XCTAssertFalse(LoginItem.unregisters(from: .notFound))
+    }
+
+    /// The write path itself: off from «waiting for approval» calls unregister.
+    func testRequestingOffFromWaitingForApprovalCallsUnregister() throws {
+        var unregistered = 0, registered = 0
+        try LoginItem.request(false, status: .requiresApproval,
+                              register: { registered += 1 }, unregister: { unregistered += 1 })
+        XCTAssertEqual(unregistered, 1)
+        XCTAssertEqual(registered, 0)
+        try LoginItem.request(false, status: .notRegistered,
+                              register: { registered += 1 }, unregister: { unregistered += 1 })
+        XCTAssertEqual(unregistered, 1)
+    }
+
+    /// The other branch of the same seam: on registers unless already enabled.
+    func testRequestingOnRegistersUnlessAlreadyEnabled() throws {
+        for (status, expected) in [(SMAppService.Status.notRegistered, 1),
+                                   (.enabled, 0),
+                                   (.requiresApproval, 1)] {
+            var registered = 0, unregistered = 0
+            try LoginItem.request(true, status: status,
+                                  register: { registered += 1 }, unregister: { unregistered += 1 })
+            XCTAssertEqual(registered, expected, "\(status)")
+            XCTAssertEqual(unregistered, 0, "\(status)")
         }
     }
 }

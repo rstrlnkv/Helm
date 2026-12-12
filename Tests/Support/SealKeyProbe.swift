@@ -4,11 +4,9 @@ import HelmRuntime
 /// A seal-key port that can be in every state the login keychain can be in, and
 /// records what was asked of it.
 ///
-/// Written once here because it was written three times before: two identical
-/// copies in the tests for this fix and a third, thinner one that the door-shuts
-/// guard already depended on. The rule those broke is the one about a helper
-/// that stands in for something being no simpler than the thing — each capability
-/// below exists because a state was otherwise impossible to write down.
+/// A fake is no simpler than the thing (Architecture/TestsAndMeasurement.md § Fakes):
+/// each capability below exists because a state was otherwise impossible to
+/// write down.
 ///
 /// - **First use is spent.** `KeychainSealKey` answers `firstUse: true` only for
 ///   the run that creates the item and `false` for ever after; that is the
@@ -26,17 +24,23 @@ public final class SealKeyProbe: SealKeyPort, @unchecked Sendable {
     private var mainThread = false
     private var material: Data?
     private let gate: DispatchSemaphore?
+    private let fixedFirstUse: Bool?
     /// Raised as each caller *enters*, before the gate is waited on.
     ///
-    /// `reads` cannot answer «somebody is inside right now»: it is incremented on
-    /// the way out, so a caller parked on the gate is invisible in it — which is
-    /// precisely the state a test about two callers arriving together has to be
-    /// able to wait for. Without it the interleaving is a guess about scheduling,
-    /// and the arrangement being tested may never occur.
+    /// `reads` is incremented on the way out, so a caller parked on the gate is
+    /// invisible in it, and that is the state a test of two callers arriving
+    /// together has to wait for.
     private let entered = DispatchSemaphore(value: 0)
 
-    /// - Parameter gate: held shut until a test opens it. Nil answers at once.
-    public init(gate: DispatchSemaphore? = nil) { self.gate = gate }
+    /// - Parameters:
+    ///   - gate: held shut until a test opens it. Nil answers at once.
+    ///   - firstUse: answered on every ask, for a guard built fresh over a store
+    ///     that is, or is not, the run that made the item. Nil is the real
+    ///     door: `true` once, then spent.
+    public init(gate: DispatchSemaphore? = nil, firstUse: Bool? = nil) {
+        self.gate = gate
+        self.fixedFirstUse = firstUse
+    }
 
     /// Blocks until a caller has reached the gate, so a test can arrange a second
     /// one behind the first. False when nobody arrived inside `seconds`, which is
@@ -53,19 +57,18 @@ public final class SealKeyProbe: SealKeyPort, @unchecked Sendable {
     public var wasAskedOnTheMainThread: Bool { lock.withLock { mainThread } }
 
     public func key() -> SealKey? {
-        // Read before the gate: a caller blocked inside here has already told us
-        // which thread it is, which is the only thing a deadlocked test could
-        // otherwise never report.
+        // Read before the gate, so a caller blocked here has already told us
+        // which thread it is.
         let onMain = Thread.isMainThread
         entered.signal()
         gate?.wait()
         return lock.withLock {
             count += 1
             mainThread = mainThread || onMain
-            if let material { return SealKey(material: material, firstUse: false) }
+            if let material { return SealKey(material: material, firstUse: fixedFirstUse ?? false) }
             let made = Data(repeating: 0x5A, count: 32)
             material = made
-            return SealKey(material: made, firstUse: true)
+            return SealKey(material: made, firstUse: fixedFirstUse ?? true)
         }
     }
 }

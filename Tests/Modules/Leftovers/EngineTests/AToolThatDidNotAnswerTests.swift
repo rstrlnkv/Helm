@@ -1,24 +1,20 @@
 import Foundation
 import HelmRuntime
+import HelmTestSupport
 import XCTest
 @testable import Module_Leftovers_Engine
 
-/// **A tool that failed reads as «nothing is loaded», and empty is the unsafe
-/// direction.**
+/// **A tool that failed does not read as «nothing is loaded», because empty is
+/// the unsafe direction.**
 ///
-/// `ActiveExtensions.installedExtensions()` and `.disabledLabels()` ran
-/// `systemextensionsctl` and `launchctl` and kept only the output, dropping the exit
-/// status — so a tool that could not run answered `[]`, and `[]` is a claim about
-/// this Mac. What that claim decides: a launch agent whose label is a live system
-/// extension is `inUse` *because* it appears in that list, and with the list empty it
-/// becomes a leftover, ticked by «Select all» and trashed with the batch. The
-/// disabled list decides the «Disabled» badge — this module's whole reassurance that
-/// a login item will not run.
-///
-/// The family CLAUDE.md names: a local reading standing in for a live external fact,
-/// with no channel from the port that knows. Two facts, «nothing is loaded» and
-/// «nobody answered», and nothing could tell them apart — including a test, which is
-/// why `LeftoversFakeLoaded` now holds `nil` as well.
+/// `systemextensionsctl` and `launchctl` are read with their exit status. An
+/// empty list is a claim about this Mac: a launch agent whose label is a live
+/// system extension is `inUse` *because* it appears in the list, and with the
+/// list empty it would become a leftover, ticked by «Select all» and trashed.
+/// The disabled list decides the «Disabled» badge — the module's whole
+/// reassurance that a login item will not run. «Nothing is loaded» and «nobody
+/// answered» are two facts (Architecture/ModulePattern.md § Ports and logic), and
+/// `LeftoversFakeLoaded` holds `nil` as well as `[]`.
 final class AToolThatDidNotAnswerTests: XCTestCase {
     private let home = URL(fileURLWithPath: "/Users/x")
 
@@ -31,18 +27,14 @@ final class AToolThatDidNotAnswerTests: XCTestCase {
         files.listing["/Users/x/Library/LaunchAgents"] = ["\(label).plist"]
         files.plists["/Users/x/Library/LaunchAgents/\(label).plist"] =
             PlistData(["Label": label, "RunAtLoad": true])
-        let items = LeftoversScanner(home: home, files: files, apps: LeftoversFakeApps(),
-                                     extensions: loaded).scan()
-        return try XCTUnwrap(items.first { $0.kind == .launchAgent },
-                             "precondition: the agent is listed at all")
+        return try firstAgent(home: home, files: files, loaded: loaded)
     }
 
     private var liveExtension: SystemExtensionInfo {
-        SystemExtensionInfo(identifier: label, teamID: "T", name: "Security", version: "1",
-                            state: "activated enabled", enabled: true)
+        SystemExtensionInfo(identifier: label, version: "1", enabled: true)
     }
 
-    /// **The finding.** The tool did not answer, and the row is a leftover.
+    /// **The guard.** The tool did not answer, and the row is not a leftover.
     func testNothingIsPromotedToALeftoverWhenTheExtensionListDidNotAnswer() throws {
         let item = try agent(when: LeftoversFakeLoaded(installed: nil))
 
@@ -89,16 +81,10 @@ final class AToolThatDidNotAnswerTests: XCTestCase {
     /// this is the only place it can be seen from outside, since the row it produces
     /// looks like any other unjudged row.
     func testTheRefusalsAreLoggedAndNameNothing() throws {
-        HelmLog.shared.setEnabled(true)
-        HelmLog.shared.clearTail()
-        defer {
-            HelmLog.shared.clearTail()
-            HelmLog.shared.setEnabled(false)
-        }
+        tailTheLog()
 
         _ = try agent(when: LeftoversFakeLoaded(installed: nil, disabled: nil))
-        let lines = HelmLog.shared.recentEntries()
-            .filter { $0.category == "leftovers" }.map(\.message)
+        let lines = loggedLines("leftovers")
 
         XCTAssertTrue(lines.contains { $0.contains("systemextensionsctl") }, """
             nothing said the extension list never came, so the only trace of it is rows that \

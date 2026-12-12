@@ -6,28 +6,21 @@ import HelmTestSupport
 /// The battery veto is the one thing this app does with nobody in front of the
 /// screen.
 ///
-/// Every other account of it is a place the person is, by definition, not
-/// looking: the hero announces it to VoiceOver on a page that has to be open,
-/// the panel draws a banner behind a click, and the log is the log. The session
-/// ends, the Mac goes to sleep, and the first the person knows of it is a Mac
-/// that is asleep with the work not done — which is the state the guard exists
-/// to produce and the one nothing was telling them about.
-///
-/// So one system notification, on the veto's rising edge. The decision is here
+/// Every other account of it is a place the person is not looking: the hero
+/// on a page that has to be open, the panel behind a click, the log. So one
+/// system notification, on the veto's rising edge. The decision is here
 /// rather than in the view model, because a view model is built when a screen
 /// asks for one and «nobody is looking» is precisely when no screen has.
 final class TheVetoHappensWithNobodyThereTests: XCTestCase {
 
     // MARK: - Whether the arrival is news at all
 
-    /// A veto that took nothing away is not news, and this is not a nicety: the
-    /// guard is recomputed from every power event, so a laptop woken on a low
-    /// battery vetoes before anybody has asked for anything. A notification
-    /// then names a session nobody started.
+    /// A veto that took nothing away is not news: the guard is recomputed from
+    /// every power event, so a laptop woken on a low battery vetoes before
+    /// anybody has asked for anything.
     ///
-    /// The same question `releaseForBattery` already asked inline to decide
-    /// whether to write its log line — one predicate, so the banner and the log
-    /// cannot disagree about whether anything happened.
+    /// The same predicate `releaseForBattery` uses for its log line, so the
+    /// banner and the log cannot disagree about whether anything happened.
     func testAVetoThatEndedNothingIsNotNews() {
         XCTAssertFalse(BatteryVetoNews.tookSomethingAway(active: false, manual: false,
                                                          hasDeadline: false))
@@ -48,13 +41,10 @@ final class TheVetoHappensWithNobodyThereTests: XCTestCase {
 
     // MARK: - What to do about a permission
 
-    // The three cases that were here — nobody asked yet, refused, granted — are
-    // `NoticeChannel.step`'s now, with the scan and sweep channels asking macOS
-    // the same question in the same order, and they are held in
-    // `Tests/HelmRuntimeTests/OneConversationWithMacOSAboutABannerTests.swift`.
-    // What this module still owns is *why* it asks from an unattended moment at
-    // all, which is prose at `BatteryVetoNews.tell` — and the engine cases below,
-    // which drive the whole conversation through this module's own path.
+    // Nobody asked yet, refused, granted: `NoticeChannel.step`'s cases, shared
+    // with the scan and sweep channels. Why this module asks from an unattended
+    // moment is at `BatteryVetoNews.tell`; the engine cases below drive the
+    // conversation through this module's own path.
 
     // MARK: - The engine, with a notification centre it can reach
 
@@ -76,14 +66,8 @@ final class TheVetoHappensWithNobodyThereTests: XCTestCase {
         settings = KeepAwakeSettings(store: store)
         power = FakePower()
         notices = notice
-        engine = KeepAwakeEngine(settings: settings, store: store,
-                                 assertions: FakeAssertions(),
-                                 displayInfo: FakeDisplayInfo(),
-                                 displayObserver: FakeDisplayObserver(),
-                                 power: power, apps: FakeApps(), pointer: FakePointer(),
-                                 clamshell: FakeClamshell(), clock: FakeClock(),
-                                 batteryVeto: BatteryVetoChannel(port: notice,
-                                                                 words: { Self.words($0) }))
+        engine = fakeEngine(settings: settings, store: store, power: power,
+                            batteryVeto: BatteryVetoChannel(port: notice, words: { Self.words($0) }))
     }
 
     private func onMains() {
@@ -101,15 +85,8 @@ final class TheVetoHappensWithNobodyThereTests: XCTestCase {
     /// waits for macOS — so the test waits for the count it expects, and for a
     /// grace period afterwards when it expects none. A read of `posted` taken
     /// immediately would pass an absence for free.
-    private func waitUntil(_ reached: () -> Bool) async {
-        let deadline = Date().addingTimeInterval(2)
-        while !reached(), Date() < deadline {
-            try? await Task.sleep(nanoseconds: 1_000_000)
-        }
-    }
-
     private func waitForPosts(_ wanted: Int) async {
-        await waitUntil { notices.posted.count >= wanted }
+        await waitUntilReached("\(wanted) banner(s)") { notices.posted.count >= wanted }
     }
 
     /// A hand-started session, and then the charge falls under the floor with
@@ -172,20 +149,16 @@ final class TheVetoHappensWithNobodyThereTests: XCTestCase {
                        "every percentage step on a draining battery posted a banner")
     }
 
-    /// **A press while the veto holds is not news, and the person is watching.**
+    /// A press while the veto holds is not news, and the person is watching.
     ///
-    /// The rising edge is what makes this so, and nothing else does: pressing
-    /// «15 min» under the veto sets `manualOn`, which is one of the three facts
-    /// that say something was taken away — so a notification decided on those
-    /// alone would post a system banner at somebody who is looking at the very
-    /// screen that explains it, once per press. The page's own notice and the
-    /// dimmed verbs are that answer; a banner is for the arrival nobody saw.
+    /// Only the rising edge makes this so: pressing «15 min» under the veto sets
+    /// `manualOn`, one of the three facts that say something was taken away, so
+    /// a notification decided on those alone would post at somebody looking at
+    /// the screen that explains it, once per press.
     ///
-    /// Found by mutation: with the `!batteryStopped` half deleted, every other
-    /// test in this file still passed, because `releaseForBattery` clears those
-    /// three facts on the way out and the *next power event* therefore has
-    /// nothing to report. A press is the case that does not go through a power
-    /// event.
+    /// The one case that guards the `!batteryStopped` half: `releaseForBattery`
+    /// clears those facts on the way out, so the next power event has nothing
+    /// to report, and a press does not go through a power event.
     func testAPressUnderTheVetoIsNotABannerBecauseThePersonIsRightThere() async {
         build(FakeAutomationNotice(state: .authorized))
         onAFlatBattery()
@@ -266,7 +239,7 @@ final class TheVetoHappensWithNobodyThereTests: XCTestCase {
         engine.startSession(minutes: 0)
         onAFlatBattery()
         power.fire()
-        await waitUntil { notices.requests >= 1 }
+        await waitUntilReached("the person was asked") { notices.requests >= 1 }
         XCTAssertEqual(notices.requests, 1, "precondition: the person was asked once")
         XCTAssertEqual(notices.posted, [], "a banner was recorded that macOS had refused")
 
@@ -315,11 +288,7 @@ final class TheVetoHappensWithNobodyThereTests: XCTestCase {
         settings = KeepAwakeSettings(store: store)
         power = FakePower()
         let assertions = FakeAssertions()
-        engine = KeepAwakeEngine(settings: settings, store: store, assertions: assertions,
-                                 displayInfo: FakeDisplayInfo(),
-                                 displayObserver: FakeDisplayObserver(),
-                                 power: power, apps: FakeApps(), pointer: FakePointer(),
-                                 clamshell: FakeClamshell(), clock: FakeClock())
+        engine = fakeEngine(settings: settings, store: store, assertions: assertions, power: power)
         power.snap = (onBattery: false, percent: 100)
         power.says(.mains)
         engine.activate()

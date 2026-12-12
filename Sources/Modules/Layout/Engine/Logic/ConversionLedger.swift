@@ -2,14 +2,11 @@ import Foundation
 
 /// What the module has put right, by day, so the figure outlives a launch.
 ///
-/// The day counter this replaced held one day in memory, so the page's one
-/// figure went back to
-/// zero at every launch — and the silent updater relaunches the app, which
-/// means «words fixed today» could be zero at four in the afternoon for
-/// somebody who had used it all morning.
+/// On disk because the silent updater relaunches the app: a count held in
+/// memory would read zero at four in the afternoon for somebody who had used
+/// the module all morning.
 ///
-/// **No word is written down, and that is a decision rather than an
-/// omission.** This module sees every keystroke, including the ones beside a
+/// No word is written down, and that is a decision. This module sees every keystroke, including the ones beside a
 /// password field: secure input and the app exclusions are good, but a web form
 /// with the wrong field type is a password macOS never marked. A day, a count,
 /// and how many characters those words held is everything here — and the
@@ -20,15 +17,10 @@ struct ConversionLedger: Codable, Equatable, Sendable {
     /// One day. `words` is how many were put right, `characters` how many
     /// letters those words held together.
     ///
-    /// **A calendar day, not an instant, and that distinction cost a day's
-    /// count.** `day` was `startOfDay(for:)` — midnight in whichever zone was
-    /// active when the row was written — and every reader matched it with `==`
-    /// or a dictionary keyed on it. A Mac that corrects its own time zone at
-    /// lunchtime then writes 30 August twice, nine hours apart: «words fixed
-    /// today» goes backwards, and the morning's word matches no bar in the
-    /// fortnight the tile draws, so it is not drawn short — it is not drawn.
-    /// `add`'s own comment already said «a Mac can wake in another timezone»
-    /// and answered it by re-sorting; sorting fixes the order, not the identity.
+    /// A calendar day, not an instant. Midnight in whichever zone was active
+    /// is an instant: a Mac that corrects its own time zone at lunchtime would
+    /// write one date twice, nine hours apart, and the morning's words would
+    /// match no bar in the fortnight the tile draws.
     ///
     /// `stamp` is `yyyymmdd` in the zone the person was in when they typed,
     /// which is the only sense in which the word happened on a day.
@@ -45,19 +37,15 @@ struct ConversionLedger: Codable, Equatable, Sendable {
 
         private enum CodingKeys: String, CodingKey { case stamp, day, words, characters }
 
-        /// **Hand-written, because a stored default does not decode an older
-        /// payload.** Swift's synthesised `Decodable` requires every coding key
-        /// whatever a property's initial value is, and `JSONDecoder` gives up on
-        /// the whole document rather than filling one field in — so a ledger
-        /// written before this change would have thrown, `LedgerStore` would have
-        /// read nil, and somebody's whole count would have been replaced by an
-        /// empty file without a word. `PanelLayout.Tab` and
-        /// `KeepAwakeEngine.StatePayload` are the same repair for the same reason
-        /// (CLAUDE.md § What not to do, and what breaks if you do).
+        /// Hand-written, because a stored default does not decode an older
+        /// payload: synthesised `Decodable` requires every coding key, and
+        /// `JSONDecoder` gives up on the whole document, so a ledger with the
+        /// older instant field would read nil and the count would be replaced
+        /// by an empty file.
+        /// Architecture/StateAndLifetime.md § A value read back whole.
         ///
-        /// The old instant is converted in the current zone. A row written far
-        /// from here may land a day out — once, on the rows that already exist,
-        /// which is the price of not discarding them.
+        /// The older instant is converted in the current zone. A row written far
+        /// from here may land a day out, which is the price of not discarding it.
         init(from decoder: Decoder) throws {
             let box = try decoder.container(keyedBy: CodingKeys.self)
             words = try box.decode(Int.self, forKey: .words)
@@ -93,33 +81,6 @@ struct ConversionLedger: Codable, Equatable, Sendable {
 
     init() {}
 
-    /// The first day this ledger has anything for, which is what «all time»
-    /// means to the person reading it. Nil when nothing has been fixed yet —
-    /// and nil rather than «now», because a figure with no scale is worse than
-    /// no figure: 40 words is a lot in a week and nothing in three years.
-    ///
-    /// Guarded like every other reader: a row written by a clock that was
-    /// running fast is in the future, and «since a date that has not happened»
-    /// is not a scale.
-    /// Takes the calendar for the reason every other reader does: a stamp is a
-    /// calendar day, and turning one back into a date is a question about a
-    /// zone. `.current` is the default because that is what the app runs in;
-    /// a test that fixes the zone gets the day it wrote.
-    func since(now: Date = Date(), calendar: Calendar = .current) -> Date? {
-        let today = Self.stamp(of: now, calendar: calendar)
-        guard let first = days.first(where: { $0.stamp <= today }) else { return nil }
-        return Self.date(of: first.stamp, calendar: calendar)
-    }
-
-    /// Back from a stamp, for the one reader that hands a date outward.
-    static func date(of stamp: Int, calendar: Calendar) -> Date? {
-        var parts = DateComponents()
-        parts.year = stamp / 10_000
-        parts.month = (stamp / 100) % 100
-        parts.day = stamp % 100
-        return calendar.date(from: parts)
-    }
-
     /// `words` is more than one only for a selection: a sentence put right in
     /// one gesture is several words of saved typing, and counting it as one
     /// would understate the estimate by exactly the number of switches the
@@ -133,9 +94,8 @@ struct ConversionLedger: Codable, Equatable, Sendable {
             return
         }
         days.append(Day(stamp: start, words: words, characters: characters))
-        // Kept in order so the file reads as a history and «since» is the first
-        // row rather than a scan. A day out of order is ordinary: a clock can
-        // go backwards.
+        // Kept in order so the file reads as a history. A day out of order is
+        // ordinary: a clock can go backwards.
         days.sort { $0.stamp < $1.stamp }
     }
 
@@ -159,11 +119,9 @@ struct ConversionLedger: Codable, Equatable, Sendable {
 
     /// The last `days` days, oldest first, one number per day.
     ///
-    /// **Zero-filled, and that is the whole point.** `days` holds only the days
-    /// something happened on, so a drawing made straight from it spaces five
-    /// bars evenly across a fortnight and a quiet week looks exactly like a busy
-    /// one. This is what the 2×N tile draws to answer «why is it that many» —
-    /// a question a single figure cannot answer, however large the digits.
+    /// Zero-filled: `days` holds only the days something happened on, and a
+    /// drawing made straight from it would make a quiet week look like a busy
+    /// one. This is what the 2×N tile draws to answer «why is it that many».
     func recent(days count: Int, now: Date,
                 calendar: Calendar = .current) -> [Int] {
         guard count > 0 else { return [] }
@@ -187,7 +145,7 @@ struct ConversionLedger: Codable, Equatable, Sendable {
         }
         return ConversionTotals(today: figures(.today), week: figures(.week),
                                 month: figures(.month), year: figures(.year),
-                                allTime: figures(.allTime), since: since(now: now, calendar: calendar),
+                                allTime: figures(.allTime),
                                 recent: recent(days: 14, now: now, calendar: calendar))
     }
 }

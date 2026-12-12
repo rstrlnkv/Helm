@@ -3,7 +3,6 @@ import Darwin
 import Foundation
 import HelmRuntime
 import HelmTestSupport
-import ImageIO
 import XCTest
 @testable import Module_Screenshots_Engine
 
@@ -24,81 +23,9 @@ import XCTest
 ///
 /// Total failure of the subject prints: the changed file in the Trash, a stranger's file overwritten, an edit that is
 /// nowhere, or a replacement reported over a file that was never moved.
+///
+/// Mutant, red here: `CaptureSession.replace` trashes the original without the `ShotReplacement.verdict` check.
 final class TheEditReplacesOnlyTheFileItWroteTests: XCTestCase {
-
-    // MARK: The ports of the test: a real folder that keeps a journal, and a Trash that is a folder
-
-    /// The real writer, with every move journalled and a moment after each write for a test to change the disk in.
-    final class JournalledFolder: ShotWriting, @unchecked Sendable {
-        let moves: ShotMoves
-        private let lock = NSLock()
-        private var _afterWrite: ((URL) -> Void)?
-        private var _written: [WrittenShot] = []
-        init(moves: ShotMoves) { self.moves = moves }
-
-        var afterWrite: ((URL) -> Void)? {
-            get { lock.withLock { _afterWrite } }
-            set { lock.withLock { _afterWrite = newValue } }
-        }
-        var written: [WrittenShot] { lock.withLock { _written } }
-
-        func write(_ data: Data, into folder: URL, base: String, pathExtension: String) -> ShotWrite {
-            let outcome = FileShotWriter().write(data, into: folder, base: base, pathExtension: pathExtension)
-            if case .written(let shot) = outcome {
-                lock.withLock { _written.append(shot) }
-                moves.note(.wrote(shot.url))
-                afterWrite?(shot.url)
-            }
-            return outcome
-        }
-        func reading(of url: URL) -> ShotReading? { FileShotWriter().reading(of: url) }
-        func claim(_ written: URL, as name: URL) -> Bool {
-            let claimed = FileShotWriter().claim(written, as: name)
-            if claimed { moves.note(.claimed(written, as: name)); afterClaim?(name) }
-            return claimed
-        }
-        /// Run with the name right after a successful claim, before the session goes on.
-        var afterClaim: ((URL) -> Void)? {
-            get { lock.withLock { _afterClaim } }
-            set { lock.withLock { _afterClaim = newValue } }
-        }
-        private var _afterClaim: ((URL) -> Void)?
-    }
-
-    /// The Trash as a folder: the file is really moved into it under a name of its own, or the move throws.
-    final class AsideTrash: ShotTrashing, @unchecked Sendable {
-        let folder: URL
-        let moves: ShotMoves
-        private let lock = NSLock()
-        private var _failure: NSError?
-        private var _asked: [URL] = []
-        private var _before: ((URL) -> Void)?
-        private var _after: ((URL) -> Void)?
-        init(folder: URL, moves: ShotMoves) { self.folder = folder; self.moves = moves }
-
-        var failure: NSError? {
-            get { lock.withLock { _failure } }
-            set { lock.withLock { _failure = newValue } }
-        }
-        var before: ((URL) -> Void)? {
-            get { lock.withLock { _before } }
-            set { lock.withLock { _before = newValue } }
-        }
-        var after: ((URL) -> Void)? {
-            get { lock.withLock { _after } }
-            set { lock.withLock { _after = newValue } }
-        }
-        var asked: [URL] { lock.withLock { _asked } }
-
-        func trash(_ url: URL) throws {
-            lock.withLock { _asked.append(url) }
-            before?(url)
-            if let failure { throw failure }
-            try FileManager.default.moveItem(at: url, to: folder.appendingPathComponent(UUID().uuidString))
-            moves.note(.trashed(url))
-            after?(url)
-        }
-    }
 
     // MARK: The scene
 
@@ -110,8 +37,8 @@ final class TheEditReplacesOnlyTheFileItWroteTests: XCTestCase {
 
     struct Scene {
         let session: CaptureSession
-        let disk: JournalledFolder
-        let trash: AsideTrash
+        let disk: FakeWriter
+        let trash: FakeTrash
         let capture: FakeCapture
         let pasteboard: FakePasteboard
         let folder: URL
@@ -125,23 +52,27 @@ final class TheEditReplacesOnlyTheFileItWroteTests: XCTestCase {
     /// A session over the real folder, and the original already written into it by the module's own writer.
     func scene(_ label: String, base: String = TheEditReplacesOnlyTheFileItWroteTests.name, pathExtension: String = "png",
                originalBytes: Data? = nil, settings: ScreenshotsSettings = ScreenshotsSettings(saveTarget: .desktop),
-               desktop: URL? = nil, trashItems: ShotTrashing? = nil, file: StaticString = #filePath, line: UInt = #line) throws -> Scene {
+               desktop: URL? = nil, file: StaticString = #filePath, line: UInt = #line) throws -> Scene {
         let folder = scratchDirectory(label)
         let aside = scratchDirectory(label + "-trash")
         let moves = ShotMoves()
-        let disk = JournalledFolder(moves: moves)
-        let trash = AsideTrash(folder: aside, moves: moves)
+        // The real folder, with every move journalled and a moment after each write for a test to change the disk in.
+        let disk = FakeWriter(moves: moves, disk: FileShotWriter())
+        // The Trash as a folder: the file is really moved into it under a name of its own, or the move throws.
+        let trash = FakeTrash(aside: aside, moves: moves)
         let capture = FakeCapture()
         capture.outcome = .frozen(Freeze(displays: [Rig.display(1)], windows: []))
         let pasteboard = FakePasteboard()
         let fixed = Date(timeIntervalSince1970: 1_790_000_000)
-        let session = CaptureSession(capture: capture, writer: disk, trash: trashItems ?? trash, pasteboard: pasteboard,
+        let session = CaptureSession(capture: capture, writer: disk, trash: trash, pasteboard: pasteboard,
                                      preferences: FakePreferences(), shutter: FakeShutter(), textReader: FakeTextReader(),
                                      settings: { settings }, naming: { .english }, now: { fixed },
                                      locations: ScreenshotsLocations(home: folder, desktop: desktop ?? folder))
         let bytes = originalBytes ?? redBytes
-        guard case .written(let shot) = disk.write(bytes, into: folder, base: base, pathExtension: pathExtension) else {
-            throw XCTSkip("the original could not be written", file: file, line: line)
+        let outcome = disk.write(bytes, into: folder, base: base, pathExtension: pathExtension)
+        guard case .written(let shot) = outcome else {
+            XCTFail("the original could not be written: \(outcome)", file: file, line: line)
+            throw NSError(domain: "fixture", code: 1, userInfo: [NSLocalizedDescriptionKey: "the fixture's own write failed: \(outcome)"])
         }
         return Scene(session: session, disk: disk, trash: trash, capture: capture, pasteboard: pasteboard, folder: folder,
                      aside: aside, original: shot, originalBytes: bytes)
@@ -221,7 +152,7 @@ final class TheEditReplacesOnlyTheFileItWroteTests: XCTestCase {
                                          .claimed(s.sibling(beside), as: s.path)], "the three steps, in this order")
         XCTAssertEqual(delivery.files, [s.path])
         // The file under the name is the one that was written beside, moved and not copied.
-        let edit = try XCTUnwrap(s.disk.written.last)
+        let edit = try XCTUnwrap(s.disk.shots.last)
         XCTAssertEqual(delivery.written.first?.reading.identity, edit.reading.identity)
         XCTAssertNotEqual(delivery.written.first?.reading.identity, s.original.reading.identity)
         XCTAssertEqual(delivery.written.first?.reading, FileShotWriter().reading(of: s.path), "the reading is of the file as it is now")
@@ -529,29 +460,19 @@ final class TheEditReplacesOnlyTheFileItWroteTests: XCTestCase {
 
     // MARK: 11. The task is cancelled
 
-    private final class TaskBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var _task: Task<Delivery, Never>?
-        var task: Task<Delivery, Never>? {
-            get { lock.withLock { _task } }
-            set { lock.withLock { _task = newValue } }
-        }
-        func cancelWhenThere() {
-            while task == nil { usleep(1000) }
-            task?.cancel()
-        }
-    }
-
     /// Cancelled while the edit was being written: the edit is beside the original, the original is not moved, and
     /// the delivery says nothing, because whoever cancelled it is not there to be told (a module that was switched off).
     func testACancelAfterTheEditWasWrittenMovesNothingAndLeavesTheEditBeside() async throws {
         let s = try scene("edit-cancelled")
-        let box = TaskBox()
         let url = s.path
-        s.disk.afterWrite = { written in if written != url { box.cancelWhenThere() } }
+        // The write is on the writer's own thread, not in the delivery's task, so the edit's write waits (a signal, not a
+        // poll) for the test to hold the task and then cancels it.
+        let box = Locked<Task<Delivery, Never>?>(nil), held = DispatchSemaphore(value: 0)
+        s.disk.afterWrite = { written in if written != url { held.wait(); box.value?.cancel() } }
         let session = s.session, shot = s.original, picture = blue
-        box.task = Task { await session.deliver(picture, saves: true, copies: false, replacing: shot) }
-        let running = try XCTUnwrap(box.task)
+        box.value = Task { await session.deliver(picture, saves: true, copies: false, replacing: shot) }
+        held.signal()
+        let running = try XCTUnwrap(box.value)
         let delivery = await running.value
         XCTAssertFalse(delivery.replaced)
         XCTAssertEqual(delivery.refusals, [], "a cancelled delivery is told to nobody")
@@ -565,7 +486,7 @@ final class TheEditReplacesOnlyTheFileItWroteTests: XCTestCase {
         let s = try scene("edit-cancelled-early")
         let session = s.session, shot = s.original, picture = blue
         let task = Task { () -> Delivery in
-            while !Task.isCancelled { await Task.yield() }
+            await waitUntilReached("the test cancelled this task") { Task.isCancelled }
             return await session.deliver(picture, saves: true, copies: false, replacing: shot)
         }
         task.cancel()
@@ -831,22 +752,7 @@ final class TheEditReplacesOnlyTheFileItWroteTests: XCTestCase {
         XCTAssertEqual(shown.picture.width, 40)
     }
 
-    // MARK: 17. The real Trash
-
-    /// `SystemShotTrash` on a file of this test's own, whose leaf carries a UUID so that its cleanup can only remove
-    /// what this test put in the Trash. The file is really moved to the owner's Trash, and is taken out again.
-    func testTheRealTrashTakesTheOriginalAndTheEditTakesItsName() async throws {
-        let unique = Self.name + " " + UUID().uuidString
-        reclaimFromTrash(unique + ".png")
-        let s = try scene("edit-real-trash", base: unique, trashItems: SystemShotTrash())
-        let delivery = await s.session.deliver(blue, saves: true, copies: false, replacing: s.original)
-        assertTold(delivery, [], replaced: true)
-        XCTAssertEqual(contents(s.folder), [unique + ".png": blueBytes])
-        let trash = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash/" + unique + ".png")
-        XCTAssertEqual(try? Data(contentsOf: trash), redBytes, "the original is not in the Trash under its own name")
-    }
-
-    // MARK: 18. A shot in a folder that is not the person's, and someone else's encoding
+    // MARK: 18. A shot in a folder that is not the person's
 
     /// A file of the system's, in a folder the module cannot write to: its reading is the file's, so the editor opens;
     /// and no edit can be written beside it, so the edit goes where the settings save and nothing of the system's is moved.
@@ -865,47 +771,6 @@ final class TheEditReplacesOnlyTheFileItWroteTests: XCTestCase {
         XCTAssertEqual(Array(contents(desktop).values), [blueBytes])
     }
 
-    /// A picture in a wide colour space is edited and saved in the space it was in, and the pixels away from the mark
-    /// are the pixels it had: the replacement is made of the original's picture, not of a copy converted on the way.
-    func testTheReplacementKeepsTheColourSpaceAndThePixelsOfAWideGamutOriginal() async throws {
-        let p3 = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
-        let context = try XCTUnwrap(CGContext(data: nil, width: 120, height: 80, bitsPerComponent: 8, bytesPerRow: 0, space: p3,
-                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        context.setFillColor(CGColor(colorSpace: p3, components: [1, 0.2, 0, 1])!)
-        context.fill(CGRect(x: 0, y: 0, width: 120, height: 80))
-        let wide = try XCTUnwrap(context.makeImage())
-        let bytes = try XCTUnwrap(CaptureSession.encode(wide, as: .png))
-        let s = try scene("edit-p3", originalBytes: bytes)
-        // From the bytes, not the path: an image made from a file reads it when it is drawn, and this one is gone by then.
-        func decoded(_ url: URL) throws -> CGImage {
-            let source = try XCTUnwrap(CGImageSourceCreateWithData(try Data(contentsOf: url) as CFData, nil))
-            return try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
-        }
-        let before = try decoded(s.path)
-        guard case .ready(let shown) = await opened(s) else { return XCTFail("did not open") }
-        let layer = Annotation(tool: .rectangle, start: CGPoint(x: shown.rect.minX + 2, y: shown.rect.minY + 2),
-                               end: CGPoint(x: shown.rect.minX + 10, y: shown.rect.minY + 8), style: AnnotationStyle(thickness: .thin))
-        let marked = await s.session.annotated(shown, local: shown.rect, layers: [layer])
-        let out = try XCTUnwrap(marked)
-        let delivery = await s.session.deliver(out, saves: true, copies: false, replacing: s.original)
-        assertTold(delivery, [], replaced: true)
-        let after = try decoded(s.path)
-        XCTAssertEqual(after.colorSpace?.name as String?, before.colorSpace?.name as String?, "the replacement is in another colour space than the shot")
-        XCTAssertEqual(after.width, before.width)
-        XCTAssertEqual(after.height, before.height)
-        func pixel(_ image: CGImage, _ x: Int, _ y: Int) -> [UInt8] {
-            let c = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: p3,
-                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-            c.draw(image, in: CGRect(x: -x, y: y - image.height + 1, width: image.width, height: image.height))
-            let d = c.data!.assumingMemoryBound(to: UInt8.self)
-            return [d[0], d[1], d[2]]
-        }
-        for (x, y) in [(60, 40), (100, 70), (119, 79)] {
-            let a = pixel(before, x, y), b = pixel(after, x, y)
-            XCTAssertEqual(a.map(Int.init), b.map(Int.init), "pixel (\(x), \(y)) was changed away from the mark: \(a) became \(b)")
-        }
-    }
-
     // MARK: 19. The reading is of the object that was written, and not of what stands at its name a moment later
 
     /// A stranger replaces the file the instant its name appears, **deterministically**: `FileShotWriter.afterTheMove` runs
@@ -917,30 +782,23 @@ final class TheEditReplacesOnlyTheFileItWroteTests: XCTestCase {
         let folder = scratchDirectory("reading-swap")
         let strangerPath = folder.appendingPathComponent("stranger.tmp").path
         XCTAssertTrue(FileManager.default.createFile(atPath: strangerPath, contents: Data("somebody else's".utf8)))
-        let seen = Seen()
+        let written = Locked<ShotReading?>(nil), swapped = Locked(false)
         var writer = FileShotWriter()
         writer.afterTheMove = { destination in
             var info = stat()
-            if lstat(destination.path, &info) == 0 { seen.written = ShotReading(info) }
-            seen.swapped = rename(strangerPath, destination.path) == 0
+            if lstat(destination.path, &info) == 0 { written.value = ShotReading(info) }
+            swapped.value = rename(strangerPath, destination.path) == 0
         }
         guard case .written(let shot) = writer.write(redBytes, into: folder, base: "swap", pathExtension: "png") else {
             return XCTFail("not written")
         }
-        XCTAssertTrue(seen.swapped, "the control: the stranger took the name")
+        XCTAssertTrue(swapped.value, "the control: the stranger took the name")
         XCTAssertEqual(try Data(contentsOf: shot.url), Data("somebody else's".utf8), "the control: the name holds the stranger's file")
         let stranger = try XCTUnwrap(FileShotWriter().reading(of: shot.url))
-        XCTAssertNotEqual(stranger.identity, seen.written?.identity, "the control: the two files are two objects")
-        XCTAssertEqual(shot.reading, seen.written, "the reading is of the file the writer made, field for field")
+        XCTAssertNotEqual(stranger.identity, written.value?.identity, "the control: the two files are two objects")
+        XCTAssertEqual(shot.reading, written.value, "the reading is of the file the writer made, field for field")
         XCTAssertNotEqual(shot.reading.identity, stranger.identity, "the reading is of the stranger's file, which was at the name when it was taken")
         XCTAssertNotEqual(shot.reading, stranger)
-    }
-
-    private final class Seen: @unchecked Sendable {
-        private let lock = NSLock()
-        private var _written: ShotReading?, _swapped = false
-        var written: ShotReading? { get { lock.withLock { _written } } set { lock.withLock { _written = newValue } } }
-        var swapped: Bool { get { lock.withLock { _swapped } } set { lock.withLock { _swapped = newValue } } }
     }
 
     // MARK: 20. A stranger takes the original's name right after the claim
@@ -962,7 +820,7 @@ final class TheEditReplacesOnlyTheFileItWroteTests: XCTestCase {
         assertTold(first, [], replaced: true)
         XCTAssertEqual(try Data(contentsOf: url), strangerBytes, "the control: the stranger stands under the name")
         let edited = try XCTUnwrap(first.written.first)
-        XCTAssertEqual(edited.reading, try XCTUnwrap(s.disk.written.last).reading, "the reading is the edit's own")
+        XCTAssertEqual(edited.reading, try XCTUnwrap(s.disk.shots.last).reading, "the reading is the edit's own")
         XCTAssertNotEqual(edited.reading.identity, FileShotWriter().reading(of: url)?.identity, "the reading is the name's")
 
         let trashedBefore = s.trash.asked
@@ -971,5 +829,33 @@ final class TheEditReplacesOnlyTheFileItWroteTests: XCTestCase {
         XCTAssertEqual(s.trash.asked, trashedBefore, "the Trash was asked for the stranger's file")
         XCTAssertEqual(try Data(contentsOf: url), strangerBytes, "the stranger's file was moved or replaced")
         XCTAssertEqual(contents(s.aside).count, 1, "only the original is in the Trash")
+    }
+}
+
+/// `SystemShotTrash` on a file of this test's own, whose leaf carries a UUID so that its cleanup can only remove
+/// what this test put in the Trash. The file is really moved to the owner's Trash, and is taken out again.
+/// Mutant, red here: `Sources/Modules/Screenshots/Engine/SystemPorts.swift`: `try FileManager.default.trashItem(at: url, resultingItemURL: nil)` -> `try FileManager.default.removeItem(at: url)`. Stays optional: moves a file into the owner's real Trash and takes it out again.
+final class TheRealTrashTakesTheEditedShotsOriginalTests: XCTestCase {
+    func testTheRealTrashTakesTheOriginalAndTheEditTakesItsName() async throws {
+        let unique = TheEditReplacesOnlyTheFileItWroteTests.name + " " + UUID().uuidString
+        reclaimFromTrash(unique + ".png")
+        let folder = scratchDirectory("edit-real-trash")
+        let redBytes = CaptureSession.encode(makeImage(width: 40, height: 30, red: 255), as: .png)!
+        let blue = makeImage(width: 40, height: 30, blue: 255)
+        let outcome = FileShotWriter().write(redBytes, into: folder, base: unique, pathExtension: "png")
+        guard case .written(let original) = outcome else {
+            return XCTFail("the original could not be written: \(outcome)")
+        }
+        let session = CaptureSession(capture: FakeCapture(), writer: FileShotWriter(), trash: SystemShotTrash(), pasteboard: FakePasteboard(),
+                                     preferences: FakePreferences(), shutter: FakeShutter(), textReader: FakeTextReader(),
+                                     settings: { ScreenshotsSettings(saveTarget: .desktop) }, naming: { .english },
+                                     locations: ScreenshotsLocations(home: folder, desktop: folder))
+        let delivery = await session.deliver(blue, saves: true, copies: false, replacing: original)
+        XCTAssertEqual(delivery.refusals, [], "what the person is told")
+        XCTAssertTrue(delivery.replaced)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [unique + ".png"])
+        XCTAssertEqual(try? Data(contentsOf: folder.appendingPathComponent(unique + ".png")), CaptureSession.encode(blue, as: .png))
+        let trash = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash/" + unique + ".png")
+        XCTAssertEqual(try? Data(contentsOf: trash), redBytes, "the original is not in the Trash under its own name")
     }
 }

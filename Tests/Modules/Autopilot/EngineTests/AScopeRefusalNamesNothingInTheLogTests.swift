@@ -7,13 +7,12 @@ import HelmTestSupport
 /// What a scope refusal leaves in `helm.log`, and what the sweep reads before
 /// the runner is ever asked.
 ///
-/// The history already writes neither the name nor the path of a file refused
-/// for lying outside the allowed folders (`AFolderReachedThroughALinkIsNotReadTests`).
-/// The log is the same kind of place — readable by any process running as the
-/// user, with no grant — and the sweep's and the watcher's warning lines named
-/// the file there all the same: `refused <path>: outOfScope`, the leaf in clear.
-/// Reachable by a link put in place of an ancestor between the root check and
-/// the walk.
+/// The history writes neither the name nor the path of a file refused for lying
+/// outside the allowed folders (`AFolderReachedThroughALinkIsNotReadTests`).
+/// The log is the same kind of place, readable by any process running as the
+/// user with no grant, so the sweep's and the watcher's warning lines name the
+/// rule and not the file. Reachable by a link put in place of an ancestor
+/// between the root check and the walk.
 ///
 /// And the second half of the same window: what the walk *returns* is filtered
 /// by the same gate the runner would apply, so a file the gate refuses is never
@@ -30,10 +29,7 @@ final class AScopeRefusalNamesNothingInTheLogTests: XCTestCase {
         try FileManager.default.createSymbolicLink(
             at: home.appendingPathComponent("Stuff"),
             withDestinationURL: home.appendingPathComponent("Library"))
-        engine = AutopilotEngine(
-            store: NamespacedStore(namespace: "autopilot.test.\(UUID().uuidString)",
-                                   backing: InMemoryKeyValueStore()),
-            home: home.path, keys: TestRuleKey(), sequence: TestRuleSequence())
+        engine = AutopilotEngine.scratch(home: home.path)
     }
 
     private func watch(_ path: String) -> WatchedFolder {
@@ -44,7 +40,7 @@ final class AScopeRefusalNamesNothingInTheLogTests: XCTestCase {
     }
 
     private func logged() -> [String] {
-        HelmLog.shared.recentEntries().filter { $0.category == AutopilotEngine.moduleID }.map(\.message)
+        loggedLines(AutopilotEngine.moduleID)
     }
 
     /// The line a runner refusal for scope writes — the one a file that vanishes
@@ -70,9 +66,7 @@ final class AScopeRefusalNamesNothingInTheLogTests: XCTestCase {
     /// ordinary file in the same batch, which is what shows the watcher ran,
     /// does not name the protected one either.
     func testAWatcherEventBehindTheLinkLogsNothingAboutIt() throws {
-        HelmLog.shared.setEnabled(true)
-        defer { HelmLog.shared.setEnabled(false); HelmLog.shared.clearTail() }
-        HelmLog.shared.clearTail()
+        tailTheLog()
         try write("Real/Inbox/notes.pdf", in: home)
         engine.folders = [watch(home.appendingPathComponent("Stuff/Inbox").path),
                           watch(home.appendingPathComponent("Real/Inbox").path)]

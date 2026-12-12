@@ -4,19 +4,13 @@ import HelmRuntime
 /// Swift read as text, for the checks that pin something no type system says.
 ///
 /// `RepoSource` answers *which* files and hands back their lines; this answers
-/// what is in one. The family it serves is already large — an event name that
-/// must not be a literal, a list that must agree with the tree, a control that
-/// must be reachable from the keyboard — and two of them now need more than a
-/// line at a time: a call whose arguments span four lines, and the body of one
-/// function so a rule can be about what that function does.
+/// what is in one, including what spans lines: a call whose arguments span
+/// several lines, and the body of one function.
 ///
-/// **`RepoSource.code` is not enough, and it is not wrong.** It strips a comment
-/// tail from one line, which is exactly right for a scan that reads a line at a
-/// time and is why every such scan uses it. It cannot see that a `"""` block
-/// spans lines, or that a `//` inside a string is not a comment. The first cost
-/// a real finding: the keychain-port guard reported two of its own fixtures —
-/// Swift quoted inside a `"""` — as offences in `Tests/`, and it did that on the
-/// first run it was ever given.
+/// `RepoSource.code` strips a comment tail from one line, which is right for a
+/// line scan. It cannot see that a `"""` block spans lines, or that a `//`
+/// inside a string is not a comment, so Swift quoted in a fixture would read as
+/// code.
 public enum SwiftSource {
 
     // MARK: - Reading it as the compiler roughly would
@@ -35,19 +29,12 @@ public enum SwiftSource {
     /// `source` with comments blanked and the insides of string literals **kept**
     /// — the other half of the same walk, for a scan whose subject is a literal.
     ///
-    /// **`code` is the wrong reading for one family of check and it is not
-    /// obviously wrong.** The orphan-translation scan asks whether anything in
-    /// the tree still says `L("Off")`; run over `code` output that line reads
-    /// `L("")` and all 1054 keys report as dead at once, which at least fails
-    /// loudly. Run over the **raw** file it reads the opposite way and fails
-    /// silently: this repository writes backticked names inside doc comments on
-    /// purpose — `DocumentsNameTheTreeTests` exists to read them back — so
-    /// `Sources/HelmApp/AppStrings.swift`'s «Not `L("Off")`» keeps the key «Off»
-    /// alive by explaining why nothing uses it there.
+    /// The orphan-translation scan asks whether anything still says `L("Off")`.
+    /// Over `code` output that reads `L("")` and every key looks dead. Over the
+    /// raw file a doc comment saying «Not `L("Off")`» keeps the key alive.
     ///
-    /// Not a second walk, and it could not be one: a `//` inside a string is not
-    /// a comment, so blanking comments correctly already requires parsing every
-    /// literal. It is the same parse with the copying turned back on.
+    /// The same parse with the copying turned on: blanking comments correctly
+    /// already requires parsing every literal.
     ///
     /// Escapes come back **as written**: `\"` stays `\"`. A caller that decodes
     /// them does it afterwards, because decoding first would end a literal at
@@ -56,16 +43,8 @@ public enum SwiftSource {
         read(source, keepingStrings: true)
     }
 
-    /// The delimiters, hoisted. They were `Array("…")` literals inside the loop
-    /// — seven of them built at **every character position**, beside a `String`
-    /// allocated per character by `take(1)`, and that is where the whole cost
-    /// was. Measured over every file of `Sources/` on 2026-08-21, three readings
-    /// each: **3.728 / 3.734 / 3.743 s before, 0.557 / 0.559 / 0.558 s after**,
-    /// with the output byte-identical on every file of `Sources/` and `Tests/`
-    /// and on the corpus of unterminated literals, raw blocks, CRLF and emoji
-    /// that `ACommentIsNotAUseOfAKeyTests` keeps. Worth having because XCTest
-    /// builds an instance per test case, so a class of ten whole-tree scans paid
-    /// the old cost ten times.
+    /// The delimiters, hoisted out of the loop so none is built per character:
+    /// this walk runs over the whole tree, and its cost is per character.
     private static let lineComment: [Character] = ["/", "/"]
     private static let blockOpen: [Character] = ["/", "*"]
     private static let blockClose: [Character] = ["*", "/"]
@@ -86,11 +65,8 @@ public enum SwiftSource {
 
     /// One walk, two readings: comments always go, literals go or stay.
     ///
-    /// Written against an index into `[Character]` rather than a consuming
-    /// slice, so that recognising a delimiter compares characters in place
-    /// instead of building an array to compare against — and accumulating into
-    /// `[Character]`, which appends without re-encoding, rather than into a
-    /// `String` grown one grapheme at a time.
+    /// An index into `[Character]`, so a delimiter is compared in place, and an
+    /// output `[Character]`, which appends without re-encoding.
     private static func read(_ source: String, keepingStrings: Bool) -> String {
         let characters = Array(source)
         let count = characters.count
@@ -118,15 +94,10 @@ public enum SwiftSource {
         func skip(to close: [Character], escaping: Bool, keeping: Bool) {
             while index < count {
                 if escaping, characters[index] == "\\" {
-                    // A `\` right before a newline is Swift's own line
-                    // continuation inside a `"""` literal: the *decoded*
-                    // value drops the newline, but the raw text still has
-                    // one, and every line number below it is counted
-                    // against the raw text. Compared against `"\n"`, the
-                    // same spelling the non-escape branch below already
-                    // keeps — this file does not track `\r\n` as a second
-                    // spelling anywhere else, so the escape branch should
-                    // not start.
+                    // A `\` before a newline is a line continuation inside
+                    // `"""`: the raw text keeps the newline, and line numbers
+                    // count the raw text. Only `"\n"`, as everywhere in this
+                    // file; `\r\n` is not tracked.
                     if !keeping, index + 1 < count, characters[index + 1] == "\n" {
                         out.append("\n")
                     }
@@ -189,16 +160,9 @@ public enum SwiftSource {
     /// reads one — **walked, loaded and parsed once a process**, however many
     /// test cases ask for it.
     ///
-    /// **XCTest builds an instance per test case.** An instance method that
-    /// reads the tree therefore reads it once per *case*, not once per class,
-    /// and three whole-tree scans in a twelve-case class is thirty-six walks.
-    /// Measured on 2026-08-21, the two classes that did this cost 11.1 s and
-    /// 14.9 s of a suite whose other hundred-odd classes are milliseconds.
-    ///
-    /// The tree does not change while the suite runs, so the answer is the same
-    /// every time and the second walk buys nothing. `TheTreeIsReadOnceAProcessTests`
-    /// is the promise: it counts the files taken off disk and asks the reader
-    /// twice.
+    /// XCTest builds an instance per test case, so an instance method would
+    /// walk the tree once per case. The tree does not change while the suite
+    /// runs, so a second walk buys nothing.
     public static func code(under directory: String) throws -> [Read] {
         try files(under: directory, keepingStrings: false)
     }
@@ -206,28 +170,14 @@ public enum SwiftSource {
     /// The same, read as `uncommented(_:)` reads one — comments blanked,
     /// literals kept.
     ///
-    /// **Cached apart from `code(under:)` and not merely alongside it.** One
-    /// cache keyed on the directory would serve whichever caller came second
-    /// the first one's text, and that failure is silent in the direction that
-    /// matters: every `L("Off")` in the tree arrives as `L("")` and the orphan
-    /// scan condemns all thousand-odd keys at once.
+    /// Cached apart from `code(under:)`: one cache keyed on the directory alone
+    /// would hand the second caller the first one's reading, and every
+    /// `L("Off")` would arrive as `L("")`.
     public static func uncommented(under directory: String) throws -> [Read] {
         try files(under: directory, keepingStrings: true)
     }
 
-    /// How many files the two readers above have taken off disk in this
-    /// process.
-    ///
-    /// A counter is the only way to write «and not again» down as an assertion.
-    /// Timing it would be a test of this Mac's mood, and comparing the two
-    /// answers proves only that the reader is a function.
-    public static var filesRead: Int { counter.value }
-
-    /// **`LockedMemo` rather than a fifth hand-rolled one.** It is `HelmRuntime`'s,
-    /// it is one lock and one dictionary with the build under the lock, and its
-    /// own documentation is the account of the four copies that existed before
-    /// it — three of them under one name and already not the same thing. This
-    /// was written as a sixth before that was noticed.
+    /// `HelmRuntime`'s `LockedMemo`, not a hand-rolled one.
     ///
     /// The value is a `Result` so the throwing read fits a non-throwing memo,
     /// and a failure is remembered on purpose: the subject is a fixed tree, so
@@ -241,35 +191,12 @@ public enum SwiftSource {
         let key = (keepingStrings ? "kept:" : "code:") + directory
         return try tree.value(for: key) {
             Result {
-                let read = try RepoSource.swiftFiles(under: directory).map {
+                try RepoSource.swiftFiles(under: directory).map {
                     Read(path: $0, text: self.read(try RepoSource.text(of: $0),
                                                    keepingStrings: keepingStrings))
                 }
-                counter.add(read.count)
-                return read
             }
         }.get()
-    }
-
-    private static let counter = Counter()
-
-    /// An accumulator, which is why it is not `ProgressBox` next door: that one
-    /// records the *last* value a progress callback reported, and this adds.
-    private final class Counter: @unchecked Sendable {
-        private let lock = NSLock()
-        private var total = 0
-
-        func add(_ n: Int) {
-            lock.lock()
-            total += n
-            lock.unlock()
-        }
-
-        var value: Int {
-            lock.lock()
-            defer { lock.unlock() }
-            return total
-        }
     }
 
     // MARK: - Call sites
@@ -316,17 +243,10 @@ public enum SwiftSource {
     ///   by something.
     public static func callSites(of callee: String, in source: String,
                                  wholeWords: Bool = true) -> [Call] {
-        // **A fast no, before the copy.** The walk below needs the whole source
-        // as `[Character]` before it can look at anything, and a call site *is*
-        // an occurrence of `callee(` — so a source without that substring has
-        // none, exactly rather than probably
-        // (`testAFileThatNeverSpellsTheTypeHoldsNoConstructionOfIt`).
-        //
-        // It belongs here and not at a caller: every scan that asks about
-        // several callees over one tree was paying a copy per callee, and
-        // `PortsAtConstruction` — three subjects over all of `Tests/` — made
-        // three of every file for answers two of them could not hold. Measured
-        // 2026-08-21, that scan went 2.421 s to 0.200 s.
+        // A fast no before the copy: a call site is an occurrence of
+        // `callee(`, so a source without that substring has none. Here rather
+        // than at a caller, because a scan asking about several callees over
+        // one tree would otherwise copy every file once per callee.
         guard source.contains(callee + "(") else { return [] }
         var out: [Call] = []
         let characters = Array(source)
@@ -361,10 +281,8 @@ public enum SwiftSource {
         while index < characters.count {
             let character = characters[index]
             // A literal is copied whole and never inspected: its parentheses are
-            // not the call's. Redundant once `code(_:)` has blanked the insides —
-            // and kept anyway, because this is callable without it and a reader
-            // that is only correct on pre-processed input is one somebody will
-            // use on the other kind.
+            // not the call's. Needed even after `code(_:)`, because this is
+            // callable on raw input too.
             guard character != "\"" else {
                 let end = endOfString(from: index, in: characters)
                 current += String(characters[index..<end])
@@ -405,306 +323,6 @@ public enum SwiftSource {
         return characters.count
     }
 
-    // MARK: - Literals
-
-    /// A single string literal, as the source wrote it and as it reads once
-    /// Swift's own escapes and interpolations have run.
-    ///
-    /// `raw` keeps `\(…)` untouched — a caller reporting the offending line back
-    /// to a person wants the source, not a re-encoding of it. `value` decodes
-    /// every other escape (`decodingEscapes`) and stands each interpolation in
-    /// for one `interpolation` character, because a rule about spacing or
-    /// quotation marks is a rule about what the text reads as, and the four
-    /// characters `\`, `(`, `f`, `r` that happen to sit inside a French row
-    /// calling `files("fr")` are not that.
-    public struct Literal: Sendable, Equatable {
-        public let raw: String
-        public let value: String
-
-        public init(raw: String, value: String) {
-            self.raw = raw
-            self.value = value
-        }
-    }
-
-    /// The character `value` stands an interpolation in for — visibly neither a
-    /// space nor a mark, so a rule that reads spacing or quotation punctuation
-    /// cannot mistake one for either.
-    public static let interpolation: Character = "\u{FFFC}"
-
-    /// Swift's own escapes, decoded the way they read at runtime — one pass,
-    /// left to right, because an escape spends its own backslash. Decoding
-    /// `\u{…}` and `\"` as two separate whole-string substitutions, in either
-    /// order, cannot tell an escaped backslash from a plain one: the first
-    /// substitution to run owns every backslash alike, so `\\u{00A0}` — one
-    /// escaped backslash followed by the six literal characters `u{00A0}` —
-    /// came back as a decoded unbreakable space, the same three bytes a real
-    /// `\u{00A0}` decodes to. A single left-to-right walk spends `\\`'s two
-    /// characters before either backslash can be read again, so the text
-    /// after it is never mistaken for an escape of its own.
-    ///
-    /// Moved here from `NoOrphanTranslationsTests`, which owned the only copy of
-    /// this before `literals(in:)` needed the same reading: Swift writes
-    /// `\u{2014}` where a `.strings` file carries `—`, and the escaped double
-    /// quote is the same trap one level in — four changelog entries quote a
-    /// control by name, which Swift spells `\"`.
-    public static func decodingEscapes(_ source: String) -> String {
-        let characters = Array(source)
-        let count = characters.count
-        var out = ""
-        out.reserveCapacity(count)
-        var i = 0
-        while i < count {
-            guard characters[i] == "\\", i + 1 < count else {
-                out.append(characters[i])
-                i += 1
-                continue
-            }
-            switch characters[i + 1] {
-            case "\\": out.append("\\"); i += 2
-            case "\"": out.append("\""); i += 2
-            case "'": out.append("'"); i += 2
-            case "n": out.append("\n"); i += 2
-            case "t": out.append("\t"); i += 2
-            case "r": out.append("\r"); i += 2
-            case "0": out.append("\0" as Character); i += 2
-            case "u":
-                guard i + 2 < count, characters[i + 2] == "{",
-                      let close = characters[(i + 3)...].firstIndex(of: "}"),
-                      let scalar = UInt32(String(characters[(i + 3)..<close]), radix: 16),
-                      let unicode = Unicode.Scalar(scalar)
-                else {
-                    out.append(characters[i])
-                    i += 1
-                    continue
-                }
-                out.append(Character(unicode))
-                i = close + 1
-            default:
-                out.append(characters[i])
-                i += 1
-            }
-        }
-        return out
-    }
-
-    /// Every string literal in `code`, in the order it is written —
-    /// interpolation aware, so a literal nested inside `\( … )`
-    /// (`\(items("fr"))`) is never read as ending the literal that holds it.
-    ///
-    /// Reads `"…"`, `"""…"""` and either wrapped in **any number** of `#` —
-    /// `##"a "# b"##` is one literal closed by `"##`, not by the first `"#` a
-    /// walk that only knew one hash would stop at. `path` names what a thrown
-    /// error reports; callers with no file to report — a fixture, an
-    /// expression already sliced out of one — may leave it at its default.
-    ///
-    /// Throws rather than returning fewer literals than were written: a literal
-    /// this walk cannot close is a literal a caller must not read as absent.
-    public static func literals(in code: String, path: String = "<literal>") throws -> [Literal] {
-        let characters = Array(code)
-        let count = characters.count
-        var out: [Literal] = []
-        var index = 0
-        while index < count {
-            if isLiteralStart(characters, index) {
-                let (literal, next) = try readLiteral(characters, from: index, path: path)
-                out.append(literal)
-                index = next
-            } else {
-                index += 1
-            }
-        }
-        return out
-    }
-
-    /// One past the end of the literal opening at `index` — the boundary half
-    /// of `readLiteral(_:from:path:)`, for a caller that only needs to skip
-    /// the literal rather than read it (`InlineTables`' own walk, over the
-    /// same rule so the two can never disagree on where a literal ends).
-    static func endOfLiteral(_ characters: [Character], _ index: Int, path: String) throws -> Int {
-        try readLiteral(characters, from: index, path: path).1
-    }
-
-    /// Whether `characters[index]` opens a string literal — `"`, or one or
-    /// more `#` followed eventually by `"`.
-    private static func isLiteralStart(_ characters: [Character], _ index: Int) -> Bool {
-        guard index < characters.count else { return false }
-        if characters[index] == "\"" { return true }
-        guard characters[index] == "#" else { return false }
-        var i = index
-        while i < characters.count, characters[i] == "#" { i += 1 }
-        return i < characters.count && characters[i] == "\""
-    }
-
-    /// One literal starting at `index` — the hash count and single-versus-
-    /// triple quote are read off the text itself rather than passed in, so a
-    /// literal wrapped in any number of `#` is closed correctly and its own
-    /// interpolation marker (`\(` with no hashes, `\#(`, `\##(`, … with as
-    /// many as the literal opened with) is recognised at the same width.
-    ///
-    /// `undecoded` mirrors `raw` but with every interpolation span collapsed
-    /// to one `interpolation` character in its place, so `decodingEscapes` —
-    /// which knows nothing about interpolation — can run over the rest
-    /// unmodified. A raw literal (`hashes > 0`) processes no other escape:
-    /// `\"` inside one is two literal characters, not an escaped quote, which
-    /// is exactly why its closing delimiter has to repeat the hash count —
-    /// nothing shorter can end it by accident.
-    private static func readLiteral(_ characters: [Character], from index: Int,
-                                    path: String) throws -> (Literal, Int) {
-        let count = characters.count
-        var i = index
-        var hashes = 0
-        while i < count, characters[i] == "#" { hashes += 1; i += 1 }
-        guard i < count, characters[i] == "\"" else {
-            throw UISources.Failure("\(path):\(lineOf(characters, index)) — a literal does not open "
-                                    + "with a quote")
-        }
-        let triple = i + 2 < count && characters[i + 1] == "\"" && characters[i + 2] == "\""
-        let hashText = String(repeating: "#", count: hashes)
-        var raw = hashText + (triple ? "\"\"\"" : "\"")
-        i += triple ? 3 : 1
-        var undecoded = ""
-
-        let closeQuotes = triple ? 3 : 1
-        func matchesClose(at position: Int) -> Bool {
-            guard position + closeQuotes + hashes <= count else { return false }
-            for offset in 0..<closeQuotes where characters[position + offset] != "\"" { return false }
-            for offset in 0..<hashes where characters[position + closeQuotes + offset] != "#" {
-                return false
-            }
-            return true
-        }
-        let marker = ["\\"] + Array(repeating: Character("#"), count: hashes) + ["("]
-        func matchesInterpolation(at position: Int) -> Bool {
-            guard position + marker.count <= count else { return false }
-            for offset in 0..<marker.count where characters[position + offset] != marker[offset] {
-                return false
-            }
-            return true
-        }
-
-        while i < count {
-            if matchesClose(at: i) {
-                let closeLength = closeQuotes + hashes
-                raw += String(characters[i..<(i + closeLength)])
-                i += closeLength
-                return (Literal(raw: raw, value: decodingEscapes(undecoded)), i)
-            }
-            if matchesInterpolation(at: i) {
-                let (span, next) = try readInterpolation(characters, markerStart: i,
-                                                          hashes: hashes, path: path)
-                raw += span
-                undecoded.append(interpolation)
-                i = next
-                continue
-            }
-            // A raw literal (hashes > 0) processes no other escape — its
-            // closing delimiter is the only thing a backslash cannot hide
-            // from, since ending it takes as many `#` as opening it did.
-            if hashes == 0, characters[i] == "\\", i + 1 < count {
-                raw.append(characters[i])
-                raw.append(characters[i + 1])
-                undecoded.append(characters[i])
-                undecoded.append(characters[i + 1])
-                i += 2
-                continue
-            }
-            raw.append(characters[i])
-            undecoded.append(characters[i])
-            i += 1
-        }
-        throw UISources.Failure("\(path):\(lineOf(characters, index)) — an unterminated string literal")
-    }
-
-    /// The text of one interpolation span, from its own backslash (and, for a
-    /// raw literal, the hashes between it and the `(`) to the matching `)` —
-    /// a nested string literal, of any hash count, is skipped whole, because
-    /// its own parentheses and quotes are not the interpolation's. This is
-    /// how `\(f(#"C:\"#))` reads: the raw literal inside the call is one
-    /// token to this walk, so the `)` that closes it is never read as the
-    /// one that closes `f(`.
-    private static func readInterpolation(_ characters: [Character], markerStart: Int, hashes: Int,
-                                          path: String) throws -> (String, Int) {
-        let count = characters.count
-        let marker = "\\" + String(repeating: "#", count: hashes) + "("
-        var span = marker
-        var i = markerStart + marker.count
-        var depth = 1
-        while i < count {
-            if isLiteralStart(characters, i) {
-                let (nested, next) = try readLiteral(characters, from: i, path: path)
-                span += nested.raw
-                i = next
-                continue
-            }
-            let character = characters[i]
-            span.append(character)
-            if character == "(" {
-                depth += 1
-                i += 1
-            } else if character == ")" {
-                depth -= 1
-                i += 1
-                if depth == 0 { return (span, i) }
-            } else {
-                i += 1
-            }
-        }
-        throw UISources.Failure("\(path):\(lineOf(characters, markerStart)) — an unterminated "
-                                + "interpolation")
-    }
-
-    private static func lineOf(_ characters: [Character], _ index: Int) -> Int {
-        characters[..<index].filter { $0 == "\n" }.count + 1
-    }
-
-    // MARK: - Modifier chains
-
-    /// The SwiftUI modifier chain the line at `index` belongs to, by brace
-    /// depth rather than by indent.
-    ///
-    /// **Two accessibility guards need exactly this and it was written twice.**
-    /// `KeyboardReachableControlsTests` asks whether a tap gesture's own chain
-    /// carries an accessibility action; `AHeadingIsAHeadingToTheRotorTests` asks
-    /// whether a heading's own chain carries `.isHeader`. Both must stop at the
-    /// end of the chain and not read the control underneath — a chain that ran
-    /// on would take the neighbour's trait and report a bare heading as judged.
-    ///
-    /// **Depth and not indent**, which is the reading the first of the two had
-    /// to fix: the closing brace of a multi-line closure is a line no deeper
-    /// than the modifier's own that does not begin with a dot, so an indent walk
-    /// ended the chain there and could not see a modifier three lines further
-    /// down. Any offender could have been hidden from such a rule by pressing
-    /// return.
-    ///
-    /// A blank line or a comment-only line does not end a chain: the modifiers
-    /// in this repository are separated by their own explanations. Those
-    /// explanations are **stripped from what comes back**, and that is not
-    /// optional — both rules are written down in a comment that quotes the very
-    /// modifier they look for, so a chain carrying its own comments reports the
-    /// reasoning as the finding.
-    public static func modifierChain(from index: Int, in lines: [String]) -> String {
-        var text = RepoSource.code(lines[index])
-        var depth = braces(in: text)
-        for raw in lines.dropFirst(index + 1) {
-            let code = RepoSource.code(raw)
-            let body = code.trimmingCharacters(in: .whitespaces)
-            if depth > 0 {
-                text += "\n" + code
-                depth += braces(in: code)
-                continue
-            }
-            guard body.isEmpty || body.hasPrefix(".") else { break }
-            text += "\n" + code
-            depth += braces(in: code)
-        }
-        return text
-    }
-
-    private static func braces(in code: String) -> Int {
-        code.filter { $0 == "{" }.count - code.filter { $0 == "}" }.count
-    }
-
     // MARK: - Bodies
 
     /// A named declaration and the braces around its body.
@@ -720,13 +338,9 @@ public enum SwiftSource {
     /// Every `class`/`struct`/`actor`/`enum`/`extension`/`protocol` body in
     /// `source`.
     ///
-    /// **Not "the nearest declaration above".** That was the first reading, and
-    /// it was wrong on the very file the keychain-port guard was written for:
-    /// `DuplicatesViewModel` declares a nested `enum Phase` above its own `init`,
-    /// so the nearest declaration above that init is `Phase` — the subject was
-    /// filed under a type nothing ever constructs, and the rule went quietly
-    /// green over the three call sites it existed for. A brace stack is the only
-    /// reading that survives nesting, and nesting is the normal shape here.
+    /// A brace stack, not "the nearest declaration above": a nested `enum`
+    /// declared above a type's own `init` would claim that init, and nesting is
+    /// the normal shape here.
     public static func typeBodies(in source: String) -> [Body] {
         bodies(in: source, after: ["class", "struct", "actor", "enum", "extension", "protocol"])
     }
@@ -742,16 +356,6 @@ public enum SwiftSource {
         bodies.filter { $0.contains(offset) }.min { $0.width < $1.width }
     }
 
-    /// The text of the first body named `name`, or nothing.
-    ///
-    /// «First», not «the one», and deliberately: an overloaded name has more than
-    /// one, and a caller that cares asks `functionBodies` and picks. A caller that
-    /// does not is asking about a name it believes is unique, and
-    /// `bodiesNamed(_:in:)` is what proves that belief.
-    public static func body(of name: String, in source: String) -> String? {
-        bodiesNamed(name, in: source).first
-    }
-
     /// The text of every body declared under `name`.
     public static func bodiesNamed(_ name: String, in source: String) -> [String] {
         let characters = Array(source)
@@ -762,9 +366,8 @@ public enum SwiftSource {
     /// What a completed word does to the reading: introduce a declaration, name
     /// one that was introduced, or nothing.
     ///
-    /// Its own function because the walk below is otherwise one loop carrying
-    /// every decision in this file, and a reader that has to hold all of them at
-    /// once is how the nested-`enum` misreading survived review.
+    /// Its own function so the walk below does not carry every decision in one
+    /// loop.
     private static func introduced(_ word: String, _ keywords: Set<String>,
                                    _ pending: String?, _ expectingName: Bool)
     -> (pending: String?, expectingName: Bool) {
@@ -786,8 +389,7 @@ public enum SwiftSource {
         var word = ""
         /// Depth inside a parameter list. Without it, `init(trashing: … = { … })`
         /// hands the declaration's name to the closure and the real body comes
-        /// back anonymous — which is `DuplicatesEngine.init` and
-        /// `ActionRecord.of`, two of the declarations these scans are about.
+        /// back anonymous.
         var parens = 0
         func endWord() {
             defer { word = "" }

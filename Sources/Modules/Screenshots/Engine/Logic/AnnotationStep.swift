@@ -10,16 +10,13 @@ import Foundation
 /// asks the list it is drawing. A drawn layer that holds a number is stale as soon as another step goes before it, so a cache of
 /// them keeps the number it was built with beside the layer.
 ///
-/// **The digit.** The system font, bold, set by CoreText at 0.6 of the circle's diameter (12 pt in a 20 pt circle), centred on the
-/// circle by the ink of its glyphs and not by the line's room. The count goes on past 99 and the font shrinks instead: a number
-/// wider than 0.8 of the diameter is set smaller until it is, so three digits and more stay inside the circle and the count is
-/// never cut. Two digits are set at the full size from 10 on in every circle but for 99 in the 16 and 20 pt ones, which is a little smaller
-/// (`digitSize(of:diameter:)`, measured by `TheStepsAreNumberedByTheirOrderTests`); the 20 pt circle shows 10 at 12 pt. Its colour is the one of the two, white or black, that reads on the ink (`digitColor(on:)`).
+/// **The digit.** The system font, bold, at `digitShare` of the circle's diameter, centred by the ink of its glyphs and not
+/// by the line's room. A number wider than `widestShare` of the diameter is set smaller until it fits, so the count goes on
+/// past 99 and is never cut (`digitSize(of:diameter:)`). Its colour is white or black, whichever reads on the ink (`digitColor(on:)`).
 public enum AnnotationStep {
     /// The digit's size as a share of the circle's diameter, and the widest share of the diameter the number may take.
     static let digitShare: CGFloat = 0.6
     static let widestShare: CGFloat = 0.8
-    /// The weight trait of the digit's bold.
     static let bold: CGFloat = 0.4
 
     /// The square the circle is in: centred on where the step was placed, as wide as the thickness step says.
@@ -41,7 +38,7 @@ public enum AnnotationStep {
 
     /// White on an ink whose luma (the Rec. 709 weights on the sRGB values) is under 0.55, black on a lighter one: white on the
     /// red, blue, purple and black, black on the orange, yellow, green and white.
-    public static func digitColor(on ink: AnnotationInk) -> CGColor {
+    static func digitColor(on ink: AnnotationInk) -> CGColor {
         let parts = ink.cgColor.components ?? [0, 0, 0, 1]
         let luma = 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
         return luma < 0.55 ? CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1) : CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
@@ -55,7 +52,7 @@ public enum AnnotationStep {
     }
 
     /// The font size the number is set at in a circle of `diameter`: `digitShare` of it, or smaller where the number set so would be wider than
-    /// `widestShare`. The one place the size is decided, which the drawing and a test both ask.
+    /// `widestShare`. The one place the size is decided, which the drawing asks.
     static func digitSize(of number: Int, diameter: CGFloat) -> CGFloat {
         let size = diameter * digitShare
         let width = CTLineGetTypographicBounds(line(of: number, size: size, color: CGColor(gray: 0, alpha: 1)), nil, nil, nil)
@@ -64,7 +61,7 @@ public enum AnnotationStep {
 
     /// The step in `context`, whose user space is the display's top-left points, as number `number`: the circle in the ink,
     /// the opacity in it, and the digit over it. Nothing is drawn for another tool.
-    public static func draw(_ annotation: Annotation, number: Int, in context: CGContext) {
+    static func draw(_ annotation: Annotation, number: Int, in context: CGContext) {
         guard annotation.tool == .step else { return }
         let box = frame(of: annotation)
         let ink = digitColor(on: annotation.style.ink(for: .step))
@@ -76,12 +73,7 @@ public enum AnnotationStep {
         context.setShouldAntialias(true)
         context.setFillColor(annotation.fillColor)
         context.fillEllipse(in: box)
-        context.setShouldSmoothFonts(false)
-        context.setAllowsFontSubpixelPositioning(true)
-        context.setShouldSubpixelPositionFonts(true)
-        context.setAllowsFontSubpixelQuantization(false)
-        context.setShouldSubpixelQuantizeFonts(false)
-        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        AnnotationText.setUpText(in: context)
         context.textPosition = CGPoint(x: box.midX - glyphs.midX, y: box.midY + glyphs.midY)
         CTLineDraw(line, context)
         context.restoreGState()

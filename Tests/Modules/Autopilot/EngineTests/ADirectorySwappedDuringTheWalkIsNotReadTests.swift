@@ -7,11 +7,10 @@ import HelmTestSupport
 /// A subfolder of a watched folder replaced by a link into `~/Library` while the
 /// walk is under way, and put back as soon as the walk has read it.
 ///
-/// The root is asked about before it is read and every file is asked about by
-/// the runner, and between the two a walk that descends *by path* opens whatever
-/// the path leads to at that moment. What it read then was a protected folder's
-/// names; swapped back, the runner found the file `.missing` and the history and
-/// the log wrote its name and path down.
+/// Between the gate's question about the root and the runner's about each file,
+/// a walk that descends *by path* opens whatever the path leads to at that
+/// moment. Guards that no name from the protected folder reaches the history or
+/// the log.
 ///
 /// The swap is made by the walk's own seam — the weigh of a file, which is asked
 /// as each file is read — so it lands in the window without a race: the first
@@ -34,10 +33,7 @@ final class ADirectorySwappedDuringTheWalkIsNotReadTests: XCTestCase {
     }
 
     private func engine(swapping: Bool) -> AutopilotEngine {
-        let engine = AutopilotEngine(
-            store: NamespacedStore(namespace: "autopilot.test.\(UUID().uuidString)",
-                                   backing: InMemoryKeyValueStore()),
-            home: home.path, keys: TestRuleKey(), sequence: TestRuleSequence())
+        let engine = AutopilotEngine.scratch(home: home.path)
         guard swapping else { return engine }
         let library = home.appendingPathComponent("Library/Inbox")
         let watched = self.watched!, dirs = self.dirs, secret = self.secret
@@ -88,9 +84,7 @@ final class ADirectorySwappedDuringTheWalkIsNotReadTests: XCTestCase {
     }
 
     func testASubfolderSwappedToALinkIsNeverEntered() {
-        HelmLog.shared.setEnabled(true)
-        defer { HelmLog.shared.setEnabled(false); HelmLog.shared.clearTail() }
-        HelmLog.shared.clearTail()
+        tailTheLog()
         let engine = engine(swapping: true)
         let folder = folder()
         engine.folders = [folder]

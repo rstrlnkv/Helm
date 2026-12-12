@@ -9,13 +9,12 @@ import Module_Layout_Engine
 /// engine holds no strings. Everything here is gated on VoiceOver being on:
 /// with no reader, an announcement is work with no audience.
 ///
-/// **The announcement alone is not trusted to arrive.** It is posted by Helm —
-/// a background process — while the reader's focus is in the app being typed
-/// in, and whether VoiceOver speaks another process's announcement could not be
-/// measured on the machine this shipped from (VoiceOver off; enabling it is a
-/// live system setting). So a conversion also plays the module's switch sound
-/// whenever VoiceOver is on — unless the person already asked for the sound,
-/// in which case the engine plays it and a second copy would double it.
+/// The announcement alone is not trusted to arrive: it is posted by Helm, a
+/// background process, while the reader's focus is in the app being typed in,
+/// and whether VoiceOver speaks another process's announcement is unverified.
+/// So a conversion also plays the module's switch sound whenever VoiceOver is
+/// on, unless the person already asked for the sound, which the engine plays.
+///
 /// `@unchecked` for the same reason and in the same shape as the engine, which
 /// holds the same store across the same threads: `NamespacedStore` is a thin
 /// prefix over `UserDefaults`, whose reads are thread-safe, and every read here
@@ -35,7 +34,7 @@ final class LayoutAnnouncer: AnnouncePort, @unchecked Sendable {
             guard NSWorkspace.shared.isVoiceOverEnabled else { return }
             HelmA11y.announce(text(for: what))
             if case .converted = what,
-               !store.bool(LayoutKey.audible, default: false) {
+               !store.layoutAudible {
                 sound.playSwitch()
             }
         }
@@ -48,9 +47,8 @@ final class LayoutAnnouncer: AnnouncePort, @unchecked Sendable {
             // bound tap key, or the recorded chord. Read at announce time —
             // rare and off the typing path — so the sentence tracks the
             // binding the way `undoHint` on the page does.
-            let tapKey = TapKey.from(store.string(LayoutKey.tapKey,
-                                                  default: TapKey.rightCommand.rawValue))
-            let chord = store.string("\(LayoutHotkey.storePrefix)Label", default: "")
+            let tapKey = store.layoutTapKey
+            let chord = store.string(HotkeyStoreKeys(prefix: LayoutHotkey.storePrefix).label, default: "")
             return LyStr.fixedAnnouncement(before: event.before, after: event.after,
                                            undoable: tapKey != .off || !chord.isEmpty)
         case .securePause:

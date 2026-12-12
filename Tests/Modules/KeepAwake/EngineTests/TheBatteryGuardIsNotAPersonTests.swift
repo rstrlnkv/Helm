@@ -1,23 +1,17 @@
+import HelmTestSupport
 import XCTest
 import HelmRuntime
 @testable import Module_KeepAwake_Engine
 
 /// What the battery guard leaves behind when it ends a session.
 ///
-/// `batteryCheck` ends one by calling `stopSession()`, which is the verb the
-/// person's own Stop button uses — and `stopSession` suppresses: it sets the
-/// flag that means «an automatic condition is true and is being ignored». The
-/// field's own doc comment says what that flag is for:
-///
-///     An automatic condition is true and is being ignored, because a session
-///     was ended — by hand, or by a timer the person asked to end automation.
-///
-/// The battery guard is neither. It is a floor the machine keeps, and it fires
-/// with nobody at the Mac — that is the whole reason it exists, since
-/// `defaultDurationMinutes` ships as «indefinitely» and nothing else ever ends
-/// an unattended session. Borrowing the person's verb makes the guard's decision
-/// permanent in a way its own condition is not: suppression lifts only when the
-/// *trigger* drops and comes back, so the charger going in does nothing.
+/// The guard is a floor the machine keeps, and it fires with nobody at the Mac
+/// — that is the whole reason it exists, since `defaultDurationMinutes` ships
+/// as «indefinitely» and nothing else ever ends an unattended session. It
+/// vetoes while the charge is low rather than pressing the person's Stop
+/// (which sets `suppressed`, lifted only when the trigger drops and comes
+/// back): the veto is recomputed on every power event, lifts by itself when
+/// the charger goes in, and is published as `batteryStopped`.
 final class TheBatteryGuardIsNotAPersonTests: XCTestCase {
 
     private var store: NamespacedStore!
@@ -40,11 +34,8 @@ final class TheBatteryGuardIsNotAPersonTests: XCTestCase {
         apps.ids = [render]
         clock = FakeClock()
         assertions = FakeAssertions()
-        engine = KeepAwakeEngine(settings: settings, store: store, assertions: assertions,
-                                 displayInfo: FakeDisplayInfo(),
-                                 displayObserver: FakeDisplayObserver(),
-                                 power: power, apps: apps, pointer: FakePointer(),
-                                 clamshell: FakeClamshell(), clock: clock)
+        engine = fakeEngine(settings: settings, store: store, assertions: assertions, power: power,
+                            apps: apps, clock: clock)
     }
 
     private func onMains() {
@@ -92,9 +83,8 @@ final class TheBatteryGuardIsNotAPersonTests: XCTestCase {
     /// button for a rule nobody paused.
     func testTheChargerGoingInClearsTheSuppression() {
         theGuardStopsTheRule()
-        // The guard no longer suppresses at all — it vetoes while the charge is
-        // low and the veto lifts by itself. The precondition here used to assert
-        // the defect; what the test is about survives it.
+        // The guard does not suppress at all: it vetoes while the charge is low
+        // and the veto lifts by itself.
         XCTAssertFalse(engine.suppressed,
                        "a flat battery is not a person saying stop, and `suppressed` is "
                        + "the flag that means one did")
@@ -144,22 +134,14 @@ final class TheBatteryGuardIsNotAPersonTests: XCTestCase {
 
     /// «Resume» on a Mac that is still at 5 %.
     ///
-    /// This used to be a loop: the guard ended the session through the verb a
-    /// person uses, «Resume» handed the Mac back, and thirty seconds later the
-    /// same fuse burned down to the same decision — with a banner saying what
-    /// it had said before the button was pressed. The veto has no fuse: while
-    /// the charge is under the floor nothing holds the Mac, so pressing Resume
-    /// changes nothing and says nothing new, which is the honest answer to a
-    /// button that cannot do what it offers.
+    /// The veto has no fuse that burns down every thirty seconds: while the
+    /// charge is under the floor nothing holds the Mac, so pressing Resume
+    /// changes nothing and says nothing new.
     ///
-    /// What is still missing, and is a production change rather than a test's
-    /// business: no surface says *the battery* is the reason. The log is the
-    /// only account, so its line count is asserted — an absence would pass here
-    /// for free otherwise.
+    /// The log line is the account of an unattended stop, so its count is
+    /// asserted — an absence would pass here for free otherwise.
     func testResumeCannotOutrunAFlatBattery() {
-        HelmLog.shared.setEnabled(true)
-        defer { HelmLog.shared.setEnabled(false); HelmLog.shared.clearTail() }
-        HelmLog.shared.clearTail()
+        tailTheLog()
 
         theGuardStopsTheRule()
         engine.resumeAutomation()
@@ -173,17 +155,11 @@ final class TheBatteryGuardIsNotAPersonTests: XCTestCase {
     }
 
     /// A session with no rule behind it — pressed by hand, at 5%, on the way to
-    /// the door. It ends thirty seconds later, `suppressed` stays false because
-    /// no automatic condition holds, and the state that reaches every screen is
-    /// the same one it carries when nothing was ever running.
-    ///
-    /// Also pinned rather than argued: telling those two apart needs a field on
-    /// `StatePayload` that does not exist, which is a production change and not
-    /// a test's business.
-    func testAHandStartedSessionAtFivePerCentEndsWithNothingOnScreenToShowForIt() {
-        HelmLog.shared.setEnabled(true)
-        defer { HelmLog.shared.setEnabled(false); HelmLog.shared.clearTail() }
-        HelmLog.shared.clearTail()
+    /// the door. The guard is consulted where the decision is made, so it is
+    /// refused at once; `suppressed` stays false because no automatic condition
+    /// holds, and `batteryStopped` is what tells the screens the battery is why.
+    func testAHandStartedSessionAtFivePerCentIsRefusedAndTheBatteryIsSaidToBeWhy() {
+        tailTheLog()
 
         settings.setAppTriggers([])
         apps.ids = []
@@ -196,30 +172,24 @@ final class TheBatteryGuardIsNotAPersonTests: XCTestCase {
                        + "asked for at 5% is refused at once rather than holding the Mac "
                        + "until the watch ticks half a minute later")
         XCTAssertFalse(engine.suppressed,
-                       "nothing was suppressed, so no screen draws the paused banner and the "
-                       + "session simply vanishes")
+                       "nothing was suppressed, so the paused banner is not the account")
+        XCTAssertTrue(engine.batteryStopped,
+                      "the battery is the reason, and the state the screens read says so")
         XCTAssertEqual(guardLines(), 1, "the log is the whole account")
     }
 
     // MARK: - A guard that stops nothing still says it stopped something
 
-    /// `batteryCheck` runs from the power observer, and the power observer
-    /// fires on every change IOKit reports — each percentage step on a
-    /// draining battery, each charging-state change. Nothing in it asks
-    /// whether a session is running, so below the floor it writes
-    /// «battery guard stopped the session at 5%» over and over for a session
-    /// that does not exist, and calls `stopSession()` on a Mac that is not
-    /// being held awake.
+    /// `recompute` runs from the power observer, which fires on every change
+    /// IOKit reports: each percentage step on a draining battery, each
+    /// charging-state change. Below the floor with no session, nothing may be
+    /// logged as stopped.
     ///
-    /// The line is not decoration: it is the *only* account this module gives
-    /// of an unattended session ending, and a trail that says it every few
-    /// seconds when nothing happened is a trail nobody can read the real one
-    /// out of. The house rule about the log being a product surface is the
-    /// same rule.
+    /// The line is the only account this module gives of an unattended session
+    /// ending, and a trail that says it every few seconds when nothing happened
+    /// is a trail nobody can read the real one out of.
     func testAGuardWithNoSessionToStopSaysNothing() {
-        HelmLog.shared.setEnabled(true)
-        defer { HelmLog.shared.setEnabled(false); HelmLog.shared.clearTail() }
-        HelmLog.shared.clearTail()
+        tailTheLog()
 
         settings.setAppTriggers([])
         apps.ids = []
@@ -244,9 +214,7 @@ final class TheBatteryGuardIsNotAPersonTests: XCTestCase {
     /// that has stopped working: the same battery, with a session running,
     /// still writes exactly one line.
     func testTheGuardStillSpeaksWhenThereIsASessionToStop() {
-        HelmLog.shared.setEnabled(true)
-        defer { HelmLog.shared.setEnabled(false); HelmLog.shared.clearTail() }
-        HelmLog.shared.clearTail()
+        tailTheLog()
 
         settings.setAppTriggers([])
         apps.ids = []

@@ -11,14 +11,12 @@ public enum AppAppearance: String, CaseIterable, Sendable {
     /// Anything unrecognised is the system's choice — the answer that is never
     /// wrong, and what a fresh install gets.
     public static func from(_ raw: String?) -> AppAppearance {
-        guard let raw, let value = AppAppearance(rawValue: raw) else { return .system }
-        return value
+        raw.flatMap(AppAppearance.init(rawValue:)) ?? .system
     }
 
     /// The `NSAppearance` name to force, or nil to follow the system.
     ///
-    /// The names rather than the objects, so this type stays free of AppKit and
-    /// can be tested without a running app.
+    /// The names rather than the objects, so this type stays free of AppKit.
     public var appearanceName: String? {
         switch self {
         case .system: return nil

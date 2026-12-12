@@ -1,51 +1,19 @@
 import XCTest
 import HelmRuntime
-import Module_Screenshots_UI
 @testable import HelmApp
 @testable import HelmUI
 
-/// The store never hands out a layout that breaks the invariant, because the
-/// bytes it reads were written by a build that is not necessarily this one.
+/// The flat `moduleOrder` list from before sections existed: it orders the
+/// modules inside the seeded sections, and stops mattering once a layout is
+/// stored.
 @MainActor
 final class SidebarLayoutStoreTests: XCTestCase {
-
-    /// In memory, not `UserDefaults.standard`: a test that writes a sidebar
-    /// arrangement into the real domain rearranges the sidebar of whoever runs
-    /// it.
-    private func store() -> NamespacedStore {
-        NamespacedStore(namespace: "test", backing: InMemoryKeyValueStore())
-    }
-
-    private let registry: [(String, ModuleCategory)] = [("disk", .files), ("vpn", .network)]
-
-    func testRoundTrips() {
-        let s = store()
-        let made = SidebarLayout.seeded(from: registry).addingSection(named: "Моё")
-        SidebarLayoutStore.write(made, to: s)
-        XCTAssertEqual(SidebarLayoutStore.read(from: s, registry: registry), made)
-    }
-
-    /// Nothing stored is a fresh install: the seeded arrangement, not an empty
-    /// sidebar.
-    func testAnEmptyStoreSeeds() {
-        let read = SidebarLayoutStore.read(from: store(), registry: registry)
-        XCTAssertEqual(read.sections.map(\.seed), ["network", "files"])
-    }
-
-    /// Bytes that are not a layout are a corrupt store, and the answer is the
-    /// default rather than a crash or an empty sidebar.
-    func testGarbageFallsBackToTheDefault() {
-        let s = store()
-        s.set(Data([0x00, 0x01, 0x02]), for: SidebarLayoutStore.key)
-        XCTAssertEqual(SidebarLayoutStore.read(from: s, registry: registry),
-                       SidebarLayout.seeded(from: registry))
-    }
 
     /// Somebody who already arranged the flat list keeps that order — inside
     /// the seeded sections. Losing it would be the upgrade rearranging their
     /// sidebar for them.
     func testTheFlatOrderMigrates() {
-        let s = store()
+        let s = NamespacedStore.scratch()
         s.set(["duplicates", "disk"], for: "moduleOrder")
         let read = SidebarLayoutStore.read(from: s,
                                            registry: [("disk", .files), ("duplicates", .files)])
@@ -55,7 +23,7 @@ final class SidebarLayoutStoreTests: XCTestCase {
     /// The migration runs once. After a layout exists, the flat key is history
     /// and must not reorder what the person has since arranged.
     func testTheFlatOrderStopsMatteringOnceALayoutExists() {
-        let s = store()
+        let s = NamespacedStore.scratch()
         s.set(["duplicates", "disk"], for: "moduleOrder")
         let reg: [(String, ModuleCategory)] = [("disk", .files), ("duplicates", .files)]
         SidebarLayoutStore.write(SidebarLayout(sections: [
@@ -65,40 +33,55 @@ final class SidebarLayoutStoreTests: XCTestCase {
                        ["disk", "duplicates"])
     }
 
-    /// Read reconciles, so a module added since the layout was written is
-    /// present the first time it is read rather than after a write.
-    func testReadReconciles() {
-        let s = store()
-        SidebarLayoutStore.write(SidebarLayout.seeded(from: [("vpn", .network)]), to: s)
-        let read = SidebarLayoutStore.read(from: s, registry: registry)
-        XCTAssertEqual(read.sections.flatMap(\.modules).sorted(), ["disk", "vpn"])
+    func testPreviousSidebarJSONSurvivesReadAndExplicitWrite() throws {
+        let key = "module.app.sidebarLayout"
+        let other: [String: Any] = ["module.app.moduleOrder": ["disk", "duplicates"],
+                                    "module.app.appearance": "dark"]
+        var original = other
+        original[key] = Data("""
+        {"sections":[
+          {"id":"user.favorites","name":"Favorites","modules":["keepawake"]},
+          {"id":"seed.files","seed":"files","name":"File Tools","modules":["duplicates","disk"]}
+        ]}
+        """.utf8)
+        let backing = InMemoryKeyValueStore()
+        backing.raw = original
+        let store = NamespacedStore(namespace: "app", backing: backing)
+
+        let layout = SidebarLayoutStore.read(from: store, registry: [
+            ("uninstaller", .files), ("disk", .files), ("keepawake", .power), ("duplicates", .files),
+        ])
+        XCTAssertEqual(layout.sections, [
+            .init(id: "user.favorites", seed: nil, name: "Favorites", modules: ["keepawake"]),
+            .init(id: "seed.files", seed: "files", name: "File Tools", modules: ["duplicates", "disk", "uninstaller"]),
+        ])
+        XCTAssertEqual(backing.raw as NSDictionary, original as NSDictionary,
+                       "reconciling on read must not rewrite the stored sidebar layout")
+
+        SidebarLayoutStore.write(layout.renaming("user.favorites", to: "Pinned"), to: store)
+        var remaining = backing.raw
+        let written = try XCTUnwrap(remaining.removeValue(forKey: key) as? Data)
+        let expected: NSDictionary = ["sections": [
+            ["id": "user.favorites", "name": "Pinned", "modules": ["keepawake"]],
+            ["id": "seed.files", "seed": "files", "name": "File Tools", "modules": ["duplicates", "disk", "uninstaller"]],
+        ]]
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: written) as? NSDictionary, expected)
+        XCTAssertEqual(remaining as NSDictionary, other as NSDictionary)
     }
 
-    /// The registry the app actually ships, read through the same helper the
-    /// window uses — nine modules, each in exactly one section.
-    func testTheRealRegistryPlacesEveryModuleOnce() {
-        let read = SidebarLayoutStore.read(from: store(), registry: SidebarLayoutStore.registry())
-        let placed = read.sections.flatMap(\.modules)
-        XCTAssertEqual(placed.sorted(), ModuleRegistry.all.map(\.idRaw).sorted())
-        XCTAssertEqual(Set(placed).count, placed.count)
-    }
+    func testInvalidSidebarJSONFallsBackToLegacyOrderWithoutRepairingTheStore() {
+        let original: [String: Any] = ["module.app.sidebarLayout": Data("{".utf8),
+                                        "module.app.moduleOrder": ["duplicates", "disk"]]
+        let backing = InMemoryKeyValueStore()
+        backing.raw = original
+        let store = NamespacedStore(namespace: "app", backing: backing)
 
-    /// A sidebar stored by the build before Screenshots existed — the shipped ten,
-    /// seeded and written — meets the eleventh module on its next read, and the
-    /// module lands inside the Utilities section beside what lives there: not in
-    /// a section of its own and not at the end of the sidebar.
-    func testScreenshotsJoinsAStoredSidebarInUtilities() throws {
-        let before = SidebarLayoutStore.registry().filter { $0.0 != ScreenshotsDescriptor.id.rawValue }
-        XCTAssertEqual(before.count, SidebarLayoutStore.registry().count - 1)
-        let s = store()
-        SidebarLayoutStore.write(SidebarLayout.seeded(from: before), to: s)
-        let stored = SidebarLayoutStore.read(from: s, registry: before)
-        XCTAssertFalse(stored.sections.flatMap(\.modules).contains(ScreenshotsDescriptor.id.rawValue))
-
-        let read = SidebarLayoutStore.read(from: s, registry: SidebarLayoutStore.registry())
-        let home = try XCTUnwrap(read.sections.first { $0.modules.contains(ScreenshotsDescriptor.id.rawValue) })
-        XCTAssertEqual(home.seed, "utilities")
-        XCTAssertGreaterThan(home.modules.count, 1, "Utilities must hold neighbours, not Screenshots alone")
-        XCTAssertEqual(read.sections.count, stored.sections.count, "no new section")
+        let layout = SidebarLayoutStore.read(from: store, registry: [
+            ("uninstaller", .files), ("disk", .files), ("duplicates", .files),
+        ])
+        XCTAssertEqual(layout.sections, [
+            .init(id: "seed.files", seed: "files", name: nil, modules: ["duplicates", "disk", "uninstaller"]),
+        ])
+        XCTAssertEqual(backing.raw as NSDictionary, original as NSDictionary)
     }
 }

@@ -7,11 +7,10 @@ import HelmTestSupport
 /// The dry run is the one screen that has to be exhaustive: it is the promise
 /// the person reads before letting a rule loose on a folder unattended.
 ///
-/// `PreviewRow` is `Identifiable` by `name` — the file's last path component,
-/// with nothing in front of it. Two files called `report.pdf`, one in
-/// `Invoices/` and one in `Receipts/`, are two rows with one identity, and the
-/// editor draws them with `ForEach(rvm.preview)`. SwiftUI given a duplicate id
-/// does not draw both.
+/// `PreviewRow` must not be `Identifiable` by `name`, the last path component
+/// alone. Two files called `report.pdf`, one in `Invoices/` and one in
+/// `Receipts/`, would be two rows with one identity, and SwiftUI given a
+/// duplicate id in `ForEach(rvm.preview)` does not draw both.
 ///
 /// Same names in different folders is the ordinary case for a folder watched
 /// deeper than one level: `report.pdf`, `IMG_0001.JPG`, `invoice.pdf`,
@@ -26,10 +25,7 @@ final class PreviewRowIdentityTests: XCTestCase {
         home = scratchDirectory("home")
         root = home.appendingPathComponent("Downloads")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        engine = AutopilotEngine(
-            store: NamespacedStore(namespace: "rules.test.\(UUID().uuidString)",
-                                   backing: InMemoryKeyValueStore()),
-            home: home.path, keys: TestRuleKey(), sequence: TestRuleSequence())
+        engine = AutopilotEngine.scratch(home: home.path)
     }
 
     /// Two files, one rule, one folder watched two levels deep.
@@ -47,7 +43,7 @@ final class PreviewRowIdentityTests: XCTestCase {
         let plans = engine.preview(folder)
         XCTAssertEqual(plans.count, 2, "both files match the rule and both will be acted on")
 
-        let rows = plans.map(PreviewRow.init)
+        let rows = plans.map { PreviewRow($0, counters: CounterBook()) }
         XCTAssertEqual(Set(rows.map(\.id)).count, rows.count,
                        "two rows, one identity — the list the person approves shows "
                        + "\(Set(rows.map(\.id)).count) of the \(rows.count) files the "
@@ -65,8 +61,8 @@ final class PreviewRowIdentityTests: XCTestCase {
                      rule: Rule(id: "r", name: "PDFs", enabled: true,
                                 conditions: [.fileExtension(["pdf"])], action: .trash))
         }
-        let one = PreviewRow(plan("/Users/r/Downloads/Invoices/report.pdf"))
-        let other = PreviewRow(plan("/Users/r/Downloads/Receipts/report.pdf"))
+        let one = PreviewRow(plan("/Users/r/Downloads/Invoices/report.pdf"), counters: CounterBook())
+        let other = PreviewRow(plan("/Users/r/Downloads/Receipts/report.pdf"), counters: CounterBook())
 
         XCTAssertNotEqual(one.id, other.id,
                           "one of these two files is about to be trashed without ever "

@@ -22,7 +22,15 @@ public enum RuleAction: Codable, Equatable, Sendable {
     case trash
 }
 
-public extension RuleAction {
+/// Whether a text field of a rule says anything: not empty and not only
+/// whitespace. `RuleAction.isComplete` and `RuleCondition.isComplete` both ask
+/// it, because a field the person has cleared or left blank must read as
+/// unfinished the same way in an action and in a condition.
+func isNamed(_ value: String) -> Bool {
+    !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+}
+
+extension RuleAction {
     /// Whether the action names everything it needs to be carried out.
     ///
     /// The blank states are reachable by design rather than by accident: the
@@ -30,19 +38,15 @@ public extension RuleAction {
     /// only ever arrives through the panel, and a pattern or a tag is a field
     /// somebody can clear.
     ///
-    /// An incomplete action does not fail quietly. Every matching file comes
-    /// back `.refused` from the runner — `outOfScope` for a destination that is
-    /// nowhere, `badPattern` for a pattern that names nothing — which is a line
-    /// in the log and a row in the thirty-day history, on every sweep, for a
-    /// rule the person believes is working.
+    /// Reaching the runner, an incomplete action would refuse every matching
+    /// file, with a log line and a history row on every sweep for a rule the
+    /// person believes is working. So `storable` switches such a rule off and
+    /// the sweep is never offered it.
     var isComplete: Bool {
-        func named(_ value: String) -> Bool {
-            !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
         switch self {
-        case let .move(to: destination): return named(destination)
-        case let .rename(pattern): return named(pattern)
-        case let .addTag(tag): return named(tag)
+        case let .move(to: destination): return isNamed(destination)
+        case let .rename(pattern): return isNamed(pattern)
+        case let .addTag(tag): return isNamed(tag)
         // Neither has anything left to fill in.
         case .sortIntoSubfolder, .trash: return true
         }
