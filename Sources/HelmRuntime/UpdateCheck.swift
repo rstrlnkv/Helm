@@ -24,32 +24,28 @@ public enum UpdateCheck {
         case error
     }
 
-    /// Which GitHub releases a user opts into.
-    ///
-    /// The slower of the two channels is `beta`, not "stable": before 1.0 a
-    /// channel called stable promises something no release has earned. The name
-    /// is a claim made to the user.
-    public enum Channel: String, Sendable, CaseIterable {
-        case beta, dev
+    /// Subscription and installed phase are independent. Unset preferences
+    /// retain the old Latest-only audience without opting into prereleases.
+    public enum Channel: String, Sendable, CaseIterable, Codable {
+        case stable, beta, dev
 
-        /// Beta reads the single "latest" release (GitHub already excludes
-        /// prereleases there); dev reads the list so prereleases are visible.
         public func endpoint(repo: String) -> String {
+            "https://api.github.com/repos/\(repo)/releases?per_page=100"
+        }
+
+        public static func stored(_ raw: String?) -> Channel {
+            raw.flatMap(Channel.init(rawValue:)) ?? .stable
+        }
+
+        var rank: Int {
             switch self {
-            case .beta: return "https://api.github.com/repos/\(repo)/releases/latest"
-            case .dev: return "https://api.github.com/repos/\(repo)/releases?per_page=20"
+            case .stable: 2
+            case .beta: 1
+            case .dev: 0
             }
         }
 
-        /// Reads a persisted value, including the one written before the
-        /// channel was renamed. An unreadable setting means the safer channel,
-        /// never the faster one.
-        public static func stored(_ raw: String?) -> Channel {
-            switch raw {
-            case "dev": return .dev
-            default: return .beta   // "beta", the legacy "stable", nil, garbage
-            }
-        }
+        public func includes(_ phase: Channel) -> Bool { phase.rank >= rank }
     }
 
     /// When the last check happened, from the stored `lastUpdateCheck` — or
@@ -70,6 +66,7 @@ public enum UpdateCheck {
         return when <= now ? when : nil
     }
 
+    // Historical response readers for compatibility tests only. Never authorize an install here.
     private struct GHAsset: Decodable { let name: String; let browser_download_url: String }
     private struct GHRelease: Decodable {
         let tag_name: String
@@ -80,7 +77,7 @@ public enum UpdateCheck {
         let draft: Bool?
     }
 
-    public static func evaluate(statusCode: Int, data: Data, currentVersion: String,
+    static func evaluate(statusCode: Int, data: Data, currentVersion: String,
                                 currentBuild: Int? = nil) -> Outcome {
         if let early = earlyOutcome(statusCode) { return early }
         guard let gh = try? JSONDecoder().decode(GHRelease.self, from: data) else { return .error }
@@ -99,7 +96,7 @@ public enum UpdateCheck {
 
     /// Evaluates a releases LIST response (dev channel): the newest published
     /// release the channel accepts wins. Drafts never count.
-    public static func evaluateList(statusCode: Int, data: Data,
+    static func evaluateList(statusCode: Int, data: Data,
                                     currentVersion: String, currentBuild: Int? = nil,
                                     channel: Channel, packagedChannel: String? = nil) -> Outcome {
         if let early = earlyOutcome(statusCode) { return early }

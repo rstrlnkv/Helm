@@ -1,21 +1,8 @@
 import Foundation
 import CryptoKit
 
-/// The one thing standing between a GitHub release asset and code running on
-/// the user's Mac.
-///
-/// The updater downloads a zip, swaps the bundle and relaunches. It strips the
-/// quarantine flag on the way — deliberately, so no Gatekeeper prompt appears —
-/// and the app is ad-hoc signed, so `codesign --verify` proves nothing: any
-/// ad-hoc signature passes. TLS protects the transport, not the contents, so
-/// whoever can publish an asset to the repo can run code everywhere.
-///
-/// So the release notes carry the digest of the asset, and the updater checks
-/// the file it downloaded against it. This is not a signature — someone who can
-/// publish an asset can publish notes — but it closes the case of a *swapped
-/// asset* and gives a place for a real key later. Without a digest the update
-/// is not installed silently at all: the release page opens instead, and the
-/// user decides.
+/// Legacy digest lines remain readable by deployed clients. The authenticated
+/// reader additionally binds the exact asset and digest to a publisher signature.
 public enum ReleaseDigest {
     /// Finds the digest published for `asset`, in the line the release notes
     /// carry — `sha256 Helm-0.7.1-dev.10.zip 3f9a…`, which `Scripts/make-zip.sh`

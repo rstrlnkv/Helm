@@ -5,8 +5,8 @@ import XCTest
 /// sitting in the defaults of every installed copy. Reading it must not throw
 /// those users onto the dev channel, and must not silently reset them either.
 final class UpdateChannelMigrationTests: XCTestCase {
-    func testLegacyStableReadsAsBeta() {
-        XCTAssertEqual(UpdateCheck.Channel.stored("stable"), .beta)
+    func testLegacyStableRemainsStable() {
+        XCTAssertEqual(UpdateCheck.Channel.stored("stable"), .stable)
     }
 
     func testBetaAndDevRoundTrip() {
@@ -15,7 +15,7 @@ final class UpdateChannelMigrationTests: XCTestCase {
     }
 
     func testUnsetOrUnknownIsTheSaferChannel() {
-        XCTAssertEqual(UpdateCheck.Channel.stored(nil), .beta)
-        XCTAssertEqual(UpdateCheck.Channel.stored("nightly"), .beta)
+        XCTAssertEqual(UpdateCheck.Channel.stored(nil), .stable)
+        XCTAssertEqual(UpdateCheck.Channel.stored("nightly"), .stable)
     }
 }

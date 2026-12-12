@@ -42,6 +42,8 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>HelmUpdatePublicKey</key>
+	<string>a4l3l7NkqiYSUWbIpWe/UmnMLb0FP4TM+ptT99YkrKA=</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>LSUIElement</key>

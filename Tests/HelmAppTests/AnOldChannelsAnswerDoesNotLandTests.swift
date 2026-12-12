@@ -1,4 +1,4 @@
-import HelmRuntime
+@testable import HelmRuntime
 import HelmTestSupport
 import XCTest
 @testable import HelmApp
@@ -20,22 +20,33 @@ final class AnOldChannelsAnswerDoesNotLandTests: XCTestCase {
         func releaseOldest() { if !waiting.isEmpty { waiting.removeFirst().resume() } }
     }
 
-    private let devList = """
-        [{"tag_name":"v999.0.0-dev.1","html_url":"https://x/v999","body":"","prerelease":true,
-          "draft":false,"assets":[]}]
-        """
+    private let devList = "[]"
 
     private func service(feed: @escaping UpdateService.Feed) -> UpdateService {
-        UpdateService(notices: FakeAutomationNotice(),
+        let backing = InMemoryKeyValueStore()
+        backing.set("beta", forKey: "updateChannel")
+        let m = UpdateManifest(schema: 1, repository: "rstrlnkv/Helm", commit: String(repeating: "a", count: 40),
+                               tag: "v999.0.0-alpha.2189", platform: "macOS", bundleID: "com.helm.app",
+                               helperID: "com.helm.app.launchpad", signatureKind: "adhoc",
+                               version: "999.0.0", phase: .dev, build: 2189, asset: "Helm-999.0.0.zip",
+                               sha256: String(repeating: "b", count: 64))
+        return UpdateService(notices: FakeAutomationNotice(),
                       store: AppSettings.store.over(InMemoryKeyValueStore()),
-                      feed: feed,
-                      channelBacking: InMemoryKeyValueStore())
+                      feed: { req in
+                          if req.url!.path.contains("/commits/") {
+                              let bytes = try JSONEncoder().encode(["sha": m.commit])
+                              return (bytes, HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                          }
+                          return try await feed(req)
+                      }, channelBacking: backing,
+                      installed: .init(version: "0.12.0", build: 2187, phase: .beta),
+                      readPage: { _ in [m] })
     }
 
     func testTheBetaAnswerHeldBehindTheSwitchDoesNotEraseTheDevOffer() async {
         let gate = Gate()
         let s = service { [devList] req in
-            if req.url?.absoluteString.contains("releases/latest") == true {
+            if await gate.arrived == 0 {
                 await gate.hold()
                 return (Data(), HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
             }
@@ -43,15 +54,15 @@ final class AnOldChannelsAnswerDoesNotLandTests: XCTestCase {
         }
 
         s.checkNow()
-        await waitUntil("the Beta question is held") { s.checking }
+        await waitUntil("the Beta question is held") { gate.count.value == 1 }
         await grace()
         s.setChannel(.dev)
-        await waitUntil("the Dev offer") { s.available?.version == "v999.0.0-dev.1" }
+        await waitUntil("the Dev offer") { s.available?.version == "v999.0.0-alpha.2189" }
 
         await gate.release()
         await grace()
 
-        XCTAssertEqual(s.available?.version, "v999.0.0-dev.1", "the old channel's answer replaced the offer")
+        XCTAssertEqual(s.available?.version, "v999.0.0-alpha.2189", "the old channel's answer replaced the offer")
     }
 
     func testAnAutomaticCheckFinishingDuringAManualOneLeavesTheSpinner() async {
@@ -98,7 +109,7 @@ final class AnOldChannelsAnswerDoesNotLandTests: XCTestCase {
         struct Down: Error {}
         let gate = Gate()
         let s = service { [devList] req in
-            if req.url?.absoluteString.contains("releases/latest") == true {
+            if await gate.arrived == 0 {
                 await gate.hold()
                 throw Down()
             }
@@ -108,7 +119,7 @@ final class AnOldChannelsAnswerDoesNotLandTests: XCTestCase {
         s.checkNow()
         await waitUntil("the Beta question is held") { gate.count.value == 1 }
         s.setChannel(.dev)
-        await waitUntil("the Dev offer") { s.available?.version == "v999.0.0-dev.1" }
+        await waitUntil("the Dev offer") { s.available?.version == "v999.0.0-alpha.2189" }
 
         await gate.release()
         await grace()

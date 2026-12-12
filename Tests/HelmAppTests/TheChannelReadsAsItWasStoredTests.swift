@@ -20,10 +20,10 @@ final class TheChannelReadsAsItWasStoredTests: XCTestCase {
                       channelBacking: backing)
     }
 
-    func testEachStoredValueReadsAsItAlwaysDid() {
+    func testExplicitChoicesSurviveAndUnknownValuesStayOnFinishedReleases() {
         let cases: [(Any?, UpdateCheck.Channel)] = [
-            ("stable", .beta), ("beta", .beta), ("dev", .dev),
-            ("garbage", .beta), (NSNumber(value: 1), .beta), (nil, .beta),
+            ("stable", .stable), ("beta", .beta), ("dev", .dev),
+            ("garbage", .stable), (NSNumber(value: 1), .stable), (nil, .stable),
         ]
         for (stored, expected) in cases {
             let backing = InMemoryKeyValueStore()

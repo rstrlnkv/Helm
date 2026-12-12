@@ -177,3 +177,17 @@ public enum UpdateVersion {
         return tag.channel.precedence >= running.precedence
     }
 }
+extension UpdateVersion {
+    public static func precedes(_ first: String, _ second: String) -> Bool {
+        guard let a = base(first), let b = base(second) else { return false }
+        return a.lexicographicallyPrecedes(b)
+    }
+
+    static func base(_ value: String) -> [Int]? {
+        let parts = value.split(separator: ".", omittingEmptySubsequences: false)
+        let numbers = parts.compactMap { Int($0) }
+        guard numbers.count == 3, numbers.allSatisfy({ $0 >= 0 }),
+              numbers.map(String.init).joined(separator: ".") == value else { return nil }
+        return numbers
+    }
+}

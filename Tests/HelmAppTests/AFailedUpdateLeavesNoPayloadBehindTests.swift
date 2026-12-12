@@ -47,7 +47,7 @@ final class AFailedUpdateLeavesNoPayloadBehindTests: XCTestCase {
         let zip = try zip(declaring: "1.0.0")
         let before = payloads()
         do {
-            try await Installer.installZip(at: zip, expectedVersion: "9.9.9")
+            try await Installer.installZip(at: zip, expectedVersion: "9.9.9") { _, _, _, _ in XCTFail("Unexpected handover") }
             XCTFail("a bundle of another version was accepted")
         } catch Installer.InstallError.versionMismatch {
         }

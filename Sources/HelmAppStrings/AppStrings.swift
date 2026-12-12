@@ -320,6 +320,7 @@ public enum AppStr {
     /// Set in capitals like `betaBadge`: they sit side by side and a pair
     /// where one shouts and the other does not reads as two kinds of thing.
     public static var devBadge: String { L(.devBadge) }
+    public static var keepUpdateChannel: String { L(.keepUpdateChannel) }
     public static var betaBadge: String { L(.betaBadge) }
 
     /// The channel names, chosen by the channel rather than by a ternary at
@@ -327,6 +328,7 @@ public enum AppStr {
     /// asks for each in several places.
     public static func channelName(_ channel: UpdateCheck.Channel) -> String {
         switch channel {
+        case .stable: return L(.channelStable)
         case .beta: return L(.channelBeta)
         case .dev: return L(.channelDev)
         }
@@ -334,6 +336,7 @@ public enum AppStr {
 
     public static func channelNote(_ channel: UpdateCheck.Channel) -> String {
         switch channel {
+        case .stable: return L(.channelStableNote)
         case .beta: return L(.channelBetaNote)
         case .dev: return L(.channelDevNote)
         }
