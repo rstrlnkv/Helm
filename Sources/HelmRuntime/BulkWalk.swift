@@ -46,7 +46,7 @@ public enum BulkWalk {
     /// the main actor.
     public static let progressInterval: TimeInterval = 0.35
 
-    /// One directory's files and the directories that would not open.
+    /// One directory's files and the directories that could not be listed.
     ///
     /// Two lists rather than a result per entry, because the caller's loop runs
     /// once per batch and a per-entry callback would put the throttling, the
@@ -102,7 +102,7 @@ public enum BulkWalk {
 
     // MARK: - One directory
 
-    /// Everything in one directory, or nil when it would not open.
+    /// Everything in one directory, or nil if any part of the listing failed.
     ///
     /// Nil rather than an empty list, and the distinction is the whole of
     /// `Batch.denied`: `EACCES` and `EPERM` carry every TCC refusal, and `EIO`,
@@ -112,7 +112,10 @@ public enum BulkWalk {
     /// Symlinks are not yielded: they are neither descended nor sized, because
     /// the target belongs to whoever owns it. `FileManager` yields them at 0
     /// allocated bytes, so totals agree either way.
-    static func children(of directory: String) -> [BulkEntry]? {
+    static func children(of directory: String,
+                         bulkRead: (Int32, UnsafeMutablePointer<attrlist>,
+                                    UnsafeMutableRawPointer, Int, UInt64) -> Int32
+                             = { getattrlistbulk($0, $1, $2, $3, $4) }) -> [BulkEntry]? {
         let fd = open(directory, O_RDONLY | O_DIRECTORY)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
@@ -124,8 +127,9 @@ public enum BulkWalk {
 
         var out: [BulkEntry] = []
         while true {
-            let count = getattrlistbulk(fd, &request, buffer, bufferSize, 0)
-            if count <= 0 { break }
+            let count = bulkRead(fd, &request, buffer, bufferSize, 0)
+            guard count >= 0 else { return nil }
+            if count == 0 { break }
             var cursor = UnsafeRawPointer(buffer)
             for _ in 0..<count {
                 let length = Int(cursor.loadUnaligned(as: UInt32.self))

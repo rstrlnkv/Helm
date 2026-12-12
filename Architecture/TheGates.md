@@ -41,8 +41,9 @@ reads as a permissions problem and is a question put to the wrong gate.
 
 A walk asks a directory's *name* and never its contents: reading a directory to decide
 whether to read it is itself the Photos consent prompt (`ScanRoot.refusesDescent`). The
-gate is asked of every directory a walk meets and not of the root alone
-(`Sources/Modules/Duplicates/Engine/DuplicateScanner.swift`). A walk's paths are compared
+gate is asked of every directory a walk meets. An unattended scan also checks
+each component of its resolved root before it starts. A failed bulk read
+marks the directory as denied even if earlier batches succeeded. A walk's paths are compared
 against a root with `/private` stripped from both sides, because the enumerator resolves
 the root's own symlinks on the way out; a gate comparing raw strings matches nothing and
 fails open, silently, so such a gate is tested with paths that exist on disk. A scan that
