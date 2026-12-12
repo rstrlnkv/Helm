@@ -8,7 +8,7 @@ import Foundation
 /// machine — but not by accident.
 public struct AppScope: Equatable, Sendable {
     /// bundle id → allowed. Absent means "no opinion".
-    public let rules: [String: Bool]
+    let rules: [String: Bool]
 
     public static let blockedByDefault: Set<String> = [
         "com.apple.Terminal",
@@ -20,9 +20,33 @@ public struct AppScope: Equatable, Sendable {
         "com.apple.keychainaccess",
     ]
 
-    public init(rules: [String: Bool]) { self.rules = rules }
+    /// Every app the lists window draws a row for: the person's own rules, plus
+    /// the built-in refusals this Mac actually has.
+    ///
+    /// One expression, because the row that opens the window carries a count of
+    /// what is inside it, and the window draws this set. The built-ins are
+    /// drawn as ordinary rows on purpose: a refusal the person cannot see is a
+    /// refusal they cannot overrule.
+    ///
+    /// `builtIn` is passed rather than read from `blockedByDefault` because the
+    /// caller has already filtered it to the applications installed here — a
+    /// row for software nobody has is a list of somebody else's Mac.
+    /// Both tables, or the second one orphans. `builtIn` arrives filtered to
+    /// the applications this Mac has, so a row drawn only because of it
+    /// disappears when that application is uninstalled — and a layout bound to
+    /// it goes with the row, staying in the store where nothing can reach it
+    /// and reviving silently if the application comes back. `rules` cannot
+    /// orphan that way because its keys are unfiltered; the layouts table can.
+    ///
+    /// The union belongs here rather than at either call site: the lists window
+    /// draws this set and the page counts it, so the two cannot disagree.
+    public static func listed(rules: [String: Bool],
+                              layouts: [String: String] = [:],
+                              builtIn: [String]) -> Set<String> {
+        Set(rules.keys).union(layouts.keys).union(builtIn)
+    }
 
-    public func allows(_ bundleID: String) -> Bool {
+    func allows(_ bundleID: String) -> Bool {
         // Nowhere to type is not somewhere safe to type.
         guard !bundleID.isEmpty else { return false }
         if let explicit = rules[bundleID] { return explicit }

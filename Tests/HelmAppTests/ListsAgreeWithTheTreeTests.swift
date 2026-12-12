@@ -1,35 +1,37 @@
 import HelmContract
 import HelmRuntime
+import HelmTestSupport
 import HelmUI
 import XCTest
 @testable import HelmApp
 
 /// The hand-written lists have to agree with what they name.
 ///
-/// **`HelmApp` can carry a test target after all.** Every plan written about
-/// this assumed it could not — it is an `executableTarget` with a `main.swift`,
-/// which historically cannot be imported for testing — so four defects lived in
-/// `ScanCoordinator` unpinnable, and the fix was written as "move the decisions
-/// out". Moving them out was right for its own reasons and this target is what
-/// covers the rest: `.testTarget(dependencies: ["HelmApp"])`, `@testable import`,
-/// and the registry answers. Nothing needed to move for these.
-///
-/// **Every engine builds in 55 ms with an in-memory store**, measured over all
-/// nine before this file was written, so a test may hold the real registry
-/// rather than a copy of it. `activate()` is never called: building is what these
-/// checks need, and starting nine modules' watchers inside a test is not.
+/// `HelmApp` is an `executableTarget`, and `@testable import` reaches it all
+/// the same, so these read the real registry rather than a copy of it. Every
+/// engine builds fast with an in-memory store. `activate()` is never called:
+/// building is what these checks need, and starting the modules' watchers
+/// inside a test is not.
 final class ListsAgreeWithTheTreeTests: XCTestCase {
 
     @MainActor private func engines() -> [(id: String, engine: any ModuleEngine)] {
-        // In-memory, never `UserDefaults`: a test that builds nine engines
-        // against the real store leaves nine modules' settings behind, and the
-        // house rule about harnesses was written after exactly that.
+        // In-memory, never `UserDefaults`: a test that builds every engine
+        // against the real store leaves every module's settings behind.
         let backing = InMemoryKeyValueStore()
         return ModuleRegistry.all.map { descriptor in
             (descriptor.idRaw,
-             descriptor.makeEngine(store: NamespacedStore(namespace: descriptor.idRaw,
-                                                          backing: backing)))
+             engine(of: descriptor, store: NamespacedStore(namespace: descriptor.idRaw,
+                                                           backing: backing)))
         }
+    }
+
+    /// Generic so the descriptor's `Model` is opened: `makeModule` cannot be
+    /// called on an `any ModuleDescriptor`. It builds the model beside the
+    /// engine, so a model whose init did work would do it here; no test
+    /// asserts that it does not.
+    @MainActor private func engine<D: ModuleDescriptor>(of descriptor: D,
+                                                         store: NamespacedStore) -> any ModuleEngine {
+        descriptor.makeModule(store: store).engine
     }
 
     // MARK: - The scan list
@@ -45,11 +47,14 @@ final class ListsAgreeWithTheTreeTests: XCTestCase {
         }
     }
 
-    /// **The failure this closes is silent and expensive.** A module in the list
-    /// whose engine does not handle the command falls to `default: return
-    /// Data()`; the caller decodes nothing, reads `nil`, and logs "no answer".
-    /// The coordinator then wakes every minute, spends a day's budget per tick,
-    /// and nothing anywhere says the module never had a scan to run.
+    /// **This holds the engine's half of a silent, expensive failure.** A module
+    /// in the list whose descriptor does not override the scan falls to the
+    /// default, which answers `nil`; the caller reads `nil` and logs "no answer".
+    /// The coordinator then retries once per `ScanSchedule.retryInterval`, up
+    /// to the day's runs, and nothing says the module never had a scan to run.
+    /// That the descriptor passes the call on is held by
+    /// `testTheDescriptorPassesTheScanOn` in each scanner's stopped-model
+    /// class, and `testEveryScannableModuleHasAPassOnTest` holds that it is there.
     @MainActor func testEveryScannableModuleHasAnEngineThatCanScan() {
         let scannable = Set(ScanRunner.scannableModules)
         for (id, engine) in engines() where scannable.contains(id) {
@@ -69,6 +74,93 @@ final class ListsAgreeWithTheTreeTests: XCTestCase {
                           "\(type(of: engine)) can scan in the background and `\(id)` "
                           + "is not in ScanRunner.scannableModules")
         }
+    }
+
+    /// Each scanning module's descriptor passes the scan on, and a test says so.
+    /// The test reads the list: a scanner whose stopped-model class has no
+    /// such test fails here, not in silence.
+    func testEveryScannableModuleHasAPassOnTest() throws {
+        for id in ScanRunner.scannableModules {
+            let name = id.prefix(1).uppercased() + id.dropFirst()
+            let source = try RepoSource.text(
+                of: "Tests/Modules/\(name)/UITests/AStopped\(name)ModelReachesNoWorkTests.swift")
+            XCTAssertTrue(source.contains("\(name)Descriptor().backgroundScan"),
+                          "`\(id)` is scannable and no test calls its descriptor's backgroundScan")
+        }
+    }
+
+    /// A test directory with no flag on its module's row is a suite nobody compiles: the manifest never reads the
+    /// filesystem, SwiftPM says nothing, and `swift package describe` exits 0 with the targets gone.
+    ///
+    /// **The manifest is read as code.** A flag spelled in a comment is no flag, so block comments go, every line is cut
+    /// at `//`, and only then is the row looked for. And the rows only count if the composition still lists the
+    /// test targets they switch on, which a row cannot say. Both are read as text: the getter between them,
+    /// `testTargets`, is not read, so a lost half of it stays green here.
+    func testEveryTestDirectoryOfAModuleIsDeclaredInTheManifest() throws {
+        let checked = try checkedTestDirectories(kind: "Module", list: "modules", root: "Tests/Modules")
+        XCTAssertGreaterThan(checked, 0, "no module test directory was read: the path is wrong")
+    }
+
+    /// The same for tweaks. A tweak with no kept test has no `Tests/Tweaks` at all, which is the ordinary state and
+    /// reads zero directories; the composition line is held all the same.
+    func testEveryTestDirectoryOfATweakIsDeclaredInTheManifest() throws {
+        _ = try checkedTestDirectories(kind: "Tweak", list: "tweaks", root: "Tests/Tweaks")
+    }
+
+    /// The manifest's code lines: block comments gone, every line cut at `//`, and empty lines dropped.
+    private func manifestCode() throws -> [String] {
+        let text = try RepoSource.text(of: "Package.swift")
+            .replacingOccurrences(of: #"/\*[\s\S]*?\*/"#, with: "", options: .regularExpression)
+        return text.split(separator: "\n").compactMap { line -> String? in
+            let kept = line.components(separatedBy: "//")[0]
+            return kept.trimmingCharacters(in: .whitespaces).isEmpty ? nil : kept
+        }
+    }
+
+    /// Holds one kind's rows (`kind(name: "X"`) against the directories under `root`; returns how many it checked.
+    private func checkedTestDirectories(kind: String, list: String, root: String) throws -> Int {
+        let code = try manifestCode()
+        XCTAssertTrue(code.contains { $0.contains("\(list).flatMap(\\.testTargets)") },
+                      "Package.swift does not put `\(list).flatMap(\\.testTargets)` into `targets:`: "
+                      + "the flags on the rows switch on nothing")
+        let manager = FileManager.default
+        let directory = RepoSource.root.appendingPathComponent(root)
+        guard manager.fileExists(atPath: directory.path) else { return 0 }
+        var checked = 0
+        for name in try manager.contentsOfDirectory(atPath: directory.path) where !name.hasPrefix(".") {
+            let row = code.first { $0.contains("\(kind)(name: \"\(name)\"") } ?? ""
+            XCTAssertFalse(row.isEmpty, "`\(root)/\(name)` has no `\(kind)(name: \"\(name)\"` row in Package.swift: "
+                           + "the flags below would fail for the wrong reason")
+            for (sub, flag) in [("EngineTests", "engineTests"), ("UITests", "uiTests")] {
+                guard manager.fileExists(atPath: directory.appendingPathComponent("\(name)/\(sub)").path) else { continue }
+                checked += 1
+                XCTAssertTrue(row.contains("\(flag): true"), "`\(root)/\(name)/\(sub)` exists and its row "
+                              + "in Package.swift does not set `\(flag): true` in code, so whatever it holds is never compiled")
+            }
+        }
+        return checked
+    }
+
+    /// The tweaks the manifest lists are the directories of `Sources/Tweaks`, and `TweakRegistry.all` registers
+    /// exactly them, each id once and none with a dot (the store's namespace is `tweak.<id>`, and the dot is its mark).
+    @MainActor func testTheTweaksAreTheDirectoriesTheManifestAndTheRegistryList() throws {
+        let rows = try manifestCode().compactMap { line -> String? in
+            guard let start = line.range(of: "Tweak(name: \"") else { return nil }
+            return String(line[start.upperBound...].prefix { $0 != "\"" })
+        }
+        let directory = RepoSource.root.appendingPathComponent("Sources/Tweaks")
+        let entries = try FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
+        let onDisk = Set(try entries.filter { try $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true }
+            .map(\.lastPathComponent))
+        XCTAssertFalse(onDisk.isEmpty, "no tweak directory was read: the path is wrong")
+        XCTAssertEqual(Set(rows), onDisk, "Package.swift's `Tweak(name:` rows and Sources/Tweaks disagree")
+        XCTAssertEqual(rows.count, Set(rows).count, "a tweak is listed twice in Package.swift")
+        let ids = TweakRegistry.all.map(\.idRaw)
+        XCTAssertEqual(ids.count, TweakRegistry.all.count)
+        XCTAssertEqual(Set(ids).count, ids.count, "duplicate tweak ids: \(ids)")
+        XCTAssertFalse(ids.contains { $0.contains(".") }, "a tweak id holds a dot: \(ids)")
+        XCTAssertEqual(ids.count, rows.count, "TweakRegistry.all and the manifest's rows list different numbers of tweaks")
     }
 
     // MARK: - The registry

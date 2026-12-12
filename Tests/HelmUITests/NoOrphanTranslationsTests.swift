@@ -1,94 +1,68 @@
 import XCTest
-@testable import HelmUI
+import HelmTestSupport
 
 /// The other direction of `StringsCoverageTests`.
 ///
-/// That one asks whether every English key reached the other seven files, which
-/// catches a translation that was never written. This asks whether anything
-/// still *wants* the key — and a key nothing asks for is not merely weight.
-///
-/// **An orphan is a trap for the next person.** CLAUDE.md's rule is that one
-/// English key means one thing, and seventeen keys had already come to mean two
-/// each before twelve of them had to be split. The orphans found when this was
-/// written were `Medium`, `Small`, `Large`, `Empty`, `Filled`, `Dot`, `Tiny`
-/// and `Very small` — left behind when the menu-bar icon's five size names were
-/// replaced by S/M/L — plus `System item`, `Extras to basket`, `FOLDERS` and
-/// four more. Those are the most reusable words in any interface. The next
-/// `L("Medium")`, written about something else entirely, would have silently
-/// inherited seven translations describing the size of an icon, and the person
-/// who saw it would have been reading Russian.
-///
-/// English cannot show the fault, which is why it needed a machine: `L()` falls
-/// back to the key, so a wrong or stale translation is invisible in the
-/// language this app is written in and total in the other seven.
+/// That one asks whether every catalog symbol carries its eight languages. This asks whether anything
+/// still *wants* the symbol, and whether anything still asks for a word by its English spelling.
 final class NoOrphanTranslationsTests: XCTestCase {
 
-    /// Swift writes `\u{2014}` where the `.strings` file carries `—`, and the
-    /// changelog is full of both dashes and curly quotes. Comparing the two
-    /// without this reported twenty-seven live keys as dead, and then sixteen
-    /// dead ones as live when the same mistake was made the other way round.
-    ///
-    /// The escaped double quote is the same trap one level in: four changelog
-    /// entries quote a control by name — `"Date Added"`, `"1000 KB"` — which
-    /// Swift spells `\"` and the loaded table hands back as `"`. They were this
-    /// check's first four accusations, and all four were wrong.
-    private func decodingEscapes(_ source: String) -> String {
-        decodingUnicodeEscapes(source).replacingOccurrences(of: "\\\"", with: "\"")
-    }
-
-    private func decodingUnicodeEscapes(_ source: String) -> String {
-        var out = ""
-        var rest = Substring(source)
-        while let start = rest.range(of: "\\u{") {
-            out += rest[rest.startIndex..<start.lowerBound]
-            guard let close = rest.range(of: "}", range: start.upperBound..<rest.endIndex),
-                  let scalar = UInt32(rest[start.upperBound..<close.lowerBound], radix: 16),
-                  let character = Unicode.Scalar(scalar)
-            else {
-                out += rest[start.lowerBound..<start.upperBound]
-                rest = rest[start.upperBound...]
-                continue
+    /// **An orphan is a trap for the next person.** One symbol means one thing, so the next `L(.medium)`,
+    /// written about something else, would inherit eight translations of an unrelated word, and English
+    /// could not show it. Every word is asked for by symbol, so this asks the sources of the catalog's own
+    /// target (comments blanked, literals kept) for each `.symbol`: the kit's in `Sources/HelmUI`, a module's
+    /// in its `UI`, the host's in `Sources/HelmAppStrings`.
+    func testNoCatalogSymbolGoesUnnamed() throws {
+        let catalogs = try ModuleCatalogs.all()
+        XCTAssertGreaterThanOrEqual(catalogs.count, 13, "only \(catalogs.count) catalog(s) were found, so a pass means nothing")
+        XCTAssertTrue(catalogs.contains { $0.module == "HelmUI" }, "the kit's catalog was not read")
+        var unnamed: [String] = []
+        for catalog in catalogs {
+            let directory = (catalog.path as NSString).deletingLastPathComponent
+            let swift = try SwiftSource.uncommented(under: directory).map(\.text).joined(separator: "\n")
+            XCTAssertFalse(swift.isEmpty, "\(directory) holds no Swift, so a pass means nothing")
+            // The changelog catalog's key is the English sentence, and Xcode spells its symbol from the
+            // letters and digits of it, so the key and the symbol are compared by those alone.
+            let spelled = Set(swift.matches(of: /\.Changelog\.([^\s)]+)/).map { Self.letters(String($0.1)) })
+            for symbol in catalog.strings.keys.sorted() {
+                let named = catalog.module == "Changelog"
+                    ? spelled.contains(Self.letters(symbol))
+                    : swift.range(of: #"\.\#(symbol)\b"#, options: .regularExpression) != nil
+                if !named { unnamed.append("\(catalog.module).\(symbol)") }
             }
-            out.append(Character(character))
-            rest = rest[close.upperBound...]
         }
-        return out + rest
+        XCTAssertTrue(unnamed.isEmpty,
+                      "\(unnamed.count) catalog symbol(s) are named nowhere in the sources of their target — "
+                      + "remove them from the catalog:\n" + unnamed.joined(separator: "\n"))
     }
 
-    func testNoTranslationIsKeptForAKeyNothingAsksFor() throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()   // HelmUITests
-            .deletingLastPathComponent()   // Tests
-            .deletingLastPathComponent()   // repo
-            .appendingPathComponent("Sources")
+    private static func letters(_ text: String) -> String {
+        String(text.lowercased().filter { $0.isLetter || $0.isNumber })
+    }
 
-        var swift = ""
-        var scanned = 0
-        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
-        while let url = files?.nextObject() as? URL {
-            guard url.pathExtension == "swift",
-                  let source = try? String(contentsOf: url, encoding: .utf8)
-            else { continue }
-            scanned += 1
-            swift += decodingEscapes(source) + "\n"
+    /// **No call asks for a word by its English.** `L("Open")` falls back to the key and shows English
+    /// in a language whose catalog never got the word; `L(.open)` is a symbol the build refuses when the
+    /// catalog lacks it. The raw text is read, comments included, because a comment that shows `L("…")`
+    /// teaches a spelling the build would refuse.
+    static func englishLookups(in text: String) -> [Int] {
+        text.matches(of: /\bL\(\s*"/).map { text[..<$0.range.lowerBound].filter { $0 == "\n" }.count + 1 }
+    }
+
+    func testTheReadingFindsAnEnglishLookup() {
+        XCTAssertEqual(Self.englishLookups(in: "let a = 1\nlet b = L(\"Off\")"), [2])
+        XCTAssertEqual(Self.englishLookups(in: "L( \"Off\", [:])"), [1])
+        XCTAssertEqual(Self.englishLookups(in: "L(.off) HelmL(\"x\") FL(\"y\")"), [])
+    }
+
+    func testNoCallAndNoCommentLooksAWordUpByItsEnglish() throws {
+        let paths = try RepoSource.swiftFiles(under: "Sources")
+        XCTAssertGreaterThan(paths.count, 100, "only \(paths.count) source files were found")
+        var lines: [String] = []
+        for path in paths {
+            for line in Self.englishLookups(in: try RepoSource.text(of: path)) { lines.append("  \(path):\(line)") }
         }
-        XCTAssertGreaterThan(scanned, 100,
-                             "only \(scanned) source files were read, so a pass means nothing")
-
-        let path = try XCTUnwrap(Localized.stringsFile(for: .en)?.path)
-        let english = try XCTUnwrap(NSDictionary(contentsOfFile: path) as? [String: String])
-        XCTAssertGreaterThan(english.count, 100, "en.lproj carries almost nothing")
-
-        // An interpolated string keeps its table at the call site and never
-        // reaches these files, so every key here is one somebody wrote as a
-        // literal and one a literal should still be asking for.
-        let orphans = english.keys.filter { !swift.contains("\"\($0)\"") }.sorted()
-
-        XCTAssertTrue(orphans.isEmpty,
-                      "\(orphans.count) key(s) carry seven translations that nothing asks "
-                      + "for. Remove them from all eight files — left in place, the next "
-                      + "person to write one of these words about something else inherits "
-                      + "a translation of the old meaning:\n"
-                      + orphans.map { "  \"\($0)\"" }.joined(separator: "\n"))
+        XCTAssertTrue(lines.isEmpty,
+                      "\(lines.count) line(s) still show `L(\"…\")` in Sources, in code or in prose:\n"
+                      + lines.sorted().prefix(60).joined(separator: "\n"))
     }
 }

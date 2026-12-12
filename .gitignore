@@ -4,78 +4,38 @@ build/
 *.xcodeproj/xcuserdata/
 DerivedData/
 
-# The crew is local. The agent definitions and the plugin that installs
-# them live on disk and are not part of the project's history: they are how one
-# person drives this repository, not something it ships. `/plugin marketplace
-# add ~/Projects/Claude/Helm` reads them from the working copy, so nothing about
-# installing them needed git.
-# `agents` and `plugins/helm-crew` are symbolic links into `.backstage` too, for
-# the same reason the documents are: they were copies, and copies of the crew
-# existed in four places at once — twice inside this tree, because a bare
-# `.claude/agents/` is not read when the crew is installed as a plugin and the
-# plugin copy is not what a plain checkout reads.
-#
-# No trailing slash on `agents`, and the reason is worth reading twice: `/docs/`
-# had exactly this bug an hour earlier. A pattern ending in `/` matches a
-# directory and not a link, so the moment a copy becomes a link it reappears in
-# `git status`. `/plugins/` keeps its slash because that one is still a real
-# directory — only what is inside it became a link.
-/.claude/agents
-/plugins/
-/.claude-plugin/
+# `.claude/` is ignored whole: Claude Code keeps `worktrees/` (linked worktree
+# checkouts, which git would otherwise add as embedded repositories) and
+# `settings.local.json` (named in `.worktreeinclude`) there, and nothing in
+# this repository creates either.
+/.claude/
 
-# The measuring tools, and the release process. Links into `.backstage`.
-#
-# The line is not "does this look like design work" but **"does the build break
-# without it"**. `make-dmg-background.swift` stays public and tracked though it
-# looks exactly like its neighbours: `make-dmg.sh` invokes it by path, and
-# CLAUDE.md requires its slot coordinates to match `dmg-settings.py` — splitting
-# that pair across two repositories would guarantee they drift. The rest produce
-# nothing that ships. They prove things: contrast ratios, motion durations,
-# symbol ink, screenshots of every page.
-#
-# No trailing slash on `layout`, for the third time today.
-/VERSIONING.md
-/Scripts/layout
-/Scripts/design/README.md
-/Scripts/design/contrast.swift
-/Scripts/design/make-wordmark.swift
-/Scripts/design/measure-motion.swift
-/Scripts/design/measure-symbols.swift
-/Scripts/design/measure-wordmark.swift
-/Scripts/design/shoot-all.sh
-/Scripts/design/shoot-panel.sh
-/Scripts/design/shoot.sh
-/Scripts/design/window-id.swift
-
-# The reasoning stays private. ARCHITECTURE.md, CLAUDE.md and the docs/ tree of
-# specs and plans are how this app is built rather than something it ships; they
-# live on disk and in a private repository. The public tree carries the code,
-# the changelog, the licence notice and how to build it.
-# These three are symbolic links into `.backstage`, a submodule holding
-# everything about Helm that Helm does not ship. Its contents stay private —
-# the submodule publishes an address, and an address is not access.
-#
-# They were plain copies until 2026-08-03, kept in step by remembering to copy
-# them, which meant they diverged: the backup sat a day behind and still
-# described code the tree had rolled back, while looking like the source of
-# truth. Links removed the divergence; the submodule adds what links alone
-# could not — a rollback of the code takes the documents with it, because the
-# commit records which documents belong to it.
-#
-# The links themselves stay ignored rather than committed. A clone without
-# access to the submodule would otherwise carry three dangling links, and a
-# confusing checkout is a worse greeting than a missing file.
-#
-# No trailing slash on `docs`. The pattern was `/docs/`, which matches a
-# directory and not a link, so the moment the copy became a link it reappeared
-# in `git status` — one character between "ignored" and "about to be committed
-# into the public history".
-/ARCHITECTURE.md
-/CLAUDE.md
+# Plans and specs are a record of decisions being made, not of what the program
+# is; the project's pages live in Core. `docs/superpowers/` falls under this.
 /docs
 
-# Brainstorm sessions write HTML mockups here. They are working material for one
-# design conversation — the decisions that survive them land in `docs/`, and the
-# mockups themselves are worth keeping on disk and out of the history.
+# The superpowers skills write brainstorm mockups here, working material for
+# one conversation.
 /.superpowers/
+
+# Xcode writes `.swiftpm/` the first time it opens this package, and what lands
+# there is two genres in one directory. `xcode/xcshareddata/xcschemes/Helm.xcscheme`
+# is shared by design — it says how the package builds and runs, it is the same
+# for whoever opens it, so the line below leaves it un-ignored; no commit tracks it
+# yet. The rest is one person's window state: `UserInterfaceState.xcuserstate` and `xcschememanagement.plist`,
+# both under a folder named after the account, both rewritten whenever a window
+# moves. Ignoring only the per-user halves is the line `*.xcodeproj/xcuserdata/`
+# already draws above, rather than a second policy for the same question.
+.swiftpm/**/xcuserdata/
+
+# Project instructions live in `<Core>/<project>/AGENTS.md`; the checkout links to them.
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+.claude/
+docs/superpowers/
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template

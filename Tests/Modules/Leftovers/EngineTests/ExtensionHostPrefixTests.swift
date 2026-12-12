@@ -2,38 +2,16 @@ import XCTest
 import HelmRuntime
 @testable import Module_Leftovers_Engine
 
-private struct HostFakeFiles: LeftoversFilePort {
-    func isWritableDirectory(_ url: URL) -> Bool { true }
-    func children(of url: URL) -> [URL] { [] }
-    func exists(_ path: String) -> Bool { false }
-    func size(_ url: URL) -> Int { 0 }
-    func readPlist(_ url: URL) -> PlistData? { nil }
-}
-
-private struct HostFakeApps: InstalledAppsPort {
-    let ids: Set<String>
-    func installedBundleIDs() -> Set<String> { ids }
-}
-
-private struct HostFakeExtensions: LoadedItemsPort {
-    var installed: [SystemExtensionInfo] = []
-    func installedExtensions() -> [SystemExtensionInfo] { installed }
-    func disabledLabels() -> Set<String> { [] }
-}
-
-/// The bug family this file exists for: an id matched as a bare character
-/// prefix instead of as a namespace. `UninstallerEngine` (extension-host blame)
-/// and `LeftoversScanner.owner(of:)` both spell it `$0 + "."`; the system
-/// extension branch does not, and it is the one branch with no test.
+/// An id is matched as a namespace, not as a bare character prefix:
+/// `UninstallerEngine` (extension-host blame), `StaleItemRules.isOwned` and the
+/// system extension branch all spell it `$0 + "."`.
 final class ExtensionHostPrefixTests: XCTestCase {
     private func status(extensionID: String, installed: Set<String>) -> ItemStatus? {
-        let info = SystemExtensionInfo(identifier: extensionID, teamID: "T1",
-                                       name: "Ext", version: "1.0",
-                                       state: "activated enabled", enabled: true)
+        let info = SystemExtensionInfo(identifier: extensionID, version: "1.0", enabled: true)
         let scanner = LeftoversScanner(home: URL(fileURLWithPath: "/Users/x"),
-                                       files: HostFakeFiles(),
-                                       apps: HostFakeApps(ids: installed),
-                                       extensions: HostFakeExtensions(installed: [info]))
+                                       files: LeftoversFakeFiles(),
+                                       apps: LeftoversFakeApps(ids: installed),
+                                       extensions: LeftoversFakeLoaded(installed: [info]))
         return scanner.scan().first { $0.kind == .systemExtension }?.status
     }
 

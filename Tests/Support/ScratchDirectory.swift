@@ -1,48 +1,54 @@
 import Foundation
 import XCTest
 
+/// What the drain is made of, in the unit each number is really in.
+///
+/// The ceiling is a count of passes and the rest is time: `passes` says «this
+/// teardown will end», the pair below it «how long a write may take to arrive
+/// and still be seen». Every scratch directory pays the settling readings;
+/// `passes` is reached only by a writer that keeps putting the directory back.
+private enum Drain {
+    /// Long enough to hand the thread over — a task waiting for one gets
+    /// nothing from a yield — and short enough to be paid once per scratch
+    /// directory, of which a full run makes several hundred.
+    static let pause: TimeInterval = 0.002
+    /// Absent this many readings running before the drain believes it: about
+    /// 25 ms of watching per scratch directory, enough for a late writer.
+    static let readingsThatSettleIt = 8
+    /// The ceiling: a writer that keeps re-creating the directory is followed
+    /// for a bounded number of passes and then reported rather than waited on
+    /// for ever.
+    static let passes = 200
+}
+
 /// A directory a test writes into, and the files it puts there.
 ///
-/// This was written 42 times, in nine test targets, as the same four lines of
-/// `setUp` and one line of `tearDown` — and the one line was wrong in a way
-/// nobody could see by reading it.
+/// Every test that needs a folder gets it here; `scratchDirectory` says how its
+/// removal is done.
 public extension XCTestCase {
 
     /// A temporary directory that is really gone when the test is.
     ///
-    /// **Removing it once is not enough, and 42 files used to do that.** A view
-    /// model saves from a task of its own, so the removal can arrive before the
-    /// write: `PrivateFile.directory` then makes the folder again and the file
-    /// lands in it, after the test has finished and after the teardown block has
-    /// run.
+    /// Removing it once is not enough: a view model saves from a task of its
+    /// own, so the removal can arrive before the write, and
+    /// `PrivateFile.directory` then makes the folder again after the teardown.
     ///
-    /// Measured rather than reasoned about. One run of
-    /// `StopLeavesNothingBehindTests` — which had a correct-looking
-    /// `addTeardownBlock` beside its temporary directory all along — took
-    /// `$TMPDIR` from 2282 `helm-disk-stop-…` directories to 2284, each holding
-    /// exactly the scan file. Across that one module: **7621 directories, 69 MB**,
-    /// of which 3091 were empty, which is the same race losing the other way.
+    /// So the teardown drains: it removes, waits and removes again, and stops
+    /// only when the directory has stayed gone across several readings. It
+    /// asserts at the end, because a teardown that cannot fail is how
+    /// directories accumulate unseen.
     ///
-    /// So the teardown drains instead of firing once. It removes, yields, and
-    /// removes again, so a write landing anywhere in the window is reclaimed by
-    /// a later pass — and it asserts at the end, because a teardown that cannot
-    /// fail is how the 7621 accumulated. **The loop does not stop early when the
-    /// directory is gone**: gone now is not gone, and the yields are what give a
-    /// pending write its chance to arrive while somebody is still watching.
+    /// It waits on the clock, not on turns: a yield buys a turn on the pool and
+    /// no wall-clock time, so a busy machine could run every pass before a
+    /// detached writer is scheduled. A write that does arrive resets the count
+    /// and is followed.
     ///
-    /// `ScratchDirectoryDrainTests` is what makes the count a rule. Until it
-    /// existed `0..<200` could be `0..<1` — the shape all 42 hand-written
-    /// teardowns had — with the whole suite still green, because nothing in it
-    /// wrote into a scratch directory late enough to need a second pass. Note
-    /// what that test had to do to see it: the assertion below can *pass* while
-    /// the directory is left behind, since the write arrives after it, so the
-    /// proof lives in a teardown registered before this one and therefore run
-    /// after it.
+    /// The assertion can still pass while a later write leaves the directory
+    /// behind; a test of that reads in a teardown registered before this one,
+    /// which runs after it.
     ///
-    /// The directory is created before it is handed over, because a test that
-    /// writes into it should not have to; a caller that wants it absent — a
-    /// store that makes its own — is unaffected, since making it twice is not
-    /// an error.
+    /// The directory exists when handed over; a store that makes its own is
+    /// unaffected, since making it twice is not an error.
     func scratchDirectory(_ label: String,
                           file: StaticString = #filePath,
                           line: UInt = #line) -> URL {
@@ -51,9 +57,12 @@ public extension XCTestCase {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         addTeardownBlock {
             let fm = FileManager.default
-            for _ in 0..<200 {
+            var settled = 0
+            for _ in 0..<Drain.passes {
                 try? fm.removeItem(at: url)
-                await Task.yield()
+                await grace(Drain.pause)
+                settled = fm.fileExists(atPath: url.path) ? 0 : settled + 1
+                if settled == Drain.readingsThatSettleIt { break }
             }
             try? fm.removeItem(at: url)
             XCTAssertFalse(fm.fileExists(atPath: url.path),
@@ -66,10 +75,8 @@ public extension XCTestCase {
     /// A file of `bytes` filler at `relative` under `root`, with whatever
     /// directories it needs above it.
     ///
-    /// The filler is a byte rather than a string because that is what these
-    /// tests are about: how much a file weighs, whether two of them hash the
-    /// same, whether a walk counted one twice. A test that cares what the file
-    /// *says* writes its own contents — those are not this.
+    /// A byte filler, for tests about weight, hashing and counting; a test that
+    /// cares what the file says writes its own contents.
     @discardableResult
     func write(_ relative: String, in root: URL,
                bytes: Int = 4, filler: UInt8 = 0x41) throws -> URL {
@@ -78,5 +85,13 @@ public extension XCTestCase {
                                                 withIntermediateDirectories: true)
         try Data(repeating: filler, count: bytes).write(to: url)
         return url
+    }
+
+    /// Every path under `root`, relative and sorted: a folder described by its
+    /// contents rather than by a count of them, the only description a race
+    /// cannot satisfy by accident.
+    func tree(under root: URL) -> [String] {
+        let all = FileManager.default.enumerator(atPath: root.path)?.allObjects as? [String]
+        return (all ?? []).sorted()
     }
 }

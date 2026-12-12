@@ -35,7 +35,15 @@ public enum WatchScope {
 
     public static func allows(_ rawPath: String,
                               home: String = NSHomeDirectory()) -> Bool {
-        let path = canonical(rawPath)
+        // Absolute first, before any resolution, as in
+        // `UserFileScope.isRemovable` and `ScanRoot.resolve`. `canonical` builds
+        // a `URL(fileURLWithPath:)`, which resolves a relative path against the
+        // **process's working directory**, and a gate whose verdict depends on
+        // how the program was started is not a gate.
+        let standardized = (rawPath as NSString).standardizingPath
+        guard standardized.hasPrefix("/"), standardized != "/" else { return false }
+
+        let path = canonical(standardized)
         let home = canonical(home)
 
         guard path != "/", !path.hasSuffix("/") else { return false }
@@ -64,21 +72,44 @@ public enum WatchScope {
         return false
     }
 
+    /// Whether two paths lead to one folder, read the way `allows` reads them.
+    ///
+    /// For every question of the form «is this folder already the watched one»:
+    /// the gate judges where a path *leads*, so `/private/var/…`, a link to the
+    /// folder and another case of one component are a single directory to it, and
+    /// a comparison of the strings would call them two. Paths that are not
+    /// absolute are compared as they are spelled, since `canonical` would
+    /// resolve them against the working directory.
+    public static func sameFolder(_ a: String, _ b: String) -> Bool {
+        let a = (a as NSString).standardizingPath, b = (b as NSString).standardizingPath
+        guard a.hasPrefix("/"), b.hasPrefix("/") else { return a == b }
+        return canonical(a) == canonical(b)
+    }
+
+    /// Whether `path` is `ancestor` or lies inside it, both read as `allows`
+    /// reads them.
+    ///
+    /// The other half of `sameFolder`: «a folder cannot be moved into itself» is
+    /// a question about where two paths lead, and a prefix test on their spelling
+    /// answers it for one spelling only. Not absolute is a comparison of the text,
+    /// for the reason `sameFolder` gives.
+    static func isWithin(_ path: String, _ ancestor: String) -> Bool {
+        let a = (path as NSString).standardizingPath, b = (ancestor as NSString).standardizingPath
+        guard a.hasPrefix("/"), b.hasPrefix("/") else { return a == b || a.hasPrefix(b + "/") }
+        let inner = canonical(a), outer = canonical(b)
+        return inner == outer || inner.hasPrefix(outer + "/")
+    }
+
     /// A path canonicalized as far as the filesystem can take it, including the
     /// part of it that does not exist yet.
     ///
     /// `resolvingSymlinksInPath` gives up on the *whole* path the moment one
     /// component is missing: it stops following links and stops fixing case for
     /// the components that do exist, not merely for the missing tail. A rule's
-    /// destination is precisely the path that does not exist — "a rule that
-    /// names a folder is asking for that folder to exist" — so the gate was
-    /// reading destinations exactly as the plist spelled them, and the plist is
-    /// writable by any process running as the user.
-    ///
-    /// What that cost: `~/library/Application Support/Sorted` passed the home
-    /// test, missed `~/Library/` on case alone, and was allowed; the runner's
-    /// `createDirectory(withIntermediateDirectories:)` then put it inside the
-    /// real `~/Library` on a case-insensitive volume.
+    /// destination is often a path that does not exist yet, and read as spelled,
+    /// `~/library/Application Support/Sorted` would miss `~/Library/` on case
+    /// alone and be created inside the real `~/Library`.
+
     ///
     /// So the deepest ancestor that does exist is resolved and the missing tail
     /// is put back on it.

@@ -1,15 +1,11 @@
 import Foundation
 import XCTest
 import HelmTestSupport
-@testable import HelmRuntime
 @testable import Module_Autopilot_Engine
 
-/// Where the plan meets the disk.
-///
-/// Everything above this is arithmetic; this is the part that moves somebody's
-/// files. So the tests are about what must not happen as much as what must:
-/// a collision that overwrites, a destination outside the user's own files, a
-/// second run that acts on the same file again.
+/// Where the plan meets the disk. The tests guard what must not happen as much
+/// as what must: a collision that overwrites, a destination outside the user's
+/// own files, a second run that acts on the same file again.
 final class RuleRunnerTests: XCTestCase {
 
     private var home: URL!
@@ -47,7 +43,7 @@ final class RuleRunnerTests: XCTestCase {
     func testMoveIntoAnotherFolder() throws {
         let file = try write("a.pdf", in: root)
         let destination = root.appendingPathComponent("Sorted")
-        let outcome = runner.run(plan(file, .move(to: destination.path)), at: file.path)
+        let outcome = runner.run(plan(file, .move(to: destination.path)), at: file.path, key: TestRuleKey.material)
         XCTAssertEqual(outcome, .moved(to: destination.appendingPathComponent("a.pdf").path))
         XCTAssertFalse(exists(file.path))
         XCTAssertTrue(exists(destination.appendingPathComponent("a.pdf").path))
@@ -58,7 +54,7 @@ final class RuleRunnerTests: XCTestCase {
     func testTheDestinationIsCreated() throws {
         let file = try write("a.pdf", in: root)
         let deep = root.appendingPathComponent("One/Two/Three")
-        _ = runner.run(plan(file, .move(to: deep.path)), at: file.path)
+        _ = runner.run(plan(file, .move(to: deep.path)), at: file.path, key: TestRuleKey.material)
         XCTAssertTrue(exists(deep.appendingPathComponent("a.pdf").path))
     }
 
@@ -70,7 +66,7 @@ final class RuleRunnerTests: XCTestCase {
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         try Data(repeating: 0x42, count: 99).write(to: destination.appendingPathComponent("a.pdf"))
 
-        _ = runner.run(plan(file, .move(to: destination.path)), at: file.path)
+        _ = runner.run(plan(file, .move(to: destination.path)), at: file.path, key: TestRuleKey.material)
 
         let kept = try Data(contentsOf: destination.appendingPathComponent("a.pdf"))
         XCTAssertEqual(kept.count, 99, "the file that was already there was overwritten")
@@ -81,8 +77,8 @@ final class RuleRunnerTests: XCTestCase {
     /// however the destination got into the rule.
     func testADestinationOutsideTheUsersFilesIsRefused() throws {
         let file = try write("a.pdf", in: root)
-        let outcome = runner.run(plan(file, .move(to: "/System/Library/Helm")), at: file.path)
-        XCTAssertEqual(outcome, .refused(.outOfScope))
+        let outcome = runner.run(plan(file, .move(to: "/System/Library/Helm")), at: file.path, key: TestRuleKey.material)
+        XCTAssertEqual(outcome, .targetOutOfScope)
         XCTAssertTrue(exists(file.path), "the file was moved anyway")
     }
 
@@ -90,19 +86,19 @@ final class RuleRunnerTests: XCTestCase {
 
     func testSortIntoSubfolderByKind() throws {
         let file = try write("a.png", in: root)
-        _ = runner.run(plan(file, .sortIntoSubfolder(.kind), kind: .image), at: file.path)
+        _ = runner.run(plan(file, .sortIntoSubfolder(.kind), kind: .image), at: file.path, key: TestRuleKey.material)
         XCTAssertTrue(exists(root.appendingPathComponent("Images/a.png").path))
     }
 
     func testSortIntoSubfolderByMonth() throws {
         let file = try write("a.pdf", in: root)
-        _ = runner.run(plan(file, .sortIntoSubfolder(.month)), at: file.path)
+        _ = runner.run(plan(file, .sortIntoSubfolder(.month)), at: file.path, key: TestRuleKey.material)
         XCTAssertTrue(exists(root.appendingPathComponent("2026-07/a.pdf").path))
     }
 
     func testRename() throws {
         let file = try write("report.pdf", in: root)
-        let outcome = runner.run(plan(file, .rename(pattern: "{name}-final")), at: file.path)
+        let outcome = runner.run(plan(file, .rename(pattern: "{name}-final")), at: file.path, key: TestRuleKey.material)
         XCTAssertEqual(outcome, .renamed(to: "report-final.pdf"))
         XCTAssertTrue(exists(root.appendingPathComponent("report-final.pdf").path))
     }
@@ -111,7 +107,7 @@ final class RuleRunnerTests: XCTestCase {
     /// alone and says so, rather than half-renaming it.
     func testARefusedPatternLeavesTheFileAlone() throws {
         let file = try write("report.pdf", in: root)
-        let outcome = runner.run(plan(file, .rename(pattern: "../{name}")), at: file.path)
+        let outcome = runner.run(plan(file, .rename(pattern: "../{name}")), at: file.path, key: TestRuleKey.material)
         XCTAssertEqual(outcome, .refused(.badPattern))
         XCTAssertTrue(exists(file.path))
     }
@@ -119,46 +115,368 @@ final class RuleRunnerTests: XCTestCase {
     // MARK: - Trash
 
     /// Deletion goes through the same gate as every other module's, inside the
-    /// engine, not in the view model that built the plan.
+    /// engine, and the outcome names where the Trash put the file, which is what
+    /// the undo fetches back. **This trashes for real**: the leaf carries a UUID
+    /// nobody else could own and the teardown takes it back out.
     func testTrashGoesThroughTheUserFileGate() throws {
-        let file = try write("a.pdf", in: root)
-        let outcome = runner.run(plan(file, .trash), at: file.path)
-        XCTAssertEqual(outcome, .trashed)
+        let leaf = unownableLeaf("a.pdf")
+        reclaimFromTrash(leaf)
+        let file = try write(leaf, in: root)
+        let outcome = runner.run(plan(file, .trash), at: file.path, key: TestRuleKey.material)
+
+        guard case let .trashed(to: bin) = outcome else {
+            return XCTFail("expected a trashing, got \(outcome)")
+        }
         XCTAssertFalse(exists(file.path))
+        XCTAssertTrue(exists(bin), "the outcome names a path nothing is at: \(bin)")
+        XCTAssertNotEqual(bin, file.path, "the Trash was said to hold the path the file had")
     }
 
     func testTrashingSomethingOutOfScopeIsRefused() {
         let outcome = runner.run(plan(URL(fileURLWithPath: "/System/Library/Fonts/Helvetica.ttc"),
                                       .trash),
-                                 at: "/System/Library/Fonts/Helvetica.ttc")
+                                 at: "/System/Library/Fonts/Helvetica.ttc", key: TestRuleKey.material)
         XCTAssertEqual(outcome, .refused(.outOfScope))
+    }
+
+    /// The act, not the record: a file outside `WatchScope`, handed to the
+    /// runner with a move and a rename whose destinations are fine, stays exactly
+    /// where it was. Without the scope check at the top of `RuleRunner.run` this
+    /// goes red on the disk.
+    func testAFileOutsideTheWatchScopeIsNotMovedOrRenamed() throws {
+        let elsewhere = scratchDirectory("elsewhere")
+        let file = try write("a.pdf", in: elsewhere)
+        let destination = root.appendingPathComponent("Sorted")
+
+        let moved = runner.run(plan(file, .move(to: destination.path)), at: file.path, key: TestRuleKey.material)
+        XCTAssertEqual(moved, .refused(.outOfScope))
+        XCTAssertTrue(exists(file.path), "the out-of-scope file was moved")
+        XCTAssertFalse(exists(destination.appendingPathComponent("a.pdf").path),
+                       "something arrived at the destination")
+
+        let renamed = runner.run(plan(file, .rename(pattern: "{name}-final")), at: file.path, key: TestRuleKey.material)
+        XCTAssertEqual(renamed, .refused(.outOfScope))
+        XCTAssertTrue(exists(file.path), "the out-of-scope file was renamed")
+        XCTAssertFalse(exists(elsewhere.appendingPathComponent("a-final.pdf").path))
     }
 
     // MARK: - Running twice
 
-    /// The same rule over the same file a second time does nothing.
-    ///
-    /// This used to say it was `RuleStamp` seen from the outside, and it is not
-    /// any more: the second run is a move into the folder the file is already
-    /// in, which `RuleRunner.move` now refuses on its own. Deleting the stamp
-    /// guard leaves this green. What the stamp is still the only answer to is
-    /// tagging and renaming, and those are covered in `AutopilotSweepTests`.
+    /// The same rule over the same file a second time does nothing. The second
+    /// run is a move into the folder the file is already in, which
+    /// `RuleRunner.move` refuses without the stamp; for tagging and renaming the
+    /// stamp is the only answer, covered in `AutopilotSweepTests`.
     func testARuleDoesNotActOnTheSameFileTwice() throws {
         let file = try write("a.pdf", in: root)
         let destination = root.appendingPathComponent("Sorted")
-        let first = runner.run(plan(file, .move(to: destination.path)), at: file.path)
+        let first = runner.run(plan(file, .move(to: destination.path)), at: file.path, key: TestRuleKey.material)
         XCTAssertEqual(first, .moved(to: destination.appendingPathComponent("a.pdf").path))
 
         let landed = destination.appendingPathComponent("a.pdf")
-        let second = runner.run(plan(landed, .move(to: destination.path)), at: landed.path)
+        let second = runner.run(plan(landed, .move(to: destination.path)), at: landed.path, key: TestRuleKey.material)
         XCTAssertEqual(second, .alreadyDone)
     }
 
     /// A different rule is not blocked by the first one's mark.
     func testAnotherRuleStillGetsItsTurn() throws {
         let file = try write("a.pdf", in: root)
-        _ = runner.run(plan(file, .addTag("one"), id: "rule-1"), at: file.path)
-        let outcome = runner.run(plan(file, .addTag("two"), id: "rule-2"), at: file.path)
+        _ = runner.run(plan(file, .addTag("one"), id: "rule-1"), at: file.path, key: TestRuleKey.material)
+        let outcome = runner.run(plan(file, .addTag("two"), id: "rule-2"), at: file.path, key: TestRuleKey.material)
         XCTAssertEqual(outcome, .tagged("two"))
+    }
+
+    // MARK: - Idempotence, with the stamp taken away
+    //
+    // `RuleRunner.note` tolerates a stamp that will not stick, which holds only
+    // while every action re-runs idempotently on an unchanged file; which
+    // volumes drop the stamp is Architecture/Autopilot.md § Autopilot.
+    //
+    // So every test in this section runs a rule id that was never stamped, against a file
+    // already sitting where that rule wants it: the state an unstampable volume
+    // is in on every sweep. What must come back is `.alreadyDone`, and the folder
+    // must be the same afterwards — a listing, not a count, because the failure
+    // is a file that still exists under a name nobody chose.
+
+    private func unstampedPlan(_ url: URL, _ action: RuleAction, kind: FileKind = .document) -> RulePlan {
+        let now = Date(timeIntervalSince1970: 1_784_116_800)
+        return RulePlan(facts: FileFacts(name: url.lastPathComponent, kind: kind, bytes: 4,
+                                         added: now, modified: now, now: now),
+                        rule: Rule(id: "never-stamped-\(UUID().uuidString)", name: "r",
+                                   enabled: true,
+                                   conditions: [.name(.contains, "")], action: action))
+    }
+
+    // MARK: - Never stamped: sorting
+
+    /// A file already in `Images/` is not offered `Images/Images/`. The bucket
+    /// comes from the folder the file is in, so without this an unstamped file
+    /// goes one level deeper every hour, unattended, with a `moved` row in the
+    /// history each time.
+    func testAFileAlreadyInItsBucketIsNotSortedIntoAnotherOne() throws {
+        let file = try write("Images/a.jpg", in: root)
+
+        let outcome = runner.run(unstampedPlan(file, .sortIntoSubfolder(.kind), kind: .image), at: file.path, key: TestRuleKey.material)
+
+        XCTAssertEqual(outcome, .alreadyDone)
+        XCTAssertEqual(tree(under: root), ["Images", "Images/a.jpg"],
+                       "the file was buried one bucket deeper")
+    }
+
+    /// The same for the month scheme, which names its bucket after a date
+    /// rather than a kind and so cannot be got right by accident.
+    func testAFileAlreadyInItsMonthFolderIsNotSortedAgain() throws {
+        let file = try write("2026-07/a.pdf", in: root)
+
+        let outcome = runner.run(unstampedPlan(file, .sortIntoSubfolder(.month)), at: file.path, key: TestRuleKey.material)
+
+        XCTAssertEqual(outcome, .alreadyDone)
+        XCTAssertEqual(tree(under: root), ["2026-07", "2026-07/a.pdf"])
+    }
+
+    /// A file that is *not* in its bucket is still put in it, so the guard
+    /// above cannot be "never sort anything".
+    func testAFileThatIsNotInItsBucketIsStillSorted() throws {
+        let file = try write("a.jpg", in: root)
+
+        let outcome = runner.run(unstampedPlan(file, .sortIntoSubfolder(.kind), kind: .image), at: file.path, key: TestRuleKey.material)
+
+        XCTAssertEqual(outcome, .moved(to: root.appendingPathComponent("Images/a.jpg").path))
+        XCTAssertEqual(tree(under: root), ["Images", "Images/a.jpg"])
+    }
+
+    /// A bucket nested inside another folder of the same name is still a file
+    /// that has arrived: only the folder the file is *in* decides.
+    func testOnlyTheFolderTheFileIsInCounts() throws {
+        let file = try write("Images/Holiday/a.jpg", in: root)
+
+        let outcome = runner.run(unstampedPlan(file, .sortIntoSubfolder(.kind), kind: .image), at: file.path, key: TestRuleKey.material)
+
+        XCTAssertEqual(outcome,
+                       .moved(to: root.appendingPathComponent("Images/Holiday/Images/a.jpg").path),
+                       "the rule sorts within the folder each file sits in")
+    }
+
+    // MARK: - Never stamped: moving
+
+    /// A rule whose destination is the folder its files are already in — one
+    /// wrong choice in the panel — leaves them alone. Otherwise `free()` finds
+    /// the file's own name taken by the file itself and numbers it: `photo.jpg`
+    /// becomes `photo 2.jpg`, then `photo 2 2.jpg` the sweep after.
+    func testMovingAFileIntoTheFolderItIsAlreadyInDoesNothing() throws {
+        let file = try write("photo.jpg", in: root)
+
+        let outcome = runner.run(unstampedPlan(file, .move(to: root.path), kind: .image), at: file.path, key: TestRuleKey.material)
+
+        XCTAssertEqual(outcome, .alreadyDone)
+        XCTAssertEqual(tree(under: root), ["photo.jpg"], "the file was renamed rather than left alone")
+    }
+
+    /// The same destination written with a trailing slash, which is how anyone
+    /// typing a path writes a folder, and how a hand-edited plist is likely to
+    /// carry one.
+    func testATrailingSlashIsTheSameFolder() throws {
+        let file = try write("photo.jpg", in: root)
+
+        let outcome = runner.run(unstampedPlan(file, .move(to: root.path + "/"), kind: .image),
+                                 at: file.path, key: TestRuleKey.material)
+
+        XCTAssertEqual(outcome, .alreadyDone)
+        XCTAssertEqual(tree(under: root), ["photo.jpg"])
+    }
+
+    /// And a real move still moves.
+    func testAMoveToSomewhereElseStillHappens() throws {
+        let file = try write("photo.jpg", in: root)
+        let elsewhere = root.appendingPathComponent("Sorted")
+
+        let outcome = runner.run(unstampedPlan(file, .move(to: elsewhere.path), kind: .image), at: file.path, key: TestRuleKey.material)
+
+        XCTAssertEqual(outcome, .moved(to: elsewhere.appendingPathComponent("photo.jpg").path))
+        XCTAssertEqual(tree(under: root), ["Sorted", "Sorted/photo.jpg"])
+    }
+}
+
+/// Renaming with a collision, the one case where the name the pattern produced
+/// and the name `free(_:)` used (`b 2.pdf` when `b.pdf` is taken) differ. The
+/// runner reports and stamps the name used; a disagreement marks a file nobody
+/// touched and leaves the one that moved unmarked.
+final class RuleRunnerRenameTests: XCTestCase {
+
+    private var root: URL!
+    private var home: URL!
+    private var runner: RuleRunner!
+    private let stamp = RuleStamp(key: TestRuleKey.material)
+
+    override func setUpWithError() throws {
+        // `WatchScope` refuses anything outside a home, so the runner gets one.
+        home = scratchDirectory("home")
+        root = home
+            .appendingPathComponent("helm-rename-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        runner = RuleRunner(home: home.path)
+    }
+
+    private func rename(_ url: URL, pattern: String, id: String = "r") -> RuleOutcome {
+        let now = Date(timeIntervalSince1970: 1_784_116_800)
+        let facts = FileFacts(name: url.lastPathComponent, kind: .document, bytes: 4,
+                              added: now, modified: now, now: now)
+        let rule = Rule(id: id, name: id, enabled: true,
+                        conditions: [.fileExtension(["pdf"])], action: .rename(pattern: pattern))
+        return runner.run(RulePlan(facts: facts, rule: rule), at: url.path, key: TestRuleKey.material)
+    }
+
+    private func listing() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: root.path).sorted()
+    }
+
+    // MARK: - The name reported and the name on disk
+
+    /// `.renamed(to:)` is all the sweep, the log and the stamp are told about a
+    /// rename, so the name it gives is the one on disk.
+    func testTheNameAReportedRenameGivesIsTheNameOnDisk() throws {
+        try write("b.pdf", in: root, bytes: 99)
+        let file = try write("a.pdf", in: root)
+
+        guard case let .renamed(to: reported) = rename(file, pattern: "b") else {
+            return XCTFail("expected a rename")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(reported).path),
+                      "the runner reported \(reported), which is not what it produced")
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(reported)).count, 4,
+                       "the reported name points at the file that was already there, not the one that moved")
+    }
+
+    /// A colliding rename stamps the file it renamed, not the one it collided
+    /// with: a mark on a bystander keeps this rule off it for good, and switching
+    /// the rule off and on does not clear an xattr on somebody's file.
+    func testACollidingRenameDoesNotStampTheFileItCollidedWith() throws {
+        let bystander = try write("b.pdf", in: root, bytes: 99)
+        let file = try write("a.pdf", in: root)
+
+        _ = rename(file, pattern: "b")
+
+        XCTAssertFalse(stamp.isStamped(bystander.path, by: "r"),
+                       "a file the rule never acted on was marked as done")
+        XCTAssertTrue(stamp.isStamped(root.appendingPathComponent("b 2.pdf").path, by: "r"),
+                      "the file that was actually renamed carries no mark, so the rule will rename it again")
+    }
+
+    /// A pattern that resolves to the file's own name (`{name}`, or a pattern
+    /// being edited) changes nothing. Otherwise `free(_:)` sees the target taken
+    /// by the file being renamed, and `a.pdf` becomes `a 2.pdf`, then `a 2 2.pdf`.
+    func testRenamingAFileToTheNameItAlreadyHasChangesNothing() throws {
+        let file = try write("a.pdf", in: root)
+
+        _ = rename(file, pattern: "{name}")
+        XCTAssertEqual(try listing(), ["a.pdf"],
+                       "a rename to the file's own name produced a numbered copy of the name")
+
+        // Running again must not add a file either: a sweep every hour would
+        // turn that into a folder nobody can use.
+        let remaining = try XCTUnwrap(listing().first)
+        _ = rename(root.appendingPathComponent(remaining), pattern: "{name}", id: "r2")
+        XCTAssertEqual(try listing(), ["a.pdf"])
+    }
+
+    // MARK: - Names the filesystem will not take
+
+    /// 300 characters is past the 255-byte limit on a path component, so the
+    /// move throws. What matters is that the file is where it was and is
+    /// reported, rather than half-renamed or quietly counted as done.
+    func testANameTooLongForTheFilesystemLeavesTheFileIntact() throws {
+        let file = try write("a.pdf", in: root, bytes: 7)
+
+        let outcome = rename(file, pattern: String(repeating: "x", count: 300))
+
+        XCTAssertEqual(try listing(), ["a.pdf"])
+        XCTAssertEqual(try Data(contentsOf: file).count, 7)
+        if case .renamed = outcome { XCTFail("reported a rename that did not happen") }
+        XCTAssertFalse(stamp.isStamped(file.path, by: "r"),
+                       "a rename that failed must not be recorded as having happened")
+    }
+
+    /// Whatever a pattern is, the answer is nothing at all or one path component
+    /// that keeps the file's own extension, over the awkward inputs: empty,
+    /// whitespace, separators, a leading dot, a tab, a newline, Cyrillic, an
+    /// emoji, and something far too long.
+    ///
+    /// A tab and a newline survive: `RenamePattern` refuses only `/`, `:` and a
+    /// leading dot, and both are legal on APFS. They are listed so that a filter
+    /// is a deliberate change to this list.
+    func testWhateverAPatternProducesIsOneComponentWithTheFilesOwnExtension() {
+        let now = Date(timeIntervalSince1970: 1_784_116_800)
+        let facts = FileFacts(name: "a.pdf", kind: .document, bytes: 1,
+                              added: now, modified: now, now: now)
+        let corpus = ["", "   ", "\n\t ", ".", "..", "./x", "sub/{name}", "{name}/{date}",
+                      "a:b", ".{name}", "{name}", "{name}{date}{counter}", "{unknown}",
+                      "отчёт", "🙂", "a\tb", "a\nb", "  {name}  ", "{name}.txt",
+                      String(repeating: "x", count: 300)]
+
+        for pattern in corpus {
+            guard let produced = RenamePattern.apply(pattern, to: facts) else { continue }
+            XCTAssertFalse(produced.isEmpty, "\(pattern.debugDescription) produced an empty name")
+            XCTAssertFalse(produced.contains("/"),
+                           "\(pattern.debugDescription) produced a path, not a name")
+            XCTAssertFalse(produced.contains(":"),
+                           "\(pattern.debugDescription) produced a name the Finder reads as a path")
+            XCTAssertFalse(produced.hasPrefix("."),
+                           "\(pattern.debugDescription) produced a hidden file")
+            XCTAssertEqual((produced as NSString).pathExtension, "pdf",
+                           "\(pattern.debugDescription) changed what kind of file this is")
+        }
+    }
+}
+
+/// A rename that only changes capitalisation is not numbered. A Mac's own
+/// volume folds case, so `report.pdf` and `REPORT.pdf` are one name there; a
+/// string comparison of the paths cannot see that, and `free(_:)` would number
+/// the file against itself.
+final class RuleRunnerCaseRenameTests: XCTestCase {
+
+    private var root: URL!
+    private var home: URL!
+    private var runner: RuleRunner!
+
+    override func setUpWithError() throws {
+        home = scratchDirectory("home")
+        root = home.appendingPathComponent("Downloads")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        runner = RuleRunner(home: home.path)
+
+        // The defect only exists where the volume folds case, which is the
+        // default on a Mac. On a case-sensitive volume the two names are two
+        // files and the numbering would be correct.
+        let probe = root.appendingPathComponent("case-probe")
+        try Data("x".utf8).write(to: probe)
+        let folded = FileManager.default
+            .fileExists(atPath: root.appendingPathComponent("CASE-PROBE").path)
+        try FileManager.default.removeItem(at: probe)
+        try XCTSkipUnless(folded, "case-sensitive volume: these two names are two files")
+    }
+
+    private func rename(_ url: URL, pattern: String) -> RuleOutcome {
+        let now = Date(timeIntervalSince1970: 1_784_116_800)
+        let facts = FileFacts(name: url.lastPathComponent, path: url.path, kind: .document,
+                              bytes: 4, added: now, modified: now, now: now)
+        let rule = Rule(id: "r", name: "Tidy names", enabled: true,
+                        conditions: [.fileExtension(["pdf"])],
+                        action: .rename(pattern: pattern))
+        return runner.run(RulePlan(facts: facts, rule: rule), at: url.path, key: TestRuleKey.material)
+    }
+
+    private func listing() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: root.path).sorted()
+    }
+
+    func testRenamingAFileToADifferentSpellingOfItsOwnNameDoesNotNumberIt() throws {
+        let file = root.appendingPathComponent("report.pdf")
+        try Data(repeating: 0x41, count: 4).write(to: file)
+
+        let outcome = rename(file, pattern: "REPORT")
+
+        let onDisk = try listing()
+        XCTAssertEqual(onDisk, ["REPORT.pdf"],
+                       "the rule asked for REPORT.pdf; \(onDisk) is what it got")
+        XCTAssertEqual(outcome, .renamed(to: "REPORT.pdf"))
     }
 }

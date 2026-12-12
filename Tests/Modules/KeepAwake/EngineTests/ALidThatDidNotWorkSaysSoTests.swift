@@ -1,0 +1,231 @@
+import Foundation
+import XCTest
+import HelmTestSupport
+import HelmRuntime
+@testable import Module_KeepAwake_Engine
+
+/// Two ways the lid feature fails, and both reach a window.
+///
+/// macOS refused. `reallyEngage` reads `setDisableSleep(true)`, and `sudo -n`
+/// fails whenever the NOPASSWD rule is not what Helm wrote. `active` false is
+/// also what «nobody asked» looks like, so the refusal is its own fact, or the
+/// lid row would tell a person, by omission, that their lid is safe to close.
+///
+/// The rule outlived the feature. A declined administrator dialog leaves a
+/// permanent passwordless `pmset disablesleep` for this account, and the
+/// screen says so.
+@MainActor
+final class ALidThatDidNotWorkSaysSoTests: XCTestCase {
+
+    private var store: NamespacedStore!
+    private var settings: KeepAwakeSettings!
+    private var clamshell: FakeClamshell!
+    private var engine: KeepAwakeEngine!
+
+    override func setUp() async throws {
+        try await super.setUp()
+        store = NamespacedStore(namespace: "keep-awake", backing: InMemoryKeyValueStore())
+        settings = KeepAwakeSettings(store: store)
+        clamshell = FakeClamshell()
+        // The grant is there, so nothing here raises a dialog: what is being
+        // measured is `pmset` refusing, not the password flow.
+        clamshell.sudoersInstalled = true
+        clamshell.passwordlessGrantExists = true
+        settings.setClamshellEnabled(true)
+        engine = fakeEngine(settings: settings, store: store, clamshell: clamshell)
+    }
+
+    // MARK: - macOS refused
+
+    func testARefusalIsPublishedRatherThanLookingLikeNothingHappened() async throws {
+        clamshell.disableSleepSucceeds = false
+
+        engine.startSession(minutes: 0)
+
+        // The refusal comes back from the lid's own queue — a test that reads
+        // it on the next line is reading a question still on its way to `pmset`.
+        await waitUntil("the lid asked pmset") { clamshell.disableSleepCalls.contains(true) }
+        XCTAssertFalse(engine.clamshellActive, "precondition: pmset said no")
+        XCTAssertTrue(clamshell.disableSleepCalls.contains(true),
+                      "precondition: it was asked at all — an absence proves nothing when the "
+                      + "subject never happened")
+        XCTAssertTrue(engine.lidRefused,
+                      "asked and refused reads exactly like never asked, and the row then "
+                      + "described what the password would buy")
+    }
+
+    /// And it leaves when a later attempt works, so the row reports the state of
+    /// the last answer rather than the worst answer it ever had.
+    func testARefusalClearsWhenTheNextAttemptWorks() async throws {
+        clamshell.disableSleepSucceeds = false
+        engine.startSession(minutes: 0)
+        await waitUntil("the lid was refused") { engine.lidRefused }
+        XCTAssertTrue(engine.lidRefused, "precondition: it refused once")
+
+        engine.stopSession()
+        clamshell.disableSleepSucceeds = true
+        engine.startSession(minutes: 0)
+
+        await waitUntil("the lid disabled sleep") { engine.clamshellActive }
+        XCTAssertTrue(engine.clamshellActive, "precondition: this time it worked")
+        XCTAssertFalse(engine.lidRefused, "the row would say «macOS refused» for ever")
+    }
+
+    /// The control: an ordinary session says nothing is wrong.
+    func testAnOrdinarySessionPublishesNoRefusal() async {
+        engine.startSession(minutes: 0)
+        // Asserted after the answer, not before it: «nothing is wrong» is true
+        // of a question nobody has asked yet.
+        await waitUntil("the lid disabled sleep") { engine.clamshellActive }
+        XCTAssertFalse(engine.lidRefused)
+    }
+
+    /// It has to reach the payload, or the fact exists only inside the engine.
+    func testTheRefusalReachesThePayload() async throws {
+        clamshell.disableSleepSucceeds = false
+        engine.startSession(minutes: 0)
+
+        await waitUntil("the lid was refused") { engine.lidRefused }
+        let payload = currentPayload()
+        XCTAssertTrue(payload.lidRefused, "the engine knew and the screen could not")
+    }
+
+
+    // MARK: - The rule outlived the feature
+
+    /// A declined administrator dialog, read from the removal's `Bool`.
+    ///
+    /// The dialog is reached only by a rule that cannot withdraw itself (one
+    /// without the withdrawal line, or one written by something else), because
+    /// every rule Helm writes comes out for free.
+    func testADeclinedRemovalIsPublishedRatherThanDiscarded() async {
+        clamshell.withdrawalIsGranted = false
+        clamshell.removalSucceeds = false
+        settings.setClamshellEnabled(false)
+
+        engine.settingsChanged()
+        await removalRan(on: clamshell)
+
+        XCTAssertEqual(clamshell.removeCalls, 1, "precondition: the removal was attempted")
+        XCTAssertTrue(clamshell.isSudoersInstalled(),
+                      "precondition: Cancel leaves our own file exactly where it was")
+        XCTAssertTrue(engine.lidGrantRemains,
+                      "a passwordless pmset rule for a feature that is off, and no window says so")
+    }
+
+    /// And the log does not blame a third party when Helm wrote the rule: a
+    /// declined dialog leaves our own file granting, and «a rule survives that
+    /// Helm did not write» would send whoever reads the log looking for a
+    /// second file that does not exist.
+    func testADeclinedRemovalIsNotReportedAsSomebodyElsesRule() async {
+        tailTheLog()
+        clamshell.withdrawalIsGranted = false
+        clamshell.removalSucceeds = false
+        settings.setClamshellEnabled(false)
+
+        engine.settingsChanged()
+        await removalRan(on: clamshell)
+
+        XCTAssertEqual(lines(containing: "Helm did not write"), 0,
+                       "the rule Helm wrote itself was reported as somebody else's")
+        XCTAssertEqual(lines(containing: "was not removed"), 1,
+                       "…and the thing that did happen has to be in the trail, or this test "
+                       + "passes on a module that logs nothing at all")
+    }
+
+    /// The other half, which the fix must not cost: a removal that really does
+    /// leave a foreign grant behind is still named as one.
+    func testAForeignGrantThatSurvivesIsStillNamedAsForeign() async {
+        tailTheLog()
+        // Our file goes; the capability stays, because something else grants it.
+        clamshell.removalSucceeds = true
+        clamshell.passwordlessGrantExists = true
+        settings.setClamshellEnabled(false)
+
+        engine.settingsChanged()
+        await removalRan(on: clamshell)
+
+        XCTAssertFalse(clamshell.isSudoersInstalled(), "precondition: our file went")
+        XCTAssertEqual(lines(containing: "Helm did not write"), 1,
+                       "a revocation that revoked nothing was reported as done")
+        XCTAssertFalse(engine.lidGrantRemains,
+                       "and it is not *our* rule remaining — the row would tell somebody to "
+                       + "switch a setting that cannot remove a file it did not write")
+    }
+
+    /// An ordinary removal publishes nothing, or the field above is wallpaper.
+    func testAnOrdinaryRemovalPublishesNothing() async {
+        clamshell.passwordlessGrantExists = false
+        settings.setClamshellEnabled(false)
+
+        engine.settingsChanged()
+        await removalRan(on: clamshell)
+
+        XCTAssertFalse(engine.lidGrantRemains)
+    }
+
+    // MARK: - Who asks for the rule back
+
+    /// The person's own switch, or «Reset all settings», and nothing else. The
+    /// grant's lifetime is the feature, so switching all of Keep Awake off takes
+    /// the rule out as the lid option's falling edge does.
+    func testSwitchingTheModuleOffAsksForTheGrantBack() async {
+        clamshell.withdrawalIsGranted = false
+        engine.willDisable()
+        await removalRan(on: clamshell)
+
+        XCTAssertEqual(clamshell.removeCalls, 1,
+                       "the module is off and its NOPASSWD line is not — and this is the last "
+                       + "moment there is anybody at the screen to answer the dialog")
+    }
+
+    /// …and the rule Helm wrote itself needs nobody at the screen at all.
+    func testSwitchingTheModuleOffTakesAWithdrawableRuleOutForFree() async {
+        engine.willDisable()
+        await removalRan(on: clamshell)
+
+        XCTAssertFalse(clamshell.isSudoersInstalled())
+        XCTAssertEqual(clamshell.removeCalls, 0)
+    }
+
+    /// Quitting must not, and that is the whole reason `willDisable` exists:
+    /// `applicationWillTerminate` calls `deactivate()` on every live engine, and
+    /// an `osascript` dialog raised there belongs to an app that is already gone.
+    func testQuittingStillDoesNotAskForIt() {
+        engine.startSession(minutes: 0)
+        engine.deactivate()
+
+        XCTAssertEqual(clamshell.removeCalls, 0,
+                       "a terminating process put an administrator password dialog on screen")
+        XCTAssertTrue(clamshell.isSudoersInstalled())
+    }
+
+    /// And with no rule on disk there is nothing to ask about, so switching the
+    /// module off on an ordinary Mac raises nothing at all.
+    func testWithNoRuleOnDiskSwitchingTheModuleOffAsksNothing() async {
+        clamshell.sudoersInstalled = false
+        clamshell.passwordlessGrantExists = false
+
+        engine.willDisable()
+        // The removal's callback records its verdict on the main actor: state of
+        // ours hops, the reads of the port deliberately do not.
+        await drainMainActor()
+
+        XCTAssertEqual(clamshell.removeCalls, 0)
+    }
+
+    // MARK: - Plumbing
+
+    private func currentPayload() -> KeepAwakeEngine.StatePayload {
+        KeepAwakeEngine.StatePayload(
+            isActive: engine.isActive, conditions: [], clamshellActive: engine.clamshellActive,
+            endDate: nil, startDate: nil, suppressed: engine.suppressed,
+            lidRefused: engine.lidRefused, lidGrantRemains: engine.lidGrantRemains)
+    }
+
+    private func lines(containing text: String) -> Int {
+        HelmLog.shared.recentEntries()
+            .filter { $0.category == KeepAwakeEngine.moduleID && $0.message.contains(text) }
+            .count
+    }
+}

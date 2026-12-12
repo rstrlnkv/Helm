@@ -13,12 +13,14 @@ final class OrphanDetectorTests: XCTestCase {
         XCTAssertFalse(OrphanDetector.isOrphan(name: "com.acme.tool.plist", installedBundleIDs: installed))
     }
 
-    /// ByHost prefs look like `<bundleID>.<UUID>` — still the installed app's data.
+    /// A name that extends an installed id past a dot, `<bundleID>.<suffix>`, is still the installed app's data.
     func testKeepsByHostSuffixOfInstalledApp() {
         XCTAssertFalse(OrphanDetector.isOrphan(name: "com.acme.tool.5F2A.plist", installedBundleIDs: installed))
     }
 
     func testSkipsAppleAndHelmDomains() {
+        XCTAssertFalse(OrphanDetector.isOrphan(name: "com.apple.Safari", installedBundleIDs: installed))
+        XCTAssertFalse(OrphanDetector.isOrphan(name: "com.apple.dt.Xcode", installedBundleIDs: installed))
         XCTAssertFalse(OrphanDetector.isOrphan(name: "com.apple.finder.plist", installedBundleIDs: installed))
         XCTAssertFalse(OrphanDetector.isOrphan(name: "com.helm.app.plist", installedBundleIDs: installed))
     }
@@ -39,9 +41,8 @@ final class OrphanDetectorTests: XCTestCase {
 
     // MARK: - Apps the directory listing cannot see
 
-    /// /Applications is not a flat list. Acrobat lives in "Adobe Acrobat DC/",
-    /// and OneDrive carries a SharePoint helper *inside* its own bundle —
-    /// both were reported as leftovers of uninstalled software while running.
+    /// /Applications is not a flat list: Acrobat lives in "Adobe Acrobat DC/", and
+    /// OneDrive carries a helper inside its own bundle.
     func testAnAppTheSystemKnowsIsNotAnOrphan() {
         XCTAssertFalse(OrphanDetector.isOrphan(name: "com.adobe.Acrobat.Pro",
                                                installedBundleIDs: [],

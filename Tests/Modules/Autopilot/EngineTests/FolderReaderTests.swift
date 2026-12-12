@@ -3,6 +3,22 @@ import XCTest
 import HelmTestSupport
 @testable import Module_Autopilot_Engine
 
+/// The fixture both reader classes below stand on: a scratch folder and the
+/// reader over it.
+class FolderReaderRig: XCTestCase {
+
+    fileprivate var root: URL!
+    fileprivate let reader = FolderReader()
+
+    override func setUpWithError() throws {
+        root = scratchDirectory("reader")
+    }
+
+    fileprivate func names(depth: Int) -> [String] {
+        reader.reading(in: root.path, depth: depth).files.map(\.name).sorted()
+    }
+}
+
 /// What a rule is offered, and what it is not.
 ///
 /// `FolderReader` is the only place a file becomes `FileFacts`, so it is the
@@ -11,18 +27,7 @@ import HelmTestSupport
 /// Everything asserted here is about the *shape* of what comes back: which
 /// names, at which levels. Sizes and dates come off the disk and are not this
 /// module's to promise.
-final class FolderReaderTests: XCTestCase {
-
-    private var root: URL!
-    private let reader = FolderReader()
-
-    override func setUpWithError() throws {
-        root = scratchDirectory("reader")
-    }
-
-    private func names(depth: Int) -> [String] {
-        reader.facts(in: root.path, depth: depth).map(\.name).sorted()
-    }
+final class FolderReaderTests: FolderReaderRig {
 
     // MARK: - Packages
 
@@ -47,46 +52,13 @@ final class FolderReaderTests: XCTestCase {
                            "at depth \(depth) a package was taken apart")
         }
 
-        let facts = reader.facts(in: root.path, depth: 9)
+        let facts = reader.reading(in: root.path, depth: 9).files
         for package in facts.filter({ $0.name.contains(".") && $0.name != "plain.txt" }) {
             XCTAssertFalse(package.isDirectory,
                            "\(package.name) is offered as a folder, so a folder rule will act on it")
             XCTAssertNotEqual(package.kind, .folder,
                               "\(package.name) is offered as a folder, so a folder rule will act on it")
         }
-    }
-
-    // MARK: - Depth
-
-    /// Depth 1 is the folder's own contents — which includes its subfolders as
-    /// *things*, without their contents. Worth stating, because it means the
-    /// `Images/` a sort rule created a moment ago is itself offered back to the
-    /// rules on the next sweep.
-    func testDepthOneIsTheFoldersOwnContentsIncludingItsSubfolders() throws {
-        try write("a.pdf", in: root)
-        try write("sub/b.pdf", in: root)
-        try write("sub/deeper/c.pdf", in: root)
-
-        XCTAssertEqual(names(depth: 1), ["a.pdf", "sub"])
-        XCTAssertEqual(names(depth: 2), ["a.pdf", "b.pdf", "deeper", "sub"])
-        XCTAssertEqual(names(depth: 3), ["a.pdf", "b.pdf", "c.pdf", "deeper", "sub"])
-    }
-
-    /// `WatchedFolder.depth` is an unbounded `Int`. Nothing below 1 may read
-    /// anything: the dangerous failure would be a zero or negative depth falling
-    /// through to an unlimited walk of somebody's home folder.
-    func testADepthBelowOneReadsNothing() throws {
-        try write("a.pdf", in: root)
-        try write("sub/b.pdf", in: root)
-
-        XCTAssertTrue(names(depth: 0).isEmpty)
-        XCTAssertTrue(names(depth: -1).isEmpty)
-        XCTAssertTrue(names(depth: Int.min).isEmpty)
-    }
-
-    func testAnEnormousDepthIsJustTheWholeTree() throws {
-        try write("one/two/three/c.pdf", in: root)
-        XCTAssertEqual(names(depth: Int.max), names(depth: 4))
     }
 
     // MARK: - Names
@@ -116,16 +88,62 @@ final class FolderReaderTests: XCTestCase {
         XCTAssertEqual(names(depth: 1), ["visible.pdf"])
     }
 
-    /// An empty folder is no facts, not one fact about itself.
-    func testAnEmptyFolderOffersNothing() {
-        XCTAssertTrue(names(depth: 1).isEmpty)
+    // MARK: - What is weighed
+
+    /// The only reader of `bytes` refuses a directory outright
+    /// (`RuleMatcher`'s `.size` guard), so walking a plain folder for its
+    /// weight is work computed and thrown away, and it dwarfs the rest of the
+    /// read. A package must keep its walk: it passes that guard by design, and
+    /// a zero there would let «smaller than 1 MB → Trash» match every
+    /// application in the folder (`PackageFactsTests`).
+    ///
+    /// Asked through the reader's own seam rather than timed: the assertion is
+    /// that the question is never put, not that it is answered quickly.
+    func testAPlainFolderIsNotWeighedAndWeighsNothing() throws {
+        try write("sub/inner.bin", in: root)
+        try write("Thing.app/Contents/MacOS/Thing", in: root)
+        try write("plain.txt", in: root)
+
+        let scale = Scale()
+        let reader = FolderReader(weigh: { url in scale.weigh(url.lastPathComponent) })
+        let facts = reader.reading(in: root.path, depth: 2).files
+
+        // First that the read happened at all, so an empty answer cannot buy
+        // the absence asserted below.
+        XCTAssertEqual(facts.map(\.name).sorted(),
+                       ["Thing.app", "inner.bin", "plain.txt", "sub"])
+        XCTAssertFalse(scale.weighed.contains("sub"),
+                       "a plain folder was weighed for a number no rule can read")
+        // The weights that must survive, read back through the same seam so a
+        // reader that stopped weighing everything cannot pass.
+        XCTAssertEqual(facts.first { $0.name == "sub" }?.bytes, 0)
+        XCTAssertEqual(facts.first { $0.name == "Thing.app" }?.bytes, 7)
+        XCTAssertEqual(facts.first { $0.name == "plain.txt" }?.bytes, 7)
+        XCTAssertEqual(facts.first { $0.name == "inner.bin" }?.bytes, 7)
     }
 
-    /// A folder that is not there reads as empty rather than throwing or
-    /// hanging — the folder a rule watches can be on a volume that went away
-    /// between the sweep timer firing and the enumerator starting.
-    func testAFolderThatIsGoneReadsAsEmpty() {
-        XCTAssertTrue(reader.facts(in: root.appendingPathComponent("gone").path,
-                                   depth: 1).isEmpty)
+    /// The watcher's single-file read takes the same rule: it is handed
+    /// directories too — a sort rule's own buckets arrive as FSEvents.
+    func testTheWatchersReadDoesNotWeighAPlainFolderEither() throws {
+        try write("bucket/inner.bin", in: root)
+
+        let scale = Scale()
+        let reader = FolderReader(weigh: { url in scale.weigh(url.lastPathComponent) })
+        let facts = reader.facts(of: root.appendingPathComponent("bucket"))
+
+        XCTAssertEqual(facts?.name, "bucket", "the folder was not read at all")
+        XCTAssertEqual(facts?.bytes, 0)
+        XCTAssertTrue(scale.weighed.isEmpty)
+    }
+
+    /// What the reader's `weigh` answers, and which names it was asked about.
+    private final class Scale: @unchecked Sendable {
+        private let lock = NSLock()
+        private var names: [String] = []
+        var weighed: [String] { lock.withLock { names } }
+        func weigh(_ name: String) -> Int {
+            lock.withLock { names.append(name) }
+            return 7
+        }
     }
 }

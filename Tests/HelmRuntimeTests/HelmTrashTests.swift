@@ -2,14 +2,13 @@ import XCTest
 import HelmTestSupport
 @testable import HelmRuntime
 
-/// The trash loop, which four modules used to keep their own copy of — and
-/// three of which threw the reason away.
+/// The shared trash loop, and the reason each refusal carries.
 final class HelmTrashTests: XCTestCase {
 
     private var root: URL!
 
     override func setUpWithError() throws {
-        root = trashScratchDirectory("trash")
+        root = scratchDirectory("trash")
     }
 
     /// A file this test is going to trash for real, so its name is one nobody
@@ -17,8 +16,7 @@ final class HelmTrashTests: XCTestCase {
     /// says why the parent directory's UUID does not do that job.
     private func file(_ name: String, bytes: Int = 16) throws -> String {
         let leaf = unownableLeaf(name)
-        let url = root.appendingPathComponent(leaf)
-        try Data(repeating: 0x41, count: bytes).write(to: url)
+        let url = try write(leaf, in: root, bytes: bytes)
         reclaimFromTrash(leaf)
         return url.path
     }
@@ -64,20 +62,16 @@ final class HelmTrashTests: XCTestCase {
 
 /// What "freed" means when the thing trashed is a folder.
 ///
-/// `HelmTrash` reads `totalFileAllocatedSize` on the path it is given. For a
-/// file that is the file; for a directory it is the directory entry — a few
-/// kilobytes, whatever is inside. Disk trashes folders for a living and
-/// Leftovers trashes plug-in and extension bundles, so the figure both of them
-/// show after a removal is the one number the screen exists to produce.
-///
-/// Leftovers never hit this because it kept its own loop and its own recursive
-/// `size`. That is the difference that has to close before its loop can go.
+/// For a directory, `totalFileAllocatedSize` is the directory entry, a few
+/// kilobytes, whatever is inside. Disk trashes folders and Leftovers trashes
+/// bundles, so the freed figure is what is inside: the one number the screen
+/// exists to produce.
 final class HelmTrashFolderSizeTests: XCTestCase {
 
     private var root: URL!
 
     override func setUpWithError() throws {
-        root = trashScratchDirectory("trash-size")
+        root = scratchDirectory("trash-size")
     }
 
     /// The item that will be trashed, named so the cleanup can find it in the

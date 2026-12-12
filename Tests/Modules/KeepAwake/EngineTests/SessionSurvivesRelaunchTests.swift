@@ -4,21 +4,12 @@ import HelmRuntime
 
 /// A session the person started, across the end of the process.
 ///
-/// `endDate`, `startDate` and `manualOn` lived in engine memory and nowhere else,
-/// so a two-hour Keep Awake was cancelled by anything that ended the process —
-/// and the routine one is Helm's own silent updater, which calls
-/// `NSApp.terminate(nil)` (`HelmApp/Installer.swift:44`) and has a detached script
-/// swap the bundle and start it again. The IOKit assertion is per-process too, so
-/// the Mac could sleep with the countdown gone from the menu bar and nothing
-/// anywhere saying the session had been cut short.
+/// Anything that ends the process would otherwise cancel the session, and the
+/// routine one is Helm's own silent updater, which terminates the app and has a
+/// detached script start it again.
+/// Architecture/KeepAwake.md § State a person asked for outlives the process.
 ///
-/// The module already knew how to survive a relaunch, one field away:
-/// `clamshellGuard` is written at the moment sleep is disabled and undone in
-/// `activate()`, because that change outlives the process. It protected the
-/// *system* from being left wrong and not the person's own request.
-///
-/// A relaunch is two engines over one store — which is what the module's own
-/// `KeepAwakeEngineTests` already does for the clamshell recovery.
+/// A relaunch is two engines over one store.
 final class SessionSurvivesRelaunchTests: XCTestCase {
 
     private var backing: InMemoryKeyValueStore!
@@ -34,13 +25,7 @@ final class SessionSurvivesRelaunchTests: XCTestCase {
 
     /// A second engine over the same store, as a relaunch gives.
     private func engine(assertions: FakeAssertions = FakeAssertions()) -> KeepAwakeEngine {
-        KeepAwakeEngine(settings: KeepAwakeSettings(store: store), store: store,
-                        assertions: assertions,
-                        displayInfo: FakeDisplayInfo(),
-                        displayObserver: FakeDisplayObserver(),
-                        power: FakePower(), apps: FakeApps(),
-                        pointer: FakePointer(), clamshell: FakeClamshell(),
-                        clock: clock)
+        fakeEngine(store: store, assertions: assertions, clock: clock)
     }
 
     // MARK: - It comes back
@@ -63,7 +48,7 @@ final class SessionSurvivesRelaunchTests: XCTestCase {
     }
 
     /// The countdown in the menu bar and the arc's proportion are both drawn from
-    /// `startDate` (`KeepAwakeDescriptor.swift:61`), so a session that comes back
+    /// `startDate` (`KeepAwakeDescriptor`), so a session that comes back
     /// without one comes back with no countdown.
     func testTheRestoredSessionKnowsWhenItBegan() {
         let before = engine()
@@ -183,16 +168,13 @@ final class SessionSurvivesRelaunchTests: XCTestCase {
     /// And the deadline the engine comes back holding is the one it decided on,
     /// not the one it read.
     ///
-    /// A stored pair can be credible as a *duration* and absurd as a pair of
+    /// A stored pair can be credible as a duration and absurd as a pair of
     /// dates: `sessionStartedAt` and `sessionEndsAt` an hour apart out at 1e19
-    /// bound each other to an hour, so the session restores — and the engine
-    /// then kept the stored `endsAt` as its `endDate`. Every countdown surface
-    /// draws `TimerProgress.label(remaining: end.timeIntervalSinceNow)`, which
-    /// converts that `Double` to an `Int`, so the menu bar, the panel widget and
-    /// the settings page each trap on the next redraw. The expiry the engine
-    /// schedules is measured from the decision, so the two disagreed anyway —
-    /// on a Mac whose clock had moved, the countdown showed a day while the
-    /// timer was set for half an hour.
+    /// bound each other to an hour, so the session restores. Every countdown
+    /// surface converts `end.timeIntervalSinceNow` to an `Int`, so a stored
+    /// `endsAt` kept as `endDate` would trap the menu bar, the panel widget and
+    /// the settings page on the next redraw, and disagree with the expiry the
+    /// engine schedules.
     func testTheRestoredDeadlineIsTheOneTheModuleDecidedOn() throws {
         store.set(true, for: KeepAwakeEngine.SessionKey.on)
         store.set(1e19 - 4096, for: KeepAwakeEngine.SessionKey.startedAt)
@@ -229,10 +211,9 @@ final class SessionSurvivesRelaunchTests: XCTestCase {
         XCTAssertFalse(assertions.held)
     }
 
-    /// And the modest version, which never traps and is the worse defect for
-    /// it: a start a minute past the deadline restored a session of -60
-    /// seconds, so the engine held the IOKit assertion — the Mac awake, on
-    /// purpose — behind a countdown every surface drew as 0:00.
+    /// And the modest version, which never traps: a start a minute past the
+    /// deadline must not restore a session of -60 seconds, holding the Mac
+    /// awake behind a countdown every surface draws as 0:00.
     func testASessionThatEndedBeforeItBeganDoesNotHoldTheMacAwake() {
         let ends = clock.current.addingTimeInterval(1800)
         store.set(true, for: KeepAwakeEngine.SessionKey.on)
@@ -246,6 +227,113 @@ final class SessionSurvivesRelaunchTests: XCTestCase {
 
         XCTAssertFalse(after.isActive)
         XCTAssertFalse(assertions.held)
+    }
+
+    // MARK: - A deadline that is not a date
+
+    /// The session is on and the stored deadline is something Helm never writes.
+    /// Read as "no deadline" it would be an indefinite session on the strength
+    /// of a number nobody wrote. Nothing is held and the engine is off; the
+    /// record is wiped so a second launch ends in the same state.
+    private func assertRefusedWhenDeadlineIs(_ junk: Any, _ what: String,
+                                             file: StaticString = #filePath, line: UInt = #line) {
+        store.set(true, for: KeepAwakeEngine.SessionKey.on)
+        store.set(clock.current.timeIntervalSinceReferenceDate,
+                  for: KeepAwakeEngine.SessionKey.startedAt)
+        store.set(junk, for: KeepAwakeEngine.SessionKey.endsAt)
+
+        let assertions = FakeAssertions()
+        let after = engine(assertions: assertions)
+        after.activate()
+
+        XCTAssertFalse(after.isActive, "a deadline of \(what) restored a session", file: file, line: line)
+        XCTAssertFalse(assertions.held, "a deadline of \(what) holds the Mac awake", file: file, line: line)
+        XCTAssertNil(after.endDate, file: file, line: line)
+
+        // The refusal outlives the launch: the next one finds nothing.
+        let third = engine(assertions: FakeAssertions())
+        third.activate()
+        XCTAssertFalse(third.isActive, "a deadline of \(what) came back on the second launch",
+                       file: file, line: line)
+    }
+
+    func testAStoredDeadlineOfNaNIsNotAnIndefiniteSession() {
+        assertRefusedWhenDeadlineIs(Double.nan, "NaN")
+    }
+
+    func testANegativeStoredDeadlineIsNotAnIndefiniteSession() {
+        assertRefusedWhenDeadlineIs(-1.0, "-1")
+    }
+
+    func testAStoredDeadlineOfMinusInfinityIsNotAnIndefiniteSession() {
+        assertRefusedWhenDeadlineIs(-Double.infinity, "-inf")
+    }
+
+    func testAStoredDeadlineOfAnotherTypeIsNotAnIndefiniteSession() {
+        assertRefusedWhenDeadlineIs("soon", "a string")
+    }
+
+    func testAStoredDeadlineOfPlusInfinityIsNotAnIndefiniteSession() {
+        assertRefusedWhenDeadlineIs(Double.infinity, "+inf")
+    }
+
+    /// The refusal wipes the record rather than merely refusing it again: the
+    /// second launch above would end the same way on an untouched record, so
+    /// only the store itself can tell the two apart.
+    func testARefusedRecordIsWipedFromTheStore() {
+        store.set(true, for: KeepAwakeEngine.SessionKey.on)
+        store.set(clock.current.timeIntervalSinceReferenceDate, for: KeepAwakeEngine.SessionKey.startedAt)
+        store.set(Double.nan, for: KeepAwakeEngine.SessionKey.endsAt)
+
+        engine().activate()
+
+        XCTAssertFalse(store.bool(KeepAwakeEngine.SessionKey.on, default: true))
+        XCTAssertEqual(store.object(KeepAwakeEngine.SessionKey.endsAt) as? Double, 0)
+        XCTAssertEqual(store.object(KeepAwakeEngine.SessionKey.startedAt) as? Double, 0)
+    }
+
+    /// A start nobody writes beside a deadline that is fine: the pair is refused.
+    func testAJunkStartBesideAGoodDeadlineIsNotASession() {
+        for junk in [Double.nan, -5.0, Double.infinity, "yesterday"] as [Any] {
+            store.set(true, for: KeepAwakeEngine.SessionKey.on)
+            store.set(junk, for: KeepAwakeEngine.SessionKey.startedAt)
+            store.set(clock.current.timeIntervalSinceReferenceDate + 600, for: KeepAwakeEngine.SessionKey.endsAt)
+            let assertions = FakeAssertions()
+            let after = engine(assertions: assertions)
+            after.activate()
+            XCTAssertFalse(after.isActive, "a start of \(junk) restored a session")
+            XCTAssertFalse(assertions.held, "a start of \(junk) holds the Mac awake")
+            XCTAssertFalse(store.bool(KeepAwakeEngine.SessionKey.on, default: true), "\(junk) left the record")
+        }
+    }
+
+    /// The controls: what `rememberSession` writes for an indefinite session —
+    /// exactly zero, or no key at all, in both fields — stays indefinite, or the
+    /// refusal went too far.
+    func testAZeroDeadlineWithNoStartIsStillAnIndefiniteSession() {
+        store.set(true, for: KeepAwakeEngine.SessionKey.on)
+        store.set(0.0, for: KeepAwakeEngine.SessionKey.startedAt)
+        store.set(0.0, for: KeepAwakeEngine.SessionKey.endsAt)
+
+        let assertions = FakeAssertions()
+        let after = engine(assertions: assertions)
+        after.activate()
+
+        XCTAssertTrue(after.isActive)
+        XCTAssertTrue(assertions.held)
+        XCTAssertNil(after.endDate)
+    }
+
+    func testNoStoredDatesAtAllIsStillAnIndefiniteSession() {
+        store.set(true, for: KeepAwakeEngine.SessionKey.on)
+
+        let assertions = FakeAssertions()
+        let after = engine(assertions: assertions)
+        after.activate()
+
+        XCTAssertTrue(after.isActive)
+        XCTAssertTrue(assertions.held)
+        XCTAssertNil(after.endDate)
     }
 
     /// The control: none of the above may be satisfied by an engine that simply

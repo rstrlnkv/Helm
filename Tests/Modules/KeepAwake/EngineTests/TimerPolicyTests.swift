@@ -1,15 +1,23 @@
 import XCTest
 @testable import Module_KeepAwake_Engine
 
+/// The timer's decisions, and `extendedMinutes` on a stored deadline past the ceiling.
 final class TimerPolicyTests: XCTestCase {
-    func test_no_auto_condition_deactivates() {
-        XCTAssertEqual(TimerPolicy.onExpiry(hasAutoCondition: false, suppressed: false), .deactivate)
-    }
-    func test_auto_condition_not_suppressed_continues_as_auto() {
-        XCTAssertEqual(TimerPolicy.onExpiry(hasAutoCondition: true, suppressed: false), .continueAsAuto)
-    }
-    func test_auto_condition_suppressed_deactivates() {
-        XCTAssertEqual(TimerPolicy.onExpiry(hasAutoCondition: true, suppressed: true), .deactivate)
+    /// (auto condition, suppressed, timer ends automation, expected, why). The two
+    /// rows with a running rule's app and nothing suppressed are each other's control.
+    func testOnExpiry() {
+        let rows: [(Bool, Bool, Bool, TimerPolicy.Action, String)] = [
+            (false, false, false, .deactivate, "no automatic condition: the session ends because the timer ended"),
+            (true, false, false, .continueAsAuto, "the timer ran out, a rule's app still runs: without the setting it carries on"),
+            (true, true, false, .deactivate, "suppressed rule: nothing to carry on as"),
+            (true, false, true, .deactivate, "the person asked for the timer to be the end of it: the control of the row above"),
+            (false, false, true, .deactivate, "no automatic condition: nothing for the setting to change"),
+            (true, true, true, .deactivate, "already suppressed is already the answer the setting produces")
+        ]
+        for (auto, suppressed, ends, expected, why) in rows {
+            XCTAssertEqual(TimerPolicy.onExpiry(hasAutoCondition: auto, suppressed: suppressed,
+                                                timerEndsAutomation: ends), expected, why)
+        }
     }
 
     // MARK: - The panel tile's "+15"
@@ -26,10 +34,9 @@ final class TimerPolicyTests: XCTestCase {
     }
 
     /// The countdown is drawn from an `endDate` the engine restored from the
-    /// store, so this arithmetic sits on a `Double` that came off disk. It was
-    /// `Int(ceil(remaining / 60)) + 15` in the tile, and `Int(_:)` of a `Double`
-    /// past `Int.max` **traps**: the app terminating when somebody presses the
-    /// button on a countdown they can see.
+    /// store, so this arithmetic sits on a `Double` that came off disk, and
+    /// `Int(_:)` of a `Double` past `Int.max` traps: the app would terminate
+    /// when somebody presses the button on a countdown they can see.
     ///
     /// A remaining time no session could have is not a session to extend, so
     /// the button asks for its own fifteen minutes — the answer that keeps the

@@ -2,6 +2,7 @@ import XCTest
 @testable import HelmRuntime
 @testable import Module_VPN_Engine
 
+/// Guards: the rules JSON round-trips, a legacy string map still decodes, garbage decodes empty and a rule naming a missing VPN is dropped.
 final class VPNRulesTests: XCTestCase {
     func test_encode_decode_roundtrip() {
         let rules = ["com.x": VPNAppRule(vpnName: "A", connectOnLaunch: true, disconnectOnQuit: false)]
@@ -46,53 +47,19 @@ final class VPNRulesTests: XCTestCase {
         XCTAssertFalse(rule.disconnectOnQuit)
     }
 
-    // MARK: - What the AUTOMATIC dial counts
-
-    /// The dial sat above the rules list and disagreed with it: it counted
-    /// `autoConnected` — connections a rule has raised *right now* — under a
-    /// label the list beneath reads as "the rules I wrote". With nothing
-    /// running it said 0 over one visible rule. Whether a rule is firing this
-    /// second is the green dot's job.
-    func testTheDialCountsRulesRatherThanLiveConnections() {
-        let rules = ["com.a": VPNAppRule(vpnName: "Work"),
-                     "com.b": VPNAppRule(vpnName: "Work")]
-        XCTAssertEqual(VPNRules.automationCount(rules), 2)
-    }
-
-    /// A rule set to "Off" is written down and does nothing. Counting it would
-    /// be the same lie in the other direction.
-    func testARuleTurnedOffIsNotAutomation() {
-        var off = VPNAppRule(vpnName: "Work")
-        off.set(.off)
-        XCTAssertEqual(VPNRules.automationCount(["com.a": VPNAppRule(vpnName: "Work"),
-                                                 "com.b": off]), 1)
-    }
-
-    func testNoRulesCountAsNone() {
-        XCTAssertEqual(VPNRules.automationCount([:]), 0)
-    }
-
     // MARK: - Rules whose VPN is gone
 
-    func testARuleNamingAMissingVPNIsReportedNotJustDropped() {
+    func testARuleNamingAMissingVPNIsDropped() {
         let rules = ["com.acme": VPNAppRule(vpnName: "Old VPN")]
         let connections = [VPNConnection(id: "1", name: "New VPN", status: .disconnected, kind: "L2TP")]
         XCTAssertTrue(VPNRules.valid(rules, against: connections).isEmpty)
-        XCTAssertEqual(Array(VPNRules.orphaned(rules, against: connections).keys), ["com.acme"])
-    }
-
-    func testNothingIsOrphanedWhileTheVPNExists() {
-        let rules = ["com.acme": VPNAppRule(vpnName: "NBCom VPN")]
-        let connections = [VPNConnection(id: "1", name: "NBCom VPN", status: .connected, kind: "L2TP")]
-        XCTAssertTrue(VPNRules.orphaned(rules, against: connections).isEmpty)
     }
 }
 
 /// The three questions a status can be asked, and which is which.
 ///
-/// `isUp` means "something is happening here" — right for a tile that lights,
-/// wrong for a number labelled *active*, which counted a connection whose own
-/// row was spinning and saying "Connecting", in green.
+/// `isUp` means "something is happening here" — right for the panel tile's
+/// switch; the tile lights on `isConnected`.
 final class VPNStatusVocabularyTests: XCTestCase {
 
     func testConnectedIsNarrowerThanUp() {
@@ -117,23 +84,34 @@ final class VPNStatusVocabularyTests: XCTestCase {
 
 /// What the strip says Helm is holding up.
 ///
-/// `autoConnected` is the set Helm raised itself, and it was emptied only when
-/// Helm took one down. A VPN can also drop on its own — the network goes, the
-/// server hangs up, somebody stops it in System Settings — and the strip then
-/// read "ACTIVE 0 · AUTOMATIC 1" until the app restarted.
+/// `autoConnected` is the set Helm raised itself. A VPN can also drop on its
+/// own — the network goes, the server hangs up, somebody stops it in System
+/// Settings — and the strip must not go on counting it as Helm's.
 final class AutoConnectedFollowsRealityTests: XCTestCase {
 
+    /// **The credit runs out at `VPNDropSettle.window`, not at the first read
+    /// showing the tunnel down.** That read is the one the settle exists to
+    /// distrust — a NetworkExtension tunnel re-handshaking on a Wi-Fi change is
+    /// down for a few seconds — and emptying the book on it would cost Helm the
+    /// tunnel it was holding (`ABlipDoesNotCostHelmItsTunnelTests`).
     func testANameNoLongerUpIsNoLongerCountedAsAutomatic() {
         let runner = FakeRunner()
+        let clock = TestClock()
         runner.listOutput = #"* (Connected) A --> B  "Work" [IKEv2]"#
-        let engine = VPNEngine(settings: VPNSettings(store: NamespacedStore(
-            namespace: "vpn", backing: InMemoryKeyValueStore())),
-            runner: runner, apps: FakeApps(), work: .inline)
+        let engine = VPNEngine(settings: VPNSettings.inMemory(),
+            runner: runner, apps: FakeApps(),
+            interfaces: FakeInterfaces(), exit: FakeExit(), speed: FakeSpeed(),
+            now: { clock.now }, work: .inline)
         engine.connect("Work", auto: true)
         XCTAssertEqual(engine.autoConnected, ["Work"])
 
         // It drops without Helm asking.
         runner.listOutput = #"* (Disconnected) A --> B  "Work" [IKEv2]"#
+        engine.refresh()
+        XCTAssertEqual(engine.autoConnected, ["Work"],
+                       "a fall inside the settle window was taken for a loss")
+
+        clock.advance(VPNDropSettle.window)
         engine.refresh()
 
         XCTAssertTrue(engine.autoConnected.isEmpty,
@@ -146,14 +124,13 @@ extension AutoConnectedFollowsRealityTests {
 
     /// The refresh that follows a connect usually still reports the old
     /// status — the handshake takes seconds. Forgetting on "not up right now"
-    /// would wipe a connection Helm had just raised, which is what broke
-    /// `test_auto_connect_on_app_launch` on the first attempt at this.
+    /// would wipe a connection Helm had just raised.
     func testAConnectionThatHasNotComeUpYetIsStillCredited() {
-        let runner = FakeRunner()
-        runner.listOutput = #"(Disconnected) 1111 IPSec "Work""#
-        let engine = VPNEngine(settings: VPNSettings(store: NamespacedStore(
-            namespace: "vpn", backing: InMemoryKeyValueStore())),
-            runner: runner, apps: FakeApps(), work: .inline)
+        let runner = FakeRunner(list: #"(Disconnected) 1111 IPSec "Work""#)
+        let engine = VPNEngine(settings: VPNSettings.inMemory(),
+            runner: runner, apps: FakeApps(),
+            interfaces: FakeInterfaces(), exit: FakeExit(), speed: FakeSpeed(),
+            work: .inline)
 
         engine.connect("Work", auto: true)     // the list still says disconnected
         engine.refresh()

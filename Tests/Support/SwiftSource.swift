@@ -1,0 +1,430 @@
+import Foundation
+import HelmRuntime
+
+/// Swift read as text, for the checks that pin something no type system says.
+///
+/// `RepoSource` answers *which* files and hands back their lines; this answers
+/// what is in one, including what spans lines: a call whose arguments span
+/// several lines, and the body of one function.
+///
+/// `RepoSource.code` strips a comment tail from one line, which is right for a
+/// line scan. It cannot see that a `"""` block spans lines, or that a `//`
+/// inside a string is not a comment, so Swift quoted in a fixture would read as
+/// code.
+public enum SwiftSource {
+
+    // MARK: - Reading it as the compiler roughly would
+
+    /// `source` with comments and the *insides* of string literals blanked, and
+    /// every newline kept where it was — so a finding can still name a line.
+    ///
+    /// One pass rather than a line filter, because both of the things it removes
+    /// can span lines. Raw strings (`#"…"#`, `#"""…"""#`) are recognised, because
+    /// this repository writes its regular expressions that way and they are full
+    /// of the punctuation every scan below counts.
+    public static func code(_ source: String) -> String {
+        read(source, keepingStrings: false)
+    }
+
+    /// `source` with comments blanked and the insides of string literals **kept**
+    /// — the other half of the same walk, for a scan whose subject is a literal.
+    ///
+    /// The orphan-translation scan asks whether anything still says `L("Off")`.
+    /// Over `code` output that reads `L("")` and every key looks dead. Over the
+    /// raw file a doc comment saying «Not `L("Off")`» keeps the key alive.
+    ///
+    /// The same parse with the copying turned on: blanking comments correctly
+    /// already requires parsing every literal.
+    ///
+    /// Escapes come back **as written**: `\"` stays `\"`. A caller that decodes
+    /// them does it afterwards, because decoding first would end a literal at
+    /// the first escaped quote.
+    public static func uncommented(_ source: String) -> String {
+        read(source, keepingStrings: true)
+    }
+
+    /// The delimiters, hoisted out of the loop so none is built per character:
+    /// this walk runs over the whole tree, and its cost is per character.
+    private static let lineComment: [Character] = ["/", "/"]
+    private static let blockOpen: [Character] = ["/", "*"]
+    private static let blockClose: [Character] = ["*", "/"]
+    private static let rawBlockOpen: [Character] = ["#", "\"", "\"", "\""]
+    private static let rawBlockClose: [Character] = ["\"", "\"", "\"", "#"]
+    private static let rawOpen: [Character] = ["#", "\""]
+    private static let rawClose: [Character] = ["\"", "#"]
+    private static let block: [Character] = ["\"", "\"", "\""]
+    private static let quote: [Character] = ["\""]
+    private static let newline: [Character] = ["\n"]
+
+    /// The three characters any delimiter above can begin with. Ordinary code
+    /// is none of them, so one comparison sends the common character straight
+    /// through instead of putting it past six pattern matches.
+    private static func opensADelimiter(_ character: Character) -> Bool {
+        character == "/" || character == "\"" || character == "#"
+    }
+
+    /// One walk, two readings: comments always go, literals go or stay.
+    ///
+    /// An index into `[Character]`, so a delimiter is compared in place, and an
+    /// output `[Character]`, which appends without re-encoding.
+    private static func read(_ source: String, keepingStrings: Bool) -> String {
+        let characters = Array(source)
+        let count = characters.count
+        var out: [Character] = []
+        out.reserveCapacity(count)
+        var index = 0
+
+        /// Whether `characters` reads `pattern` at `index`.
+        func matches(_ pattern: [Character]) -> Bool {
+            guard index + pattern.count <= count else { return false }
+            for offset in 0..<pattern.count where characters[index + offset] != pattern[offset] {
+                return false
+            }
+            return true
+        }
+        /// The next `width` characters, copied or dropped.
+        func delimiter(_ width: Int, keeping: Bool) {
+            if keeping { for offset in 0..<width where index + offset < count {
+                out.append(characters[index + offset])
+            } }
+            index += width
+        }
+        /// Everything up to and including `close`. Kept verbatim, or blanked
+        /// but for its newlines — which stay so a finding can still name a line.
+        func skip(to close: [Character], escaping: Bool, keeping: Bool) {
+            while index < count {
+                if escaping, characters[index] == "\\" {
+                    // A `\` before a newline is a line continuation inside
+                    // `"""`: the raw text keeps the newline, and line numbers
+                    // count the raw text. Only `"\n"`, as everywhere in this
+                    // file; `\r\n` is not tracked.
+                    if !keeping, index + 1 < count, characters[index + 1] == "\n" {
+                        out.append("\n")
+                    }
+                    delimiter(2, keeping: keeping)
+                    continue
+                }
+                if matches(close) {
+                    delimiter(close.count, keeping: keeping)
+                    return
+                }
+                if keeping { out.append(characters[index]) }
+                else if characters[index] == "\n" { out.append("\n") }
+                index += 1
+            }
+        }
+
+        while index < count {
+            let head = characters[index]
+            guard opensADelimiter(head) else {
+                out.append(head)
+                index += 1
+                continue
+            }
+            if matches(lineComment) {
+                skip(to: newline, escaping: false, keeping: false)
+                out.append("\n")
+            } else if matches(blockOpen) {
+                index += 2
+                skip(to: blockClose, escaping: false, keeping: false)
+            } else if matches(rawBlockOpen) {
+                delimiter(4, keeping: keepingStrings)
+                skip(to: rawBlockClose, escaping: false, keeping: keepingStrings)
+            } else if matches(rawOpen) {
+                delimiter(2, keeping: keepingStrings)
+                skip(to: rawClose, escaping: false, keeping: keepingStrings)
+            } else if matches(block) {
+                delimiter(3, keeping: keepingStrings)
+                skip(to: block, escaping: true, keeping: keepingStrings)
+            } else if head == "\"" {
+                delimiter(1, keeping: keepingStrings)
+                skip(to: quote, escaping: true, keeping: keepingStrings)
+            } else {
+                out.append(head)
+                index += 1
+            }
+        }
+        return String(out)
+    }
+
+    // MARK: - The whole of a directory, read once a process
+
+    /// One file of the repository and the reading of it that was asked for.
+    public struct Read: Sendable, Equatable {
+        /// Repo-relative, because that is what a finding has to name.
+        public let path: String
+        public let text: String
+    }
+
+    /// Every `.swift` file under a repository directory, read as `code(_:)`
+    /// reads one — **walked, loaded and parsed once a process**, however many
+    /// test cases ask for it.
+    ///
+    /// XCTest builds an instance per test case, so an instance method would
+    /// walk the tree once per case. The tree does not change while the suite
+    /// runs, so a second walk buys nothing.
+    public static func code(under directory: String) throws -> [Read] {
+        try files(under: directory, keepingStrings: false)
+    }
+
+    /// The same, read as `uncommented(_:)` reads one — comments blanked,
+    /// literals kept.
+    ///
+    /// Cached apart from `code(under:)`: one cache keyed on the directory alone
+    /// would hand the second caller the first one's reading, and every
+    /// `L("Off")` would arrive as `L("")`.
+    public static func uncommented(under directory: String) throws -> [Read] {
+        try files(under: directory, keepingStrings: true)
+    }
+
+    /// `HelmRuntime`'s `LockedMemo`, not a hand-rolled one.
+    ///
+    /// The value is a `Result` so the throwing read fits a non-throwing memo,
+    /// and a failure is remembered on purpose: the subject is a fixed tree, so
+    /// a directory that could not be read once cannot be read now either, and
+    /// re-asking would only walk it again to fail again.
+    private static let tree = LockedMemo<String, Result<[Read], any Error>>()
+
+    private static func files(under directory: String, keepingStrings: Bool) throws -> [Read] {
+        // The reading is half the key. A directory read both ways is two
+        // answers, and they are not interchangeable.
+        let key = (keepingStrings ? "kept:" : "code:") + directory
+        return try tree.value(for: key) {
+            Result {
+                try RepoSource.swiftFiles(under: directory).map {
+                    Read(path: $0, text: self.read(try RepoSource.text(of: $0),
+                                                   keepingStrings: keepingStrings))
+                }
+            }
+        }.get()
+    }
+
+    // MARK: - Call sites
+
+    /// One call, with its arguments split at the commas of its own depth.
+    public struct Call: Sendable, Equatable {
+        public let line: Int
+        /// Where the callee's name starts, so a caller can ask what encloses it.
+        public let characterOffset: Int
+        public let arguments: [String]
+
+        public init(line: Int, characterOffset: Int, arguments: [String]) {
+            self.line = line
+            self.characterOffset = characterOffset
+            self.arguments = arguments
+        }
+
+        /// The labels it names, in order. A positional argument contributes
+        /// nothing, which is right: nothing at a call site can name it.
+        public var names: [String] { arguments.compactMap(Self.name(of:)) }
+
+        private static func name(of argument: String) -> String? {
+            let head = argument.prefix { $0 != ":" && $0 != "(" && $0 != "\n" }
+            guard head.count < argument.count,
+                  argument[argument.index(argument.startIndex, offsetBy: head.count)] == ":"
+            else { return nil }
+            let word = head.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !word.isEmpty, word.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" })
+            else { return nil }
+            return word
+        }
+    }
+
+    /// Every call of `callee` in `source`.
+    ///
+    /// A hand walk rather than a regular expression, because the arguments span
+    /// lines, nest, and hold parentheses inside string literals — all three occur
+    /// in this tree, and a pattern that got any of them wrong would drop a call
+    /// site *silently*, which is the one failure mode a guard must not have.
+    ///
+    /// - Parameter wholeWords: whether a longer name ending in `callee` counts.
+    ///   True for a type — `FakeDuplicatesViewModel(` is not
+    ///   `DuplicatesViewModel(` — and false for `init`, which is always preceded
+    ///   by something.
+    public static func callSites(of callee: String, in source: String,
+                                 wholeWords: Bool = true) -> [Call] {
+        // A fast no before the copy: a call site is an occurrence of
+        // `callee(`, so a source without that substring has none. Here rather
+        // than at a caller, because a scan asking about several callees over
+        // one tree would otherwise copy every file once per callee.
+        guard source.contains(callee + "(") else { return [] }
+        var out: [Call] = []
+        let characters = Array(source)
+        let needle = Array(callee + "(")
+        var index = 0
+        while index + needle.count <= characters.count {
+            defer { index += 1 }
+            guard Array(characters[index..<(index + needle.count)]) == needle else { continue }
+            if wholeWords, index > 0 {
+                let before = characters[index - 1]
+                guard !(before.isLetter || before.isNumber || before == "_" || before == ".")
+                else { continue }
+            }
+            guard let arguments = split(from: index + needle.count - 1, in: characters)
+            else { continue }
+            out.append(Call(line: characters[..<index].filter { $0 == "\n" }.count + 1,
+                            characterOffset: index, arguments: arguments))
+        }
+        return out
+    }
+
+    /// The arguments of the call whose `(` is at `open`, split at depth one.
+    ///
+    /// Nil when the call is not closed inside `characters` — a truncated read
+    /// rather than a call with no arguments, and the difference matters, because
+    /// the second would excuse the site.
+    private static func split(from open: Int, in characters: [Character]) -> [String]? {
+        var depth = 0
+        var current = ""
+        var out: [String] = []
+        var index = open
+        while index < characters.count {
+            let character = characters[index]
+            // A literal is copied whole and never inspected: its parentheses are
+            // not the call's. Needed even after `code(_:)`, because this is
+            // callable on raw input too.
+            guard character != "\"" else {
+                let end = endOfString(from: index, in: characters)
+                current += String(characters[index..<end])
+                index = end
+                continue
+            }
+            index += 1
+            switch character {
+            case "(", "[", "{":
+                depth += 1
+                if depth > 1 { current.append(character) }
+            case ")", "]", "}":
+                depth -= 1
+                guard depth > 0 else {
+                    let last = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return last.isEmpty ? out : out + [last]
+                }
+                current.append(character)
+            case "," where depth == 1:
+                out.append(current.trimmingCharacters(in: .whitespacesAndNewlines))
+                current = ""
+            default:
+                current.append(character)
+            }
+        }
+        return nil
+    }
+
+    /// One past the closing quote of the literal that starts at `open`, or the
+    /// end of the input for one that is never closed.
+    private static func endOfString(from open: Int, in characters: [Character]) -> Int {
+        var index = open + 1
+        while index < characters.count {
+            if characters[index] == "\\" { index += 2; continue }
+            if characters[index] == "\"" { return index + 1 }
+            index += 1
+        }
+        return characters.count
+    }
+
+    // MARK: - Bodies
+
+    /// A named declaration and the braces around its body.
+    public struct Body: Sendable, Equatable {
+        public let name: String
+        public let open: Int
+        public let close: Int
+
+        public var width: Int { close - open }
+        public func contains(_ offset: Int) -> Bool { offset > open && offset < close }
+    }
+
+    /// Every `class`/`struct`/`actor`/`enum`/`extension`/`protocol` body in
+    /// `source`.
+    ///
+    /// A brace stack, not "the nearest declaration above": a nested `enum`
+    /// declared above a type's own `init` would claim that init, and nesting is
+    /// the normal shape here.
+    public static func typeBodies(in source: String) -> [Body] {
+        bodies(in: source, after: ["class", "struct", "actor", "enum", "extension", "protocol"])
+    }
+
+    /// Every `func` body in `source`, by the function's own name. `init` bodies
+    /// come back under the name `init`.
+    public static func functionBodies(in source: String) -> [Body] {
+        bodies(in: source, after: ["func", "init"])
+    }
+
+    /// The innermost body around `offset`, which is the one that owns it.
+    public static func innermost(_ bodies: [Body], around offset: Int) -> Body? {
+        bodies.filter { $0.contains(offset) }.min { $0.width < $1.width }
+    }
+
+    /// The text of every body declared under `name`.
+    public static func bodiesNamed(_ name: String, in source: String) -> [String] {
+        let characters = Array(source)
+        return functionBodies(in: source).filter { $0.name == name }
+            .map { String(characters[($0.open + 1)..<$0.close]) }
+    }
+
+    /// What a completed word does to the reading: introduce a declaration, name
+    /// one that was introduced, or nothing.
+    ///
+    /// Its own function so the walk below does not carry every decision in one
+    /// loop.
+    private static func introduced(_ word: String, _ keywords: Set<String>,
+                                   _ pending: String?, _ expectingName: Bool)
+    -> (pending: String?, expectingName: Bool) {
+        guard !word.isEmpty else { return (pending, expectingName) }
+        // `init` is its own name rather than a keyword a name follows.
+        if word == "init", keywords.contains("init") { return ("init", false) }
+        if keywords.contains(word) { return (pending, true) }
+        if expectingName { return (word, false) }
+        return (pending, expectingName)
+    }
+
+    /// The brace-matched bodies of every declaration introduced by one of
+    /// `keywords`.
+    private static func bodies(in source: String, after keywords: Set<String>) -> [Body] {
+        var out: [Body] = []
+        var stack: [(name: String?, open: Int)] = []
+        var pending: String?
+        var expectingName = false
+        var word = ""
+        /// Depth inside a parameter list. Without it, `init(trashing: … = { … })`
+        /// hands the declaration's name to the closure and the real body comes
+        /// back anonymous.
+        var parens = 0
+        func endWord() {
+            defer { word = "" }
+            (pending, expectingName) = introduced(word, keywords, pending, expectingName)
+        }
+        for (offset, character) in source.enumerated() {
+            if character.isLetter || character.isNumber || character == "_" {
+                word.append(character)
+                continue
+            }
+            endWord()
+            switch character {
+            case "(":
+                parens += 1
+            case ")":
+                parens = max(0, parens - 1)
+            case "{":
+                // A brace inside a parameter list opens a default value, never
+                // the declaration being read.
+                stack.append((parens == 0 ? pending : nil, offset))
+                if parens == 0 { (pending, expectingName) = (nil, false) }
+            case "}":
+                let closed = stack.popLast().flatMap { frame in
+                    frame.name.map { Body(name: $0, open: frame.open, close: offset) }
+                }
+                if let closed { out.append(closed) }
+            // A declaration that never opened a body — a protocol requirement, a
+            // `case` on the way to one — must not leave its name to be claimed by
+            // the next brace, which would be somebody else's.
+            case ";":
+                pending = nil
+            default:
+                break
+            }
+        }
+        return out
+    }
+}

@@ -10,7 +10,10 @@ import Foundation
 /// that behind would be a harness leaving something behind; worse, the second
 /// run would find the first run's key and no longer be testing a first run.
 final class TestRuleKey: RuleKeyPort, @unchecked Sendable {
-    private let material = Data(repeating: 0x11, count: 32)
+    /// The key itself, so a test can ask the same questions of a file that the
+    /// engine holding one of these will ask — whether a mark on it is Helm's.
+    static let material = Data(repeating: 0x11, count: 32)
+    private let material = TestRuleKey.material
     private let lock = NSLock()
     private var exists: Bool
     private let available: Bool
@@ -28,8 +31,8 @@ final class TestRuleKey: RuleKeyPort, @unchecked Sendable {
         self.available = available
     }
 
-    /// Locked, because the engine now resolves the key off the thread that
-    /// asked for it and a test reads this counter from a third.
+    /// Locked, because the engine resolves the key off the thread that asked
+    /// for it and a test reads this counter from a third.
     func key() -> RuleKey? {
         lock.lock()
         defer { lock.unlock() }
@@ -38,4 +41,29 @@ final class TestRuleKey: RuleKeyPort, @unchecked Sendable {
         defer { exists = true }
         return RuleKey(material: material, firstUse: !exists)
     }
+}
+
+/// A key port that has been asked and has not answered. An ad-hoc build's
+/// designated requirement is its cdhash, so after a rebuild the keychain sees
+/// another application and `SecItemCopyMatching` sits inside a modal prompt
+/// until a person deals with it.
+///
+/// Nothing here answers on its own: the test decides when, and mostly never,
+/// to ask what may run while the keychain has not answered — the launch, and
+/// a watcher event.
+final class StalledRuleKey: RuleKeyPort, @unchecked Sendable {
+    private let entered = DispatchSemaphore(value: 0)
+    private let answered = DispatchSemaphore(value: 0)
+
+    func key() -> RuleKey? {
+        entered.signal()
+        answered.wait()
+        return nil
+    }
+
+    /// True once something is blocked inside `key()`.
+    func waitUntilAsked() -> Bool { entered.wait(timeout: .now() + 5) == .success }
+
+    /// Released in `tearDown` so no test leaves a thread parked forever.
+    func release() { answered.signal() }
 }

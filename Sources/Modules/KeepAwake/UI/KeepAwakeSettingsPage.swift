@@ -8,17 +8,19 @@ import Module_KeepAwake_Engine
 /// Settings page for the Keep Awake module. The `NamespacedStore` isn't
 /// observable, so values are seeded into local `@State` and written through
 /// on every change, notifying the engine via `settingsChanged`.
-public struct KeepAwakeSettingsPage: View {
-    // Observed, not held: the state strip reads isActive and the live
-    // conditions, and a plain `let` means SwiftUI never hears them change —
-    // the figures froze at whatever they were when the page opened.
-    @ObservedObject private var vm: KeepAwakeViewModel
-    private let store: NamespacedStore
+struct KeepAwakeSettingsPage: View {
+    // Observed, not held: the hero reads isActive and the live conditions, and
+    // a plain `let` means SwiftUI never hears them change.
+    @ObservedObject var vm: KeepAwakeViewModel
+    let store: NamespacedStore
 
     @State private var accessibility: PermissionState = .granted
     @State private var autoExternalDisplay: Bool
     @State private var autoPower: Bool
-    @State private var appTriggers: [AppTrigger]
+    /// Internal, not private: the app-rules editor reads and writes it from
+    /// `KeepAwakeAppRules.swift`, and an extension in another file of the same
+    /// module sees `internal` and not `private`.
+    @State var appTriggers: [AppTrigger]
 
     @State private var keepDisplayOn: Bool
     @State private var jiggleEnabled: Bool
@@ -26,9 +28,32 @@ public struct KeepAwakeSettingsPage: View {
     @State private var defaultDurationMinutes: Int
 
     @State private var clamshellEnabled: Bool
+    @State private var timerEndsAutomation: Bool
 
     @State private var batteryGuardEnabled: Bool
     @State private var batteryGuardPercent: Int
+
+    /// What the rule rows are **drawn** from, as against what is true.
+    ///
+    /// Every one of these arrives from the engine with no transaction, so it
+    /// lands in this view's own state inside `withAnimation`, and the rows read
+    /// only these (Architecture/DesignSystem.md § Motion). Seeded from the view
+    /// model, so a page opened while a rule holds shows the tick rather than
+    /// playing it arriving.
+    @State private var shownConditions: Set<ActiveCondition>
+    @State private var shownTriggered: Set<ActiveCondition>
+    @State private var shownSuppressed: Bool
+    /// Which rows of the automation card are **drawn** as carrying a mark.
+    ///
+    /// Press-driven, and it needs the same treatment: a `Toggle` writes its
+    /// binding outside any animation, so a mark decided by
+    /// `binding.wrappedValue` would flip in one frame on the pressed row while
+    /// its column slid under it.
+    ///
+    /// The switch itself keeps the live binding; what waits for the curve is
+    /// what the row says, not what it does. A `MarkableRules`, because the lid
+    /// row carries a mark too: one value for the whole column.
+    @State private var shownEnabled: MarkableRules
 
     @State private var activeTintColor: String
     @State private var ringTimer: Bool
@@ -38,14 +63,13 @@ public struct KeepAwakeSettingsPage: View {
     @State private var activeIconShape: String
     @StateObject private var recorder: HelmHotkeyRecorder
 
-    public init(vm: ModuleViewModel, store: NamespacedStore) {
-        self.vm = KeepAwakeViewModel.shared(vm: vm)
+    init(vm: KeepAwakeViewModel, store: NamespacedStore) {
+        self.vm = vm
         self.store = store
-        _recorder = StateObject(wrappedValue: HelmHotkeyRecorder(store: store))
-        // Every one of these through the settings struct, not a second literal:
-        // the engine's battery-guard default is on, and a toggle drawn off above
-        // a guard that is armed would be the page lying about what the Mac will
-        // do. The same holds for the rest of them, and for the jiggle clamp.
+        _recorder = StateObject(wrappedValue: HelmHotkeyRecorder(store: store, prefix: KeepAwakeHotkey.storePrefix))
+        // Every one of these through the settings struct, not a second literal,
+        // so the page draws the engine's defaults and clamps (the battery guard
+        // is on by default).
         let settings = KeepAwakeSettings(store: store)
         _autoExternalDisplay = State(initialValue: settings.autoExternalDisplay)
         _autoPower = State(initialValue: settings.autoPower)
@@ -55,8 +79,17 @@ public struct KeepAwakeSettingsPage: View {
         _jiggleIntervalMinutes = State(initialValue: settings.jiggleIntervalMinutes)
         _defaultDurationMinutes = State(initialValue: settings.defaultDurationMinutes)
         _clamshellEnabled = State(initialValue: settings.clamshellEnabled)
+        _timerEndsAutomation = State(initialValue: settings.timerEndsAutomation)
         _batteryGuardEnabled = State(initialValue: settings.batteryGuardEnabled)
         _batteryGuardPercent = State(initialValue: settings.batteryGuardPercent)
+        _shownConditions = State(initialValue: vm.activeConditions)
+        _shownTriggered = State(initialValue: vm.triggeredConditions)
+        _shownSuppressed = State(initialValue: vm.suppressed)
+        // The function `enabledRules` reads, not a second copy: a copy of the
+        // two `insert`s would be the half that never learns the hardware.
+        _shownEnabled = State(initialValue: MarkableRules.onThisMac(
+            autoExternalDisplay: settings.autoExternalDisplay,
+            autoPower: settings.autoPower, lidHolding: vm.clamshellActive))
         _activeTintColor = State(initialValue: MenuBarLook.activeTint(store))
         _ringTimer = State(initialValue: MenuBarLook.ringTimer(store))
         _showTimerText = State(initialValue: MenuBarLook.showTimerText(store))
@@ -65,190 +98,411 @@ public struct KeepAwakeSettingsPage: View {
         _activeIconShape = State(initialValue: MenuBarLook.iconShape(store))
     }
 
-    public var body: some View {
-        keepAwakeForm
-            .helmOnAppActive { accessibility = PermissionCheck.currentAccessibility() }
-        .task { accessibility = PermissionCheck.currentAccessibility() }
+    var body: some View {
+        keepAwakePage
+            .helmTracksAccessibility($accessibility)
     }
 
-    /// The same countdown the menu bar and the panel show.
+    /// The hero and five sections, each its own fragment, for the reader and
+    /// for SwiftUI's type-checker. Each is a direct child of the stack. The
+    /// column's padding and cap sit on the stack inside the scroller (a cap on
+    /// the scroller leaves dead sides, `HelmLayout.swift`); every modifier after
+    /// the `ScrollView` stays on it, including the store observer that keeps
+    /// this page and the panel agreeing.
     ///
-    /// This was a third spelling with no hours field, so a two-hour session —
-    /// one of the offered presets — read "120:00" here while the menu bar read
-    /// "2:00:00" at the same instant.
-    private var remainingText: String {
-        guard let end = vm.endDate else { return "—" }
-        return TimerProgress.label(remaining: end.timeIntervalSinceNow)
-    }
-
-    /// Seven sections, each its own fragment.
-    ///
-    /// This was one 123-line expression: more than anyone can hold at once and
-    /// more than SwiftUI's type-checker enjoys. `Section` stays the outermost
-    /// view of every fragment — a `Form` groups by what its direct children
-    /// are, so wrapping one in anything would change the layout — and every
-    /// modifier below stays on the `Form` itself, including the store observer
-    /// that keeps this page and the panel agreeing.
-    private var keepAwakeForm: some View {
-        Form {
-            sessionSection
-
-            automationSection
-            appsSection
-
-            behaviourSection
-
-            menuBarIconSection
-            timerSection
-            shortcutSection
+    /// The hero is the stack's first child so that it scrolls with the page
+    /// rather than holding a fifth of the window however far down somebody is.
+    private var keepAwakePage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: HelmSpace.s7) {
+                sessionHero
+                automationSection
+                appsSection
+                behaviourSection
+                menuBarIconSection
+                shortcutSection
+            }
+            .padding(.horizontal, HelmLayout.formInset)
+            .padding(.vertical, HelmSpace.s6)
+            // Caps the column, centres it, and idles the page while its window
+            // is off screen.
+            .helmSettingsColumn()
         }
-        .formStyle(.grouped)
-        .helmSettingsColumn()
+        // Where the engine's values land, and the only place they are animated.
+        .onChange(of: vm.activeConditions) { _, arrived in
+            withAnimation(HelmMotion.disclosure) { shownConditions = arrived }
+        }
+        .onChange(of: vm.triggeredConditions) { _, arrived in
+            withAnimation(HelmMotion.disclosure) { shownTriggered = arrived }
+        }
+        .onChange(of: vm.suppressed) { _, silenced in
+            withAnimation(HelmMotion.disclosure) { shownSuppressed = silenced }
+        }
+        // …and where the press does. One set for both switches, so the two
+        // rules and the column they share cannot be given three clocks.
+        .onChange(of: enabledRules) { _, enabled in
+            withAnimation(HelmMotion.disclosure) { shownEnabled = enabled }
+        }
         // The panel's ⋯ block writes the same keys; without this the page shows
-        // stale values when both are open (the reverse direction already works).
+        // stale values when both are open.
         .keepAwakeAutomationMirror(store, externalDisplay: $autoExternalDisplay,
                                    power: $autoPower)
     }
 
     // MARK: - The sections
 
-    @ViewBuilder private var sessionSection: some View {
-        Section {
-            // A countdown needs a tick of its own: the engine emits state on
-            // change, not once a second, so this figure sat at whatever it
-            // read when the page opened. The panel tile solves it the same
-            // way.
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
-            HelmMetricStrip([
-                .init(vm.isActive ? KAStr.metricOn : KAStr.metricOff, KAStr.metricState,
-                      tint: vm.isActive ? .green : nil),
-                .init(remainingText, KAStr.metricTimer, tint: vm.endDate != nil ? .orange : nil),
-                // Only the automatic reasons. `activeConditions` also
-                // carries `manual` and `timer`, so turning Keep Awake on by
-                // hand — with no rule configured at all — used to report
-                // "AUTOMATIC 1". The panel already counts it this way.
-                .init("\(vm.activeConditions.intersection(ActiveCondition.automatic).count)",
-                      KAStr.metricRules),
-            ])
+    /// What is happening, and the verbs for it.
+    ///
+    /// Every command here is one the panel tile sends too: the page that says
+    /// what is happening is also the one that can begin or end a session.
+    @ViewBuilder private var sessionHero: some View {
+        // A countdown needs a tick of its own: the engine emits state on
+        // change, not once a second. The tick goes into the hero rather than
+        // being read off the clock inside it, so the figure is a function of it.
+        TimelineView(.periodic(from: .now, by: 1)) { timeline in
+            KeepAwakeHero(
+                state: SessionHero.of(isActive: vm.isActive, endDate: vm.endDate,
+                                      conditions: vm.activeConditions, now: timeline.date),
+                now: timeline.date,
+                anyRuleOn: anyRuleOn,
+                defaultDurationMinutes: defaultDurationMinutes,
+                notice: vm.notice,
+                ruleHolds: vm.ruleHolds,
+                // The switch in the Automation card, because the same setting decides
+                // what pressing Stop does — see `StopPress`. The mirrored
+                // `@State`, so a change made on this page reaches the button on
+                // the same frame it reaches the row.
+                timerEndsAutomation: timerEndsAutomation,
+                // Resolved here, not in the hero, which is rebuilt once a
+                // second: a Launch Services lookup per tick is wasted work.
+                appNames: vm.holdingApps.map { AppInfo.resolve($0).name },
+                // Both are passed, or the battery notice sits in a branch
+                // nothing can reach. The floor is the drawn one, so the sentence
+                // names the number the row below shows.
+                batteryFloor: batteryGuardPercent,
+                timedNote: timedNote,
+                start: { vm.start(minutes: $0) },
+                stop: { vm.stopSession() },
+                resume: { vm.resumeAutomation() })
+        }
+    }
+
+    /// «Таймер до 15:42 · дальше держит внешний дисплей». The second clause is
+    /// the only answer on the page to what happens at zero.
+    private func timedNote(_ end: Date) -> String {
+        let until = KAStr.timerUntil(end)
+        let after = SessionHero.afterTimer(conditions: vm.activeConditions,
+                                           timerEndsAutomation: timerEndsAutomation)
+        switch after {
+        case .nothing: return until
+        case .heldBy(let condition): return until + " · " + KAStr.thenHeldBy(condition)
+        case .rulePaused: return until + " · " + KAStr.thenRulePaused
+        }
+    }
+
+    /// True when anything is configured that could hold the Mac: the difference
+    /// between «nothing is set up» and «nothing applies now». Through
+    /// `enabledRules`, so the hardware is in the answer
+    /// (Architecture/KeepAwake.md § Rules read from the machine). `.rules`,
+    /// because the lid is not one.
+    private var anyRuleOn: Bool {
+        !enabledRules.rules.isEmpty || !appTriggers.isEmpty
+    }
+
+    /// Four rules, and every row answers two questions at once: the mark on the
+    /// left is what is happening now — a condition from the engine — and the
+    /// control on the right is what is configured, out of the store. Kept close
+    /// together, so a person who sees that a rule is holding the Mac sees what to
+    /// change about it.
+    @ViewBuilder private var automationSection: some View {
+        HelmSettingsSection(KAStr.automation) {
+            // Hidden on a Mac that has no lid: every display of a mini or a
+            // Studio is external, so the rule would mean «never sleep».
+            //
+            // The hardware, not the current display list: a laptop with the lid
+            // shut reports only external displays too, and hiding the rule on
+            // that evidence would take it away exactly when somebody docked.
+            if MacHardware.hasLid {
+                ruleRow(KAStr.condition(.externalDisplay), on: $autoExternalDisplay,
+                        satisfiedBy: .externalDisplay) { v in
+                    vm.save(in: store) { $0.setAutoExternalDisplay(v) }
+                }
+            }
+            ruleRow(KAStr.onPower, on: $autoPower, satisfiedBy: .power) { v in
+                vm.save(in: store) { $0.setAutoPower(v) }
+            }
+            // The one thing this module does that outlives the process. The row
+            // reads `clamshellActive`, as the panel's subtitle does, so somebody
+            // who shut the lid sees what the switch is doing.
+            //
+            // `.holding` or nothing, no `.waiting`: the switch on with the lid
+            // open is what the control already says. No lid, no row: this writes
+            // a passwordless sudo rule into `/etc/sudoers.d`, which must not be
+            // offered for a feature that can do nothing.
+            if MacHardware.hasLid {
+                // Four sentences, and `LidRowNote` says which. The note reads the
+                // live values while the mark reads the drawn one: a mark shares the
+                // column's clock (`enabledRules`), a sentence has no column.
+                HelmSettingRow(KAStr.keepAwakeLidClosed,
+                               note: KAStr.lidNote(vm.lidRowNote),
+                               // The row keeps what the decision needs; the ⓘ
+                               // beside the name holds what follows from it
+                               // (`HelmExplainer`).
+                               explainer: KAStr.lidExplainer(vm.lidRowNote),
+                               mark: shownEnabled.lidHolding
+                                   ? .holding
+                                   : .spacer(inCardWithMarks: shownMarksPossible)) {
+                    savingSwitch(KAStr.keepAwakeLidClosed, $clamshellEnabled) { vm.lidSwitchTurned($0) }
+                }
+            }
+
+            // Between the conditions and the guard that ends a session: it is
+            // about the end of one too, and belongs beside the rules whose end
+            // it changes.
+            HelmSettingRow(KAStr.timerEndsAutomation, note: KAStr.timerEndsAutomationNote,
+                           mark: .spacer(inCardWithMarks: shownMarksPossible)) {
+                savingSwitch(KAStr.timerEndsAutomation, $timerEndsAutomation) { v in
+                    vm.save(in: store) { $0.setTimerEndsAutomation(v) }
+                }
+            }
+            // The threshold and the switch on one row — a level means nothing with
+            // the guard off, and the control is disabled rather than hidden so the
+            // number you set is still the number you see. Not drawn at all on a
+            // Mac with no battery for the guard to watch.
+            if MacHardware.hasBattery {
+                // A slider with stops, the way Battery's own charge limit is
+                // set: the thing chosen is a point on a scale, not a list of
+                // words. The floor's own row carries the figure.
+                HelmSettingRow(KAStr.turnOffLowBattery,
+                               note: batteryGuardEnabled ? KAStr.belowPercent(batteryGuardPercent)
+                                                         : nil,
+                               mark: .spacer(inCardWithMarks: shownMarksPossible)) {
+                    Slider(value: batteryPercentBinding,
+                           in: Double(Self.batteryFloorRange.lowerBound)
+                               ... Double(Self.batteryFloorRange.upperBound),
+                           step: Double(Self.batteryFloorStep))
+                        // Wide enough for ten stops to be aimed at rather than
+                        // dragged past, and no wider: the row still has a
+                        // switch at its end.
+                        .frame(width: 160)
+                        .labelsHidden()
+                        .disabled(!batteryGuardEnabled)
+                        .accessibilityLabel(KAStr.turnOffLowBattery)
+                        .accessibilityValue(KAStr.belowPercent(batteryGuardPercent))
+                    savingSwitch(KAStr.turnOffLowBattery, $batteryGuardEnabled) { v in
+                        vm.save(in: store) { $0.setBatteryGuardEnabled(v) }
+                    }
+                }
             }
         }
     }
 
-    @ViewBuilder private var automationSection: some View {
-        Section(KAStr.automation) {
-            Toggle(KAStr.withExternalDisplay, isOn: $autoExternalDisplay)
-                .onChange(of: autoExternalDisplay) { _, v in
-                    vm.save(in: store) { $0.setAutoExternalDisplay(v) }
-                }
-            Toggle(KAStr.whileOnPower, isOn: $autoPower)
-                .onChange(of: autoPower) { _, v in vm.save(in: store) { $0.setAutoPower(v) } }
-            Toggle(KAStr.keepAwakeLidClosed, isOn: $clamshellEnabled)
-                .onChange(of: clamshellEnabled) { _, v in
-                    vm.save(in: store) { $0.setClamshellEnabled(v) }
-                }
-            Text(KAStr.adminNote)
-                .font(.caption).foregroundStyle(HelmText.quiet)
-            // The threshold only means anything with the rule on, so it
-            // shares the row instead of floating below it.
-            LabeledContent(KAStr.turnOffLowBattery) {
-                HStack(spacing: 10) {
-                    Stepper(KAStr.belowPercent(batteryGuardPercent),
-                            value: $batteryGuardPercent, in: 5...50, step: 5)
-                        .disabled(!batteryGuardEnabled)
-                        .onChange(of: batteryGuardPercent) { _, v in
-                            vm.save(in: store) { $0.setBatteryGuardPercent(v) }
-                        }
-                        .fixedSize()
-                    Toggle(KAStr.turnOffLowBattery, isOn: $batteryGuardEnabled)
-                        .labelsHidden()
-                        .onChange(of: batteryGuardEnabled) { _, v in
-                            vm.save(in: store) { $0.setBatteryGuardEnabled(v) }
-                        }
-                }
-            }
+    /// The floor, as a range with a step rather than a list of choices.
+    ///
+    /// Five to fifty in fives: below five the guard cannot act before the Mac
+    /// does, and above fifty it is not a low-battery guard any more. The step
+    /// is what makes the slider land on the numbers a person would have picked
+    /// from a menu.
+    private static let batteryFloorRange = 5...50
+    private static let batteryFloorStep = 5
+
+    /// `Slider` speaks `Double`; the setting is an `Int` and everything that
+    /// reads it — the engine's guard, the note beside the control — wants it
+    /// that way. Rounded rather than truncated, so a drag that lands a hair
+    /// under a stop does not step down one.
+    private var batteryPercentBinding: Binding<Double> {
+        Binding(get: { Double(batteryGuardPercent) },
+                set: { new in
+                    let rounded = Int(new.rounded())
+                    guard rounded != batteryGuardPercent else { return }
+                    batteryGuardPercent = rounded
+                    vm.save(in: store) { $0.setBatteryGuardPercent(rounded) }
+                })
+    }
+
+    /// Which rows of the card can carry a mark — the live answer, read in exactly
+    /// one place: the `onChange` that gives it a transaction.
+    ///
+    /// Every row is indented by the mark column, marked or not, so all of them
+    /// move on one clock; a row reading the live value while its neighbours read
+    /// the drawn one would make the card come apart on every press.
+    ///
+    /// The two rules and the lid can be marked; the timer setting and the battery
+    /// guard never are. With none of them countable the column is not drawn at
+    /// all: an indent against nobody reads as icons that failed to load. Which
+    /// rows count is `MarkableRules`, hardware included.
+    private var enabledRules: MarkableRules {
+        MarkableRules.onThisMac(autoExternalDisplay: autoExternalDisplay,
+                                autoPower: autoPower, lidHolding: vm.clamshellActive)
+    }
+
+    /// The column's own question, asked of the drawn set: a second `@State`
+    /// for the column could disagree with the marks it makes room for.
+    private var shownMarksPossible: Bool { !shownEnabled.isEmpty }
+
+    /// A rule the engine can report on: the mark comes from `activeConditions`,
+    /// the switch from the store, and the note from the two together.
+    @ViewBuilder
+    private func ruleRow(_ title: String, on binding: Binding<Bool>,
+                         satisfiedBy condition: ActiveCondition,
+                         save: @escaping (Bool) -> Void) -> some View {
+        // Drawn, not live: `binding.wrappedValue` is what the switch says this
+        // instant, and a mark decided by it appears in one frame under a column
+        // that is still sliding.
+        let enabled = shownEnabled.contains(condition)
+        let satisfied = shownConditions.contains(condition)
+        // The cases live in `RuleNote`, in the engine's logic, including a rule
+        // that is on, whose trigger holds, and which is paused.
+        let note = RuleNote.of(enabled: enabled, satisfied: satisfied,
+                               batteryStopped: vm.batteryStopped,
+                               suppressed: shownSuppressed,
+                               triggerHolds: shownTriggered.contains(condition))
+        HelmSettingRow(title,
+                       note: KAStr.ruleNote(note, condition, batteryFloor: batteryGuardPercent),
+                       mark: .of(enabled: enabled, satisfied: satisfied,
+                                 inCardWithMarks: shownMarksPossible)) {
+            savingSwitch(title, binding, save)
         }
+    }
+
+    /// A switch that writes on the edge the person made, not on every redraw.
+    private func savingSwitch(_ title: String, _ on: Binding<Bool>,
+                              _ save: @escaping (Bool) -> Void) -> some View {
+        Toggle(title, isOn: on)
+            .labelsHidden()
+            .onChange(of: on.wrappedValue) { _, v in save(v) }
     }
 
     @ViewBuilder private var appsSection: some View {
-        Section(KAStr.appsSection) {
-            appTriggersEditor
+        HelmSettingsSection(HelmWord.apps) {
+            // A rules string nothing can read answers as «no rules» — safe, the
+            // Mac sleeps — and is indistinguishable from having chosen none, so
+            // the page says it.
+            //
+            // Asked of the store on every pass rather than mirrored into `@State`:
+            // the way out of this state is adding an app, which rewrites the string
+            // through `setAppTriggers`, so the answer has to be the file's own.
+            let unreadable = KeepAwakeSettings(store: store).appRulesUnreadable
+            if unreadable {
+                HelmBanner(KAStr.appRulesUnreadable)
+            }
+            appRules(explained: !unreadable)
         }
     }
 
     @ViewBuilder private var behaviourSection: some View {
-        Section(KAStr.behavior) {
-            Toggle(KAStr.keepDisplayOn, isOn: $keepDisplayOn)
-                .onChange(of: keepDisplayOn) { _, v in vm.save(in: store) { $0.setKeepDisplayOn(v) } }
-            // One row: the interval only means anything with the switch on,
-            // so it sits beside it instead of on a line of its own.
-            LabeledContent(KAStr.movePointer) {
-                HStack(spacing: 10) {
-                    Stepper(KAStr.everyMinutes(jiggleIntervalMinutes),
-                            value: $jiggleIntervalMinutes, in: 1...60)
-                        .disabled(!jiggleEnabled)
-                        .onChange(of: jiggleIntervalMinutes) { _, v in
-                            vm.save(in: store) { $0.setJiggleIntervalMinutes(v) }
-                        }
-                        .fixedSize()
-                    Toggle(KAStr.movePointer, isOn: $jiggleEnabled)
-                        .labelsHidden()
-                        .onChange(of: jiggleEnabled) { _, v in
-                            vm.save(in: store) { $0.setJiggleEnabled(v) }
-                        }
+        HelmSettingsSection(HelmSectionName.behaviour) {
+            HelmSettingRow(KAStr.keepDisplayOn) {
+                savingSwitch(KAStr.keepDisplayOn, $keepDisplayOn) { v in
+                    vm.save(in: store) { $0.setKeepDisplayOn(v) }
+                }
+            }
+            // The interval means nothing with the switch off, so it shares the
+            // row. A pop-up, because a stepper over every minute from 1 to 60 is
+            // a question with about seven answers.
+            HelmSettingRow(KAStr.movePointer, note: KAStr.movePointerNote) {
+                Picker(KAStr.movePointer, selection: $jiggleIntervalMinutes) {
+                    ForEach(HelmChoices.including(jiggleIntervalMinutes, in: Self.jiggleMinutes),
+                            id: \.self) { minutes in
+                        Text(KAStr.everyMinutes(minutes)).tag(minutes)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+                .helmSectionMenu()
+                .disabled(!jiggleEnabled)
+                .onChange(of: jiggleIntervalMinutes) { _, v in
+                    vm.save(in: store) { $0.setJiggleIntervalMinutes(v) }
+                }
+                savingSwitch(KAStr.movePointer, $jiggleEnabled) { v in
+                    vm.save(in: store) { $0.setJiggleEnabled(v) }
                 }
             }
             // macOS drops synthetic mouse events from an untrusted app, so
             // without this grant the switch above is on and nothing moves.
-            // Say so where the switch is, not only in the app's settings.
+            // Said where the switch is, not only in the app's settings.
             if jiggleEnabled, accessibility == .denied {
                 HelmPermissionNote(need: .accessibility,
                                    text: KAStr.pointerNeedsAccessibility)
             }
-            // The minutes entry is the tile's own label; the two hour entries are
-            // not, on purpose — `KAStr.duration` spells them "1 h" / "2 h", which
-            // is what a preset pill needs and not what this row wants.
-            Picker(KAStr.defaultDuration, selection: $defaultDurationMinutes) {
-                Text(KAStr.duration(15)).tag(15)
-                Text(KAStr.oneHour).tag(60)
-                Text(KAStr.twoHours).tag(120)
-                Text(KAStr.indefinite).tag(0)
-            }
-            .onChange(of: defaultDurationMinutes) { _, v in
-                vm.save(in: store) { $0.setDefaultDurationMinutes(v) }
+            HelmSettingRow(KAStr.defaultDuration, note: KAStr.defaultDurationNote) {
+                Picker(KAStr.defaultDuration, selection: $defaultDurationMinutes) {
+                    ForEach(Self.durationChoices(including: defaultDurationMinutes),
+                            id: \.self) { minutes in
+                        Text(Self.durationLabel(minutes)).tag(minutes)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+                .helmSectionMenu()
+                .onChange(of: defaultDurationMinutes) { _, v in
+                    vm.save(in: store) { $0.setDefaultDurationMinutes(v) }
+                }
             }
         }
     }
 
+    /// The timed lengths in order, a stored length off the list among them,
+    /// «Indefinite» (0) last: `HelmChoices.including` alone would sort 0 to the
+    /// top, and the setting holds anything from 0 to a day.
+    private static func durationChoices(including stored: Int) -> [Int] {
+        let timed = [15, 60, 120]
+        return (stored == 0 ? timed : HelmChoices.including(stored, in: timed)) + [0]
+    }
+
+    private static func durationLabel(_ minutes: Int) -> String {
+        switch minutes {
+        case 0: KAStr.indefinite
+        case 60: KAStr.oneHour
+        case 120: KAStr.twoHours
+        default: KAStr.duration(minutes)
+        }
+    }
+
+    /// The intervals a pointer nudge is worth asking for; a stored value
+    /// outside this list is kept by `HelmChoices`.
+    private static let jiggleMinutes = [1, 2, 5, 10, 15, 30, 60]
+
+    /// «Menu-bar icon» and «Timer» are one section because they are one
+    /// question — what the icon looks like — and two headings would let the
+    /// active colour and the countdown's disagree unseen.
     @ViewBuilder private var menuBarIconSection: some View {
-        Section(KAStr.menuBarIcon) {
-            LabeledContent(KAStr.activeIconColor) { colorSwatches }
-            Toggle(KAStr.customActiveIcon, isOn: $customActiveIcon)
-                .onChange(of: customActiveIcon) { _, v in writeLook(v, MenuBarLook.Key.customIcon) }
-            if customActiveIcon {
-                IconShapePicker(selection: $activeIconShape, tintToken: activeTintColor)
-                    .onChange(of: activeIconShape) { _, v in writeLook(v, MenuBarLook.Key.iconShape) }
+        HelmSettingsSection(KAStr.menuBarIcon) {
+            HelmSettingRow(KAStr.activeIconColor, note: KAStr.ringColorNote) {
+                colorSwatches
             }
-            Text(KAStr.ringColorNote)
-                .font(.caption).foregroundStyle(HelmText.quiet)
-        }
-    }
-
-    @ViewBuilder private var timerSection: some View {
-        Section(KAStr.timer) {
-            Toggle(KAStr.ringTimer, isOn: $ringTimer)
-                .onChange(of: ringTimer) { _, v in writeLook(v, MenuBarLook.Key.ringTimer) }
-            Text(KAStr.ringTimerNote)
-                .font(.caption).foregroundStyle(HelmText.quiet)
-            Toggle(KAStr.showTimerText, isOn: $showTimerText)
-                .onChange(of: showTimerText) { _, v in writeLook(v, MenuBarLook.Key.showTimerText) }
-            LabeledContent(KAStr.timerColor) { timerColorSwatches }
+            HelmSettingRow(KAStr.customActiveIcon) {
+                // Disabled, never absent: taken away, the row would lose its
+                // tallest control and the card would twitch. The shape you chose
+                // stays readable.
+                IconShapePicker(selection: $activeIconShape, tintToken: activeTintColor)
+                    .labelsHidden()
+                    .fixedSize()
+                    .helmSectionMenu()
+                    .disabled(!customActiveIcon)
+                    .onChange(of: activeIconShape) { _, v in
+                        writeLook(v, MenuBarLook.Key.iconShape)
+                    }
+                savingSwitch(KAStr.customActiveIcon, $customActiveIcon) { v in writeLook(v, MenuBarLook.Key.customIcon) }
+            }
+            HelmSettingRow(KAStr.ringTimer, note: KAStr.ringTimerNote) {
+                savingSwitch(KAStr.ringTimer, $ringTimer) { v in writeLook(v, MenuBarLook.Key.ringTimer) }
+            }
+            HelmSettingRow(KAStr.showTimerText) {
+                savingSwitch(KAStr.showTimerText, $showTimerText) { v in writeLook(v, MenuBarLook.Key.showTimerText) }
+            }
+            HelmSettingRow(KAStr.timerColor, note: KAStr.timerColorNote) {
+                timerColorSwatches
+            }
         }
     }
 
     @ViewBuilder private var shortcutSection: some View {
-        Section(KAStr.globalShortcut) {
+        HelmSettingsSection(KAStr.globalShortcut) {
             HelmHotkeyRow(KAStr.toggleAction, recorder: recorder,
-                          taken: HotkeyStatus.isTaken("keep-awake.toggle"))
+                          taken: HotkeyStatus.isTaken(KeepAwakeHotkey.toggle))
         }
     }
 
@@ -259,92 +513,31 @@ public struct KeepAwakeSettingsPage: View {
     /// which spells no key at all.
     private func writeLook(_ value: Any?, _ key: String) {
         store.set(value, for: key)
-        vm.send(KeepAwakeCommand.settingsChanged)
-    }
-
-    // MARK: - App picker
-
-    /// Rows handed to the `Section` one by one, not wrapped in a `VStack`.
-    ///
-    /// The wrapper made this the only per-app list in Helm without the system's
-    /// row padding and hairlines: measured against the identical list in VPN it
-    /// came out 13 pt shorter with no separators at all. The form draws both,
-    /// and draws them the way every other section is drawn.
-    @ViewBuilder
-    private var appTriggersEditor: some View {
-        if appTriggers.isEmpty {
-            Text(KAStr.noAppsYet)
-                .font(.callout).foregroundStyle(HelmText.quiet)
-        }
-            // One row per app: icon, name, when it applies, and the remove
-            // button. The condition is a single menu because the two flags are
-            // not independent choices — "display and power" means both.
-            ForEach(Array(appTriggers.enumerated()), id: \.element.bundleID) { index, trigger in
-                HelmAppRuleRow(bundleID: trigger.bundleID) {
-                    Picker(AppInfo.resolve(trigger.bundleID).name,
-                           selection: conditionBinding(index)) {
-                        ForEach(AppTrigger.Condition.allCases, id: \.self) { condition in
-                            Text(KAStr.triggerCondition(condition)).tag(condition)
-                        }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
-                } remove: {
-                    appTriggers.remove(at: index)
-                    saveTriggers()
-                }
-        }
-        Button {
-            pickApp()
-        } label: {
-            Label(KAStr.addApp, systemImage: "plus")
-        }
-    }
-
-    private func conditionBinding(_ index: Int) -> Binding<AppTrigger.Condition> {
-        Binding(
-            get: { appTriggers.indices.contains(index) ? appTriggers[index].condition : .always },
-            set: { newValue in
-                guard appTriggers.indices.contains(index) else { return }
-                appTriggers[index].set(newValue)
-                saveTriggers()
-            })
-    }
-
-    private func saveTriggers() {
-        vm.save(in: store) { $0.setAppTriggers(appTriggers) }
-    }
-
-    private func pickApp() {
-        var added = false
-        for bundleID in AppPicker.choose()
-        where !appTriggers.contains(where: { $0.bundleID == bundleID }) {
-            appTriggers.append(AppTrigger(bundleID: bundleID))
-            added = true
-        }
-        if added { saveTriggers() }
+        vm.settingsChanged()
     }
 
     // MARK: - Color swatches
 
     private var colorSwatches: some View {
-        HelmPaletteSwatches(selection: activeTintColor) { token in
+        HelmPaletteSwatches(KAStr.activeIconColor, selection: activeTintColor) { token in
             activeTintColor = token
             writeLook(token, MenuBarLook.Key.activeTint)
         }
+        .helmSectionMenu()
     }
 
     /// Timer palette: the countdown can stand out from the active colour.
+    ///
+    /// Both palettes open on orange: two rings on two different colours,
+    /// neither chosen, would read as a fault. The `isEmpty` branch is reached
+    /// only by an empty string in the store, which Helm never writes; a store
+    /// that answers nothing gives the default.
     private var timerColorSwatches: some View {
-        // No stored value yet → the active colour is what the timer will use,
-        // so show that as the selection.
-        HelmPaletteSwatches(selection: timerTintColor.isEmpty ? activeTintColor : timerTintColor) { token in
+        HelmPaletteSwatches(KAStr.timerColor,
+                            selection: timerTintColor.isEmpty ? activeTintColor : timerTintColor) { token in
             timerTintColor = token
             writeLook(token, MenuBarLook.Key.timerTint)
         }
+        .helmSectionMenu()
     }
 }
-
-/// Records a global-shortcut combo into the module store and notifies the app's
-/// HotkeyManager (via `helmHotkeyChanged`) to (re)register it. Capture uses a
-/// local key monitor while the settings window is key — no Accessibility needed.

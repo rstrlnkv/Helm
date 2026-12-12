@@ -3,386 +3,391 @@ import HelmRuntime
 import HelmUI
 import Module_Layout_Engine
 
-public struct LayoutSettingsPage: View {
+struct LayoutSettingsPage: View {
     @ObservedObject private var lvm: LayoutViewModel
     private let store: NamespacedStore
 
     @State private var automatic: Bool
-    @State private var exceptions: String
+    /// Counts, not the lists: the window owns those. Refreshed on the store's own announcement so the
+    /// rows stay right while somebody edits in the window beside this one.
+    @State private var exceptionCount: Int
+    @State private var ruleCount: Int
+    @State private var listsWindow: LayoutListsWindow?
+    /// "On screen now", apart from the stored `introSeen` (written once the tour is done), so the button can bring the tour back.
+    @State private var showTour: Bool
     @State private var accessibility: PermissionState = .granted
-    @State private var onSpace: Bool
-    @State private var onReturn: Bool
-    @State private var onPunctuation: Bool
-    @State private var appRules: [String: Bool]
     @State private var audible: Bool
     @State private var indicator: Bool
     @State private var badgeStyle: BadgeStyle
-    @State private var badgeSize: MenuBarIconSize
     @State private var tapKey: TapKey
-    @State private var showingIntro = false
     @StateObject private var convertKey: HelmHotkeyRecorder
-    @State private var abbreviations: [AutoReplace.Entry]
-    @State private var newShort = ""
-    @State private var newLong = ""
     @State private var fixCapitals: Bool
+    /// The apps Helm leaves alone before any rule is consulted, filtered to the ones this Mac has; worked
+    /// out once because each answer is an `NSWorkspace` lookup and this is read while a form redraws.
+    private let builtInBlocked: [String]
+    @State private var heroPeriod: ConversionPeriod
 
-    public init(vm: ModuleViewModel, store: NamespacedStore) {
-        lvm = LayoutViewModel.shared(vm: vm)
+    init(lvm: LayoutViewModel, store: NamespacedStore) {
+        self.lvm = lvm
         self.store = store
-        _automatic = State(initialValue: store.bool(LayoutKey.automatic, default: true))
-        _exceptions = State(initialValue: store.stringArray(LayoutKey.exceptions).joined(separator: "\n"))
-        _onSpace = State(initialValue: store.bool(LayoutKey.onSpace, default: ConversionTriggers.default.onSpace))
-        _onReturn = State(initialValue: store.bool(LayoutKey.onReturn, default: ConversionTriggers.default.onReturn))
-        _onPunctuation = State(initialValue: store.bool(LayoutKey.onPunctuation, default: ConversionTriggers.default.onPunctuation))
-        _appRules = State(initialValue: store.boolTable(LayoutKey.appRules))
-        _audible = State(initialValue: store.bool(LayoutKey.audible, default: false))
-        _indicator = State(initialValue: store.bool(LayoutKey.indicator, default: false))
-        _badgeStyle = State(initialValue:
-            BadgeStyle.from(store.string(LayoutKey.badgeStyle, default: BadgeStyle.default.rawValue)))
-        _badgeSize = State(initialValue:
-            MenuBarIconSize(stored: store.string(LayoutKey.badgeSize, default: "small")))
-        _tapKey = State(initialValue: TapKey.from(store.string(LayoutKey.tapKey, default: TapKey.rightCommand.rawValue)))
+        _automatic = State(initialValue: store.layoutAutomatic)
+        _exceptionCount = State(initialValue: store.stringArray(LayoutKey.exceptions).count)
+        _showTour = State(initialValue: !store.bool(LayoutKey.introSeen, default: false))
+        _audible = State(initialValue: store.layoutAudible)
+        _indicator = State(initialValue: store.layoutIndicator)
+        _badgeStyle = State(initialValue: store.layoutBadgeStyle)
+        _tapKey = State(initialValue: store.layoutTapKey)
         _convertKey = StateObject(wrappedValue:
-            HelmHotkeyRecorder(store: store, prefix: "convertHotkey"))
-        _abbreviations = State(initialValue: AutoReplaceStore.load(store))
-        _fixCapitals = State(initialValue: store.bool(LayoutKey.fixCapitals, default: false))
+            HelmHotkeyRecorder(store: store, prefix: LayoutHotkey.storePrefix))
+        _fixCapitals = State(initialValue: store.layoutFixCapitals)
+        builtInBlocked = AppScope.blockedByDefault.filter {
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil
+        }
+        // The count is of what the window draws: the person's rules plus the built-in refusals this Mac has.
+        _ruleCount = State(initialValue: Self.ruleCount(store, builtInBlocked))
+        _heroPeriod = State(initialValue: ConversionPeriod.stored(in: store))
     }
 
-    public var body: some View {
+    var body: some View {
         Form {
-            stateSection
-            behaviourSection
-            triggersSection
-            shortcutsSection
-            autoReplaceSection
-            tryItSection
-            exceptionsSection
-            indicatorSection
-            appsSection
+            // Once, and to the person who came looking for the module. Not before the grant: it points at
+            // a field and a section the page does not carry without Accessibility.
+            if showTour, accessibility != .denied { tourSection }
+            if accessibility == .denied {
+                // The hero stays and speaks, with no «Behaviour» over it: the settings below are not drawn
+                // (controls macOS ignores read as «broken»), but the indicator needs no grant and stays.
+                Section(header: hero) { EmptyView() }
+                deniedSection
+                indicatorSection
+            } else {
+                // The order is against the fold: the figure, what it does, and the field to try it in.
+                behaviourSection
+                // Not while the tour holds the same field (its step 2); the section is where it lives afterwards.
+                if !showTour { tryItSection }
+                listsSection
+                shortcutsSection
+                indicatorSection
+            }
         }
+        // `enabled` feeds the hero's `watching`, whose period row closes and opens (`helmAccordion`); kept at the
+        // page level for the form below it, not measured to be redundant with the hero's own animation.
+        .animation(HelmMotion.interface, value: lvm.state.enabled)
         .formStyle(.grouped)
-        .helmSettingsColumn()
-        .helmOnAppActive { accessibility = PermissionCheck.currentAccessibility() }
-        .task {
-            accessibility = PermissionCheck.currentAccessibility()
-            // Once, and to the person who came looking for the module — rather
-            // than in a queue of notices at first launch that nobody reads.
-            if !store.bool(LayoutKey.introSeen, default: false) { showingIntro = true }
+        .helmIdlesOffScreen()
+        .helmTracksAccessibility($accessibility)
+        // The indicator's block and a fix arriving from the engine both appear under this animation.
+        .animation(HelmMotion.interface, value: indicator)
+        .animation(HelmMotion.interface, value: lvm.state.lastConversion)
+        // Filtered by key (`NamespacedStore.changed(_:is:)`): an unfiltered mirror re-reads on every write anywhere.
+        .onReceive(NotificationCenter.default.publisher(for: .helmStoreChanged)) { note in
+            if store.changed(note, is: LayoutKey.exceptions) {
+                exceptionCount = store.stringArray(LayoutKey.exceptions).count
+            }
+            if store.changed(note, is: LayoutKey.appRules) {
+                ruleCount = Self.ruleCount(store, builtInBlocked)
+            }
+            // The three switches are also written by the tour (step 3); the panel tile writes `automatic`.
+            if store.changed(note, is: LayoutKey.automatic) {
+                automatic = store.layoutAutomatic
+            }
+            if store.changed(note, is: LayoutKey.fixCapitals) {
+                fixCapitals = store.layoutFixCapitals
+            }
+            if store.changed(note, is: LayoutKey.audible) {
+                audible = store.layoutAudible
+            }
+            // The panel tile's period menu writes this key too (`LayoutWidgets.Tall`); `ConversionPeriod.stored(in:)` reads it.
+            if store.changed(note, is: LayoutKey.heroPeriod) {
+                heroPeriod = ConversionPeriod.stored(in: store)
+            }
         }
-        .sheet(isPresented: $showingIntro) {
-            LayoutIntro {
-                store.set(true, for: LayoutKey.introSeen)
-                showingIntro = false
+        // Said once, out loud: losing the grant takes the settings off the page, and nothing a VoiceOver
+        // reader is on changes its value.
+        .helmAnnounces(accessibility == .denied ? LyStr.deniedTitle : nil)
+    }
+
+    /// The undo gesture as it is actually bound right now: the tap key first,
+    /// the recorded chord when the key is off, nil when neither exists. Every
+    /// sentence naming the gesture is built from this, so none can drift from
+    /// the control it names — and nil is the honest case the strings must not
+    /// paper over: with no binding there is no undo.
+    private var gestureName: String? {
+        if tapKey != .off { return LyStr.tapKeyName(tapKey) }
+        if !convertKey.label.isEmpty { return convertKey.label }
+        return nil
+    }
+
+    /// The tour: shown by itself on a first visit and reachable afterwards from the button beside the
+    /// behaviour heading.
+    private var tourSection: some View {
+        Section {
+            LayoutTour(gesture: gestureName, store: store) {
+                lvm.settingsChanged()
+            } onDone: {
+                withAnimation(HelmMotion.interface) { showTour = false }
+                write(true, LayoutKey.introSeen)
             }
         }
     }
 
-    /// Three states, not two: watching, paused by secure input, and not
-    /// watching at all because the grant is missing.
-    /// The grant comes first, because without it the module is not watching
-    /// anything and the switch above is the only thing that says otherwise.
-    /// Measured in this machine's log: 84 warnings of `no accessibility grant —
-    /// not watching`, against a page that said "On" in green throughout. The
-    /// state is what the module can do, not what the setting says.
-    private var stateLabel: String {
-        if accessibility == .denied { return LyStr.notWatching }
-        if !lvm.state.enabled { return LyStr.notWatching }
-        return lvm.state.suspended ? LyStr.paused : LyStr.on
+    private var hero: some View {
+        LayoutHero(totals: lvm.state.totals,
+                   suspended: lvm.state.suspended,
+                   watching: accessibility != .denied && lvm.state.enabled,
+                   period: $heroPeriod,
+                   grant: accessibility == .denied
+                       ? { PermissionNeed.accessibility.openSettings() } : nil)
+        .onChange(of: heroPeriod) { _, new in store.set(new.rawValue, for: LayoutKey.heroPeriod) }
     }
 
-    private var stateTint: Color {
-        if accessibility == .denied { return .orange }
-        if !lvm.state.enabled { return .orange }
-        return lvm.state.suspended ? .orange : .green
+    /// The heading only when the section under it has a card: a grouped `Form` draws none for an empty
+    /// section, so a title over one falls onto the next section's.
+    private var behaviourHasRows: Bool {
+        !showTour || lvm.state.lastConversion != nil || !lvm.state.noDictionary.isEmpty
     }
 
-    private var stateSection: some View {
-        Section {
-            HelmMetricStrip([
-                .init(stateLabel, LyStr.metricState, tint: stateTint),
-                .init("\(lvm.state.conversionsToday)", LyStr.metricToday),
-            ])
+    private var heroAndTitle: some View {
+        VStack(alignment: .leading, spacing: HelmSpace.s6) {
+            hero
+            if behaviourHasRows { HelmSectionTitle(HelmSectionName.behaviour) }
         }
+        // No outset: it is for a block that draws a surface, and this one is centred text.
     }
 
     @ViewBuilder private var behaviourSection: some View {
-        Section {
-            Toggle(LyStr.automatic, isOn: $automatic)
-                .onChange(of: automatic) { _, value in write(value, LayoutKey.automatic) }
-            Text(LyStr.automaticNote)
-                .font(.caption).foregroundStyle(HelmText.quiet)
-                .fixedSize(horizontal: false, vertical: true)
-            Toggle(LyStr.audible, isOn: $audible)
-                .onChange(of: audible) { _, value in write(value, LayoutKey.audible) }
-            // macOS gives a key tap nothing without this grant, so the switch
-            // above would be on and silent.
-            if accessibility == .denied {
-                HelmPermissionNote(need: .accessibility, text: LyStr.needsAccessibility)
+        Section(header: heroAndTitle) {
+            // One copy of each switch on screen: while the tour is up it has them (step 3), and the button
+            // that reopens it is gone for the same reason.
+            if showTour {
+                EmptyView()
+            } else {
+                HelmSettingRow(LyStr.tourTitle) {
+                    Button(LyStr.showTour) {
+                        withAnimation(HelmMotion.interface) { showTour = true }
+                    }
+                    .controlSize(.small)
+                }
+                HelmSettingRow(LyStr.automatic, note: LyStr.automaticNote) {
+                    switchRow(LyStr.automatic, $automatic, LayoutKey.automatic)
+                }
+                HelmSettingRow(LyStr.fixCapitals, note: LyStr.fixCapitalsNote) {
+                    switchRow(LyStr.fixCapitals, $fixCapitals, LayoutKey.fixCapitals)
+                }
+                HelmSettingRow(LyStr.audible) {
+                    switchRow(LyStr.audible, $audible, LayoutKey.audible)
+                }
             }
-            if lvm.state.suspended {
-                Text(LyStr.suspended).font(.caption).foregroundStyle(HelmText.quiet)
+            // Outside the tour's gate: a layout macOS cannot spell-check is a fact about this Mac, not a setting.
+            // Named by the system's own name for the source, never by its id.
+            if !lvm.state.noDictionary.isEmpty {
+                Text(LyStr.noDictionary(layouts: lvm.state.noDictionary
+                                            .map { InputSourceInfo.name(of: $0) }
+                                            .joined(separator: ", ")))
+                    .font(HelmText.rowDetail)
+                    .foregroundStyle(HelmSignal.warning)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let last = lvm.state.lastConversion {
-                // Shown, not offered. Undoing has to happen in the app the
-                // conversion happened in, and reaching a button here means
-                // bringing Helm forward — which is both the wrong app and, as a
-                // click, the thing that ends the chance to undo. A button that
-                // cannot fire is worse than no button.
-                LabeledContent(LyStr.lastChange) {
-                    HStack(spacing: 8) {
-                        Text("\(last.before) → \(last.after)")
-                            .font(HelmText.figureFont)
-                            .lineLimit(1).truncationMode(.middle)
-                        // Unlike undoing, this works from anywhere: it changes
-                        // a list, not somebody else's text.
-                        Button(LyStr.neverThisWord) { addException(last.before) }
-                            .controlSize(.small)
-                            .disabled(exceptionsContain(last.before))
-                    }
-                }
-                Text(LyStr.undoHint).font(.caption).foregroundStyle(HelmText.quiet)
+                lastChangeRow(last)
             }
         }
     }
 
-    private var triggersSection: some View {
-        Section(LyStr.triggers) {
-            Text(LyStr.triggersHint)
-                .font(.caption).foregroundStyle(HelmText.quiet)
-                .fixedSize(horizontal: false, vertical: true)
-            Toggle(LyStr.onSpace, isOn: $onSpace)
-                .onChange(of: onSpace) { _, value in write(value, LayoutKey.onSpace) }
-            Toggle(LyStr.onReturn, isOn: $onReturn)
-                .onChange(of: onReturn) { _, value in write(value, LayoutKey.onReturn) }
-            Toggle(LyStr.onPunctuation, isOn: $onPunctuation)
-                .onChange(of: onPunctuation) { _, value in write(value, LayoutKey.onPunctuation) }
+    /// What is left to say once the hero has said it: what the permission cannot see, and what still works
+    /// without it.
+    private var deniedSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: HelmSpace.s4) {
+                HelmSettingsNote(LyStr.deniedGuarantee)
+                HelmSettingsNote(LyStr.indicatorWorksAnyway)
+            }
         }
     }
 
     private var shortcutsSection: some View {
-        Section(LyStr.shortcuts) {
-            // One gesture. This was two sections and eleven controls: chords for
-            // "convert the last word" and "undo", and three more for the three
-            // things that could be done to a selection. The engine already chose
-            // between converting and undoing by itself, and now it chooses
-            // between the selection and the last word too — so every one of
-            // those rows was asking the reader to assemble something the app
-            // assembles better.
-            Picker(LyStr.tapKey, selection: $tapKey) {
-                ForEach(TapKey.allCases, id: \.self) { key in
-                    Text(LyStr.tapKeyName(key)).tag(key)
-                }
-            }
-            .onChange(of: tapKey) { _, value in write(value.rawValue, LayoutKey.tapKey) }
-            Text(LyStr.tapKeyHint)
-                .font(.caption).foregroundStyle(HelmText.quiet)
-                .fixedSize(horizontal: false, vertical: true)
-            // 🌐︎ is the system's key first. Helm cannot take it, and cannot even
-            // read what it is set to until the person has changed it once, so
-            // the note states the precondition instead of promising anything.
-            if tapKey == .globe {
-                Text(LyStr.globeNote)
-                    .font(.caption).foregroundStyle(HelmText.faint)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if tapKey.isFrequentlyUsed {
-                Text(LyStr.leftKeyNote)
-                    .font(.caption).foregroundStyle(HelmText.faint)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            // For keyboards with no right-hand modifier to tap: 60% boards,
-            // HHKB. Same action, so there is no second behaviour to explain and
-            // no way to bind the two against each other.
-            HelmHotkeyRow(LyStr.orShortcut, recorder: convertKey,
-                          taken: HotkeyStatus.isTaken("layout.fix"))
-        }
-    }
-
-    /// Abbreviations, and the one typing habit Helm is sure enough about to
-    /// correct.
-    private var autoReplaceSection: some View {
-        Section(LyStr.autoReplaceSection) {
-            Text(LyStr.autoReplaceNote)
-                .font(.caption).foregroundStyle(HelmText.quiet)
-                .fixedSize(horizontal: false, vertical: true)
-            if abbreviations.isEmpty {
-                Text(LyStr.noAbbreviations).font(.callout).foregroundStyle(HelmText.quiet)
-            }
-            ForEach(abbreviations) { entry in
-                HStack(spacing: 10) {
-                    Text(entry.from)
-                        .font(.callout.monospaced())
-                        .frame(minWidth: 60, alignment: .leading)
-                    Text("→").foregroundStyle(HelmText.faint)
-                    Text(entry.to).lineLimit(1).truncationMode(.tail)
-                    Spacer(minLength: 8)
-                    Button {
-                        abbreviations.removeAll { $0.from == entry.from }
-                        AutoReplaceStore.save(abbreviations, to: store)
-                        lvm.vm.send(LayoutCommand.settingsChanged)
-                    } label: {
-                        Image(systemName: "minus.circle.fill").foregroundStyle(HelmText.quiet)
+        Section {
+            // One gesture: the engine chooses between converting and undoing, and between the selection and
+            // the last word.
+            HelmSettingRow(LyStr.tapKey, note: tapKeyNote,
+                           explainer: LyStr.tapKeyExplainer(tapKey)) {
+                Picker(LyStr.tapKey, selection: $tapKey) {
+                    ForEach(TapKey.allCases, id: \.self) { key in
+                        Text(LyStr.tapKeyName(key)).tag(key)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(HelmA11y.remove), \(entry.from)")
                 }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+                .onChange(of: tapKey) { _, value in write(value.rawValue, LayoutKey.tapKey) }
             }
-            HStack(spacing: 8) {
-                // `prompt:` rather than a title, and labels hidden: inside a
-                // `Form` a `TextField`'s title is drawn as a label *beside* the
-                // field, so the placeholder ended up as a two-line word to the
-                // left of an empty box with "stands for" floating between them.
-                TextField("", text: $newShort, prompt: Text(LyStr.abbreviation))
-                    // A prompt is a placeholder, and a placeholder disappears
-                    // the moment there is a value to read.
-                    .accessibilityLabel(LyStr.abbreviation)
-                    .textFieldStyle(.roundedBorder)
-                    .labelsHidden()
-                    .frame(width: 150)
-                TextField("", text: $newLong, prompt: Text(LyStr.expansion))
-                    .accessibilityLabel(LyStr.expansion)
-                    .textFieldStyle(.roundedBorder)
-                    .labelsHidden()
-                Button(LyStr.addAbbreviation) { addAbbreviation() }
-                    .disabled(newShort.trimmingCharacters(in: .whitespaces).isEmpty
-                              || newLong.isEmpty)
-            }
-            Toggle(LyStr.fixCapitals, isOn: $fixCapitals)
-                .onChange(of: fixCapitals) { _, value in write(value, LayoutKey.fixCapitals) }
-            Text(LyStr.fixCapitalsNote)
-                .font(.caption).foregroundStyle(HelmText.quiet)
-                .fixedSize(horizontal: false, vertical: true)
+            // For keyboards with no right-hand modifier to tap: same action, so nothing to bind against.
+            HelmHotkeyRow(LyStr.orShortcut, recorder: convertKey,
+                          taken: HotkeyStatus.isTaken(LayoutHotkey.fix))
+        } header: {
+            HelmSectionTitle(LyStr.shortcuts)
         }
     }
 
-    private func addAbbreviation() {
-        let short = newShort.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !short.isEmpty, !newLong.isEmpty, short != newLong else { return }
-        abbreviations.removeAll { $0.from == short }
-        abbreviations.append(AutoReplace.Entry(from: short, to: newLong))
-        abbreviations.sort { $0.from < $1.from }
-        AutoReplaceStore.save(abbreviations, to: store)
-        // Announced rather than written through a spare key: the table is
-        // already saved, and the engine needs to be told to re-read it.
-        lvm.vm.send(LayoutCommand.settingsChanged)
-        newShort = ""
-        newLong = ""
+    /// The note under the key's own row; «Off» has its own sentence.
+    private var tapKeyNote: String {
+        tapKey == .off ? LyStr.tapKeyOff : LyStr.tapKeyHint
     }
 
-    /// The three that act on a selection.
+    /// The last change, its explanation, and the one act available from here, stacked: as trailing
+    /// controls of a row the label column held the priority and cut the value and the button mid-word.
     ///
-    /// A separate section from the shortcuts above, because they are a separate
-    /// promise: those two edit a word Helm watched being typed a keystroke ago,
-    /// these edit whatever is selected in whatever app is in front. Mixing them
-    /// into one list would read as five variations of the same thing.
+    /// Undo is not offered: it has to happen in the app the conversion happened in, and a click here
+    /// would bring Helm forward and end the chance. The note says how; the one button works anywhere.
+    @ViewBuilder
+    private func lastChangeRow(_ last: ConversionEvent) -> some View {
+        VStack(alignment: .leading, spacing: HelmSpace.s3) {
+            HStack(alignment: .firstTextBaseline, spacing: HelmSpace.s5) {
+                Text(lvm.state.lastConversionUndone ? LyStr.lastChangeUndone : LyStr.lastChange)
+                Spacer(minLength: HelmSpace.s5)
+                ConversionPair(last, undone: lvm.state.lastConversionUndone)
+                    .font(HelmText.rowDetail)
+            }
+            if let note = lastChangeNote {
+                HelmSettingsNote(note)
+            }
+            // Not for a forced conversion: `before` is typed text the dictionary never vouched for, and this
+            // button is the module's one path from typed text to a file on disk.
+            if !last.forced {
+                Button(LyStr.neverThisWord) { addException(last.before) }
+                    .controlSize(.small)
+                    .disabled(exceptionsContain(last.before))
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var lastChangeNote: String? {
+        if lvm.state.lastConversionUndone { return nil }
+        guard let gestureName else { return LyStr.undoImpossible() }
+        return LyStr.undoHint(gesture: gestureName)
+    }
+
     /// A place to try it without risking anything that was being written.
     private var tryItSection: some View {
-        Section(LyStr.tryIt) { LayoutTestField() }
+        Section(header: HelmSectionTitle(LyStr.tryIt)) { LayoutTestField() }
     }
 
-    private var exceptionsSection: some View {
-        Section(LyStr.exceptions) {
-            Text(LyStr.exceptionsHint).font(.caption).foregroundStyle(HelmText.quiet)
-            TextEditor(text: $exceptions)
-                .font(.system(size: 12, design: .monospaced))
-                .frame(minHeight: 90)
-                .onChange(of: exceptions) { _, value in
-                    write(value.split(separator: "\n").map(String.init), LayoutKey.exceptions)
-                }
+    /// The two lists as two rows that open the window holding them: they grow without limit and are
+    /// edited deliberately. Each row carries its count, so a word added from the last-change row or the
+    /// panel tile visibly went somewhere.
+    @ViewBuilder private var listsSection: some View {
+        Section {
+            listRow(LyStr.exceptions, LyStr.exceptionsRow(exceptionCount),
+                    symbol: "character.textbox")
+            listRow(LyStr.apps, LyStr.appsRow(ruleCount), symbol: "app.badge.checkmark")
+        } header: {
+            HelmSectionTitle(LyStr.listsWindowTitle)
         }
     }
 
-    @ViewBuilder private var appsSection: some View {
-        Section(LyStr.apps) {
-            Text(LyStr.appsHint)
-                .font(.caption).foregroundStyle(HelmText.quiet)
-                .fixedSize(horizontal: false, vertical: true)
-            if appRules.isEmpty {
-                Text(LyStr.noAppsYet).font(.callout).foregroundStyle(HelmText.quiet)
+    private func listRow(_ title: String, _ detail: String, symbol: String) -> some View {
+        Button { openLists() } label: {
+            HStack(spacing: HelmSpace.s5) {
+                Image(systemName: symbol)
+                    .frame(width: HelmLayout.symbolColumn)
+                    .foregroundStyle(HelmText.quiet)
+                    .accessibilityHidden(true)
+                Text(title)
+                Spacer(minLength: HelmSpace.s4)
+                Text(detail).foregroundStyle(HelmText.quiet)
+                Image(systemName: "chevron.right")
+                    .font(HelmText.rowDetail)
+                    .foregroundStyle(HelmText.faint)
+                    .accessibilityHidden(true)
             }
-            ForEach(appRules.keys.sorted(), id: \.self) { bundleID in
-                appRow(bundleID)
-            }
-            Button { pickApps() } label: { Label(LyStr.addApp, systemImage: "plus") }
+            .contentShape(Rectangle())
         }
-    }
-
-    private func appRow(_ bundleID: String) -> some View {
-        HelmAppRuleRow(bundleID: bundleID) {
-            // The picker carries the app's name: "Off, pop-up button" answers
-            // nothing when there are five of these in a list.
-            Picker(AppInfo.resolve(bundleID).name, selection: ruleBinding(bundleID)) {
-                Text(LyStr.ruleOff).tag(false)
-                Text(LyStr.ruleOn).tag(true)
-            }
-            .labelsHidden()
-            .fixedSize()
-        } remove: {
-            appRules.removeValue(forKey: bundleID)
-            write(appRules, LayoutKey.appRules)
-        }
+        .buttonStyle(.plain)
+        // Read apart it is a name, a count and two unnamed glyphs.
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private var indicatorSection: some View {
-        Section(LyStr.indicator) {
-            Text(LyStr.indicatorHint)
-                .font(.caption).foregroundStyle(HelmText.quiet)
-                .fixedSize(horizontal: false, vertical: true)
-            Toggle(LyStr.indicatorShow, isOn: $indicator)
-                .onChange(of: indicator) { _, value in write(value, LayoutKey.indicator) }
-            if indicator {
-                Picker(LyStr.badgeStyle, selection: $badgeStyle) {
-                    ForEach(BadgeStyle.allCases, id: \.self) { style in
-                        Text(LyStr.badgeStyleName(style)).tag(style)
-                    }
-                }
-                .onChange(of: badgeStyle) { _, value in write(value.rawValue, LayoutKey.badgeStyle) }
-                if badgeStyle.needsRegion {
-                    Text(LyStr.flagNote)
-                        .font(.caption).foregroundStyle(HelmText.quiet)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Picker(LyStr.badgeSize, selection: $badgeSize) {
-                    ForEach(MenuBarIconSize.allCases, id: \.self) { size in
-                        Text(size.label).tag(size)
-                    }
-                }
-                .onChange(of: badgeSize) { _, value in write(value.rawValue, LayoutKey.badgeSize) }
-                BadgePreview(style: badgeStyle, size: badgeSize)
+        Section {
+            HelmSettingRow(LyStr.indicatorShow) {
+                switchRow(LyStr.indicatorShow, $indicator, LayoutKey.indicator)
             }
+            if indicator {
+                // The note about a layout that names no country explains this choice, so it sits in the row.
+                HelmSettingRow(LyStr.badgeStyle,
+                               note: badgeStyle.needsRegion ? LyStr.flagNote : nil) {
+                    Picker(LyStr.badgeStyle, selection: $badgeStyle) {
+                        ForEach(BadgeStyle.allCases, id: \.self) { style in
+                            Text(LyStr.badgeStyleName(style)).tag(style)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .fixedSize()
+                    .onChange(of: badgeStyle) { _, value in write(value.rawValue, LayoutKey.badgeStyle) }
+                }
+                // The preview is not a control: it is what makes the style answerable at all. «Layout name»
+                // draws the name at the menu bar's own size, so it has nothing to preview.
+                if !badgeStyle.isName {
+                    BadgePreview(style: badgeStyle, size: .small)
+                }
+            }
+        } header: {
+            HelmSectionTitle(LyStr.indicator)
+        } footer: {
+            HelmSettingsNote(LyStr.indicatorHint)
         }
     }
 
     private func exceptionsContain(_ word: String) -> Bool {
-        Exceptions(words: exceptions.split(separator: "\n").map(String.init)).contains(word)
+        Exceptions(words: store.stringArray(LayoutKey.exceptions)).contains(word)
     }
 
-    /// Adds the word as typed. The verdict checks both forms, so one entry
-    /// covers the word however it ends up spelled.
+    /// Adds the word as typed, straight to the store; the verdict checks both forms, so one entry covers
+    /// the word however it ends up spelled. Sorted, so a long list can be searched.
     private func addException(_ word: String) {
-        guard !exceptionsContain(word) else { return }
-        exceptions = exceptions.isEmpty ? word : exceptions + "\n" + word
-        write(exceptions.split(separator: "\n").map(String.init), LayoutKey.exceptions)
+        guard let words = Exceptions.adding(word, to: store.stringArray(LayoutKey.exceptions))
+        else { return }
+        write(words, LayoutKey.exceptions)
+        exceptionCount = words.count
     }
 
-    private func ruleBinding(_ bundleID: String) -> Binding<Bool> {
-        Binding(get: { appRules[bundleID] ?? false },
-                set: { value in
-                    appRules[bundleID] = value
-                    write(appRules, LayoutKey.appRules)
-                })
-    }
-
-    /// A rule is added switched **off**: someone reaching for this list is
-    /// almost always trying to stop conversions somewhere, not start them.
-    private func pickApps() {
-        for bundleID in AppPicker.choose() where appRules[bundleID] == nil {
-            appRules[bundleID] = false
+    /// One window, held for as long as it is up and cleared by `HostWindow`'s own `onClose`
+    /// (`TrashedLeftoversWindow`'s pattern).
+    private func openLists() {
+        if let listsWindow {
+            listsWindow.show(lists)
+            return
         }
-        write(appRules, LayoutKey.appRules)
+        let window = LayoutListsWindow { listsWindow = nil }
+        listsWindow = window
+        window.show(lists)
+    }
+
+    private var lists: LayoutLists {
+        LayoutLists(store: store, builtInBlocked: builtInBlocked,
+                    close: { listsWindow?.close() }) {
+            lvm.settingsChanged()
+        }
+    }
+
+    /// The number the row says, which is the number of rows the window draws —
+    /// `AppScope.listed` is the set, and `LayoutLists` draws exactly it.
+    private static func ruleCount(_ store: NamespacedStore, _ builtInBlocked: [String]) -> Int {
+        AppScope.listed(rules: store.boolTable(LayoutKey.appRules),
+                        layouts: store.stringTable(LayoutKey.appLayouts),
+                        builtIn: builtInBlocked).count
     }
 
     private func write(_ value: Any, _ key: String) {
         store.set(value, for: key)
-        lvm.vm.send(LayoutCommand.settingsChanged)
+        lvm.settingsChanged()
+    }
+
+    /// A switch whose every change goes through `write`, the page's one door to the store.
+    private func switchRow(_ title: String, _ on: Binding<Bool>, _ key: String) -> some View {
+        Toggle(title, isOn: on)
+            .labelsHidden()
+            .onChange(of: on.wrappedValue) { _, value in write(value, key) }
     }
 }

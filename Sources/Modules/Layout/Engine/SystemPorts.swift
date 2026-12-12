@@ -6,7 +6,20 @@ import HelmRuntime
 ///
 /// The tap drops anything carrying it. Without this the tap reads its own
 /// replacement back as typing, converts it again, and does so forever.
-private let helmEventMarker: Int64 = 0x48_45_4C_4D   // "HELM"
+///
+/// **It is the only guard, on every path.** Every `perform` runs on main (the
+/// automatic path inside the tap callback, the gesture and the hotkey after
+/// `fix()`'s hop back to main), and the tap, on the main run loop, hears the
+/// echo only after `perform` has returned. A flag set around `perform` would
+/// always be down by then, so there is none.
+let helmEventMarker: Int64 = 0x48_45_4C_4D   // "HELM"
+
+/// One source for every event this module posts, so the marker is set in one place.
+private func helmEventSource() -> CGEventSource? {
+    guard let source = CGEventSource(stateID: .combinedSessionState) else { return nil }
+    source.userData = helmEventMarker
+    return source
+}
 
 // MARK: - The tap
 
@@ -19,24 +32,19 @@ private let helmEventMarker: Int64 = 0x48_45_4C_4D   // "HELM"
 /// would mean the tap keeps the object alive until the port is invalidated, and
 /// the only thing that invalidates the port is this object's own teardown: an
 /// unbreakable cycle, in which a module the user switched off goes on reading
-/// every keystroke for the life of the process. That is a worse defect than the
-/// one below, and a silent one.
+/// every keystroke for the life of the process.
 ///
 /// So the pointer stays unretained, and the object gets a `deinit` — which is
-/// reachable precisely *because* nothing retains `self` (CLAUDE.md's note on
-/// `deinit` not running while something holds the object is the same fact from
-/// the other side). Without it, `stop()` had exactly one caller and any path
-/// that dropped the engine another way — `bootstrap()` replacing it, the module
-/// being let go at quit — left an enabled tap on the main run loop resolving a
-/// freed pointer. Measured: 5 SIGSEGVs in 5 runs on that path, 0 in 8 with the
-/// `deinit`, in `swift_retain` under `eventTapMessageHandler`.
+/// reachable precisely *because* nothing retains `self` (Architecture/StateAndLifetime.md § State that outlives a page and ends with its module).
+/// Without it, any path that drops the engine other than `deactivate()` —
+/// `bootstrap()` replacing it, the module let go at quit — leaves an enabled
+/// tap on the main run loop resolving a freed pointer: a crash in
+/// `swift_retain` under `eventTapMessageHandler`.
 ///
-/// `CFMachPortInvalidate` is a separate repair and fixes a separate thing: the
-/// port caches the run loop source it creates and the source retains the port,
-/// so without it neither is ever freed. Measured at 219 mach port names left
-/// behind over 200 start/stop cycles against 21 with it. It does **not** fix
-/// the crash — stopping without it already stops delivery — and saying it does
-/// would close the investigation on the half that matters.
+/// `CFMachPortInvalidate` fixes a separate thing: the port caches the run loop
+/// source it creates and the source retains the port, so without it neither is
+/// ever freed. It does **not** prevent the crash — stopping without it already
+/// stops delivery.
 ///
 /// `CFRunLoop` is the one thread-safe CoreFoundation type, so removing the
 /// source from whatever thread `deinit` happens to run on is supported and
@@ -49,10 +57,13 @@ public final class CGKeyTap: KeyTapPort, @unchecked Sendable {
     private var source: CFRunLoopSource?
     private var handler: (@Sendable (TypingBuffer.Event) -> Void)?
     private var modifierHandler: (@Sendable (ModifierTap.Input) -> Void)?
+    /// Told when this tap stops without being asked to. Read out before
+    /// `stop()` clears the handlers, because standing down is the one case where
+    /// the teardown and the announcement are the same moment.
+    private var diedHandler: (@Sendable () -> Void)?
 
-    /// Synchronous readers rather than `await`, for the reason `LocalTransport`
-    /// has them: Swift 6 refuses `NSLock.lock()` across a suspension, and a
-    /// field read on one side of a lock is a field read with no lock at all.
+    /// Synchronous readers rather than `await`, because Swift 6 refuses `NSLock.lock()` across a
+    /// suspension, and a field read on one side of a lock is a field read with no lock at all.
     private var handlers: ((@Sendable (TypingBuffer.Event) -> Void)?,
                            (@Sendable (ModifierTap.Input) -> Void)?) {
         lock.lock(); defer { lock.unlock() }
@@ -61,27 +72,31 @@ public final class CGKeyTap: KeyTapPort, @unchecked Sendable {
 
     public init() {}
 
-    /// The backstop, and after this the only guaranteed teardown. `deactivate()`
-    /// is still the ordinary route; this covers every other way the port can be
-    /// let go, which is the set that had nothing at all.
+    /// The live tap's mach port name, for the teardown test and nothing else.
+    /// The test asserts about *this* name rather than counting the task's whole
+    /// namespace, which moves with every XPC connection and thread the rest of
+    /// the process creates inside the measurement window.
+    var portName: mach_port_name_t? { lock.withLock { tap.map { CFMachPortGetPort($0) } } }
+
+    /// The backstop. `deactivate()` is the ordinary route; this covers every
+    /// other way the port can be let go.
     deinit { stop() }
 
+    /// `KeyTapPort.start`'s contract. The tap is **listen-only**: it reports keys
+    /// and can neither delay nor swallow them, so nothing Helm does here can
+    /// freeze somebody's typing. Accessibility is asked without prompting.
     public func start(_ onEvent: @escaping @Sendable (TypingBuffer.Event) -> Void,
-                      onModifier: @escaping @Sendable (ModifierTap.Input) -> Void) -> Bool {
+                      onModifier: @escaping @Sendable (ModifierTap.Input) -> Void,
+                      died: @escaping @Sendable () -> Void) -> Bool {
         // Non-prompting: the module says so in its own settings rather than
         // throwing a system dialog at someone who has not asked for one.
         guard AXIsProcessTrusted() else { return false }
-        lock.lock()
-        handler = onEvent
-        modifierHandler = onModifier
-        lock.unlock()
+        install(onEvent, onModifier: onModifier, died: died)
         // flagsChanged as well: a key bound on its own is recognised from the
         // press and the release, and neither is a keyDown.
         let mask = (1 << CGEventType.keyDown.rawValue)
             | (1 << CGEventType.leftMouseDown.rawValue)
             | (1 << CGEventType.flagsChanged.rawValue)
-        // Listen-only: the tap reports keys and can neither delay nor swallow
-        // them, so nothing Helm does here can freeze somebody's typing.
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .headInsertEventTap,
             options: .listenOnly, eventsOfInterest: CGEventMask(mask),
@@ -102,6 +117,18 @@ public final class CGKeyTap: KeyTapPort, @unchecked Sendable {
         return true
     }
 
+    /// Sets the handlers `deliver` calls, with no tap. `start` calls it; a test
+    /// calls it too, then hands `deliver` events it built and never posted.
+    func install(_ onEvent: @escaping @Sendable (TypingBuffer.Event) -> Void,
+                 onModifier: @escaping @Sendable (ModifierTap.Input) -> Void,
+                 died: @escaping @Sendable () -> Void) {
+        lock.lock()
+        handler = onEvent
+        modifierHandler = onModifier
+        diedHandler = died
+        lock.unlock()
+    }
+
     /// Idempotent, because `deinit` runs it again after `deactivate()` already
     /// has, and invalidating a port twice is not free of consequence.
     public func stop() {
@@ -115,6 +142,7 @@ public final class CGKeyTap: KeyTapPort, @unchecked Sendable {
         self.source = nil
         handler = nil
         modifierHandler = nil
+        diedHandler = nil
         lock.unlock()
 
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
@@ -125,40 +153,39 @@ public final class CGKeyTap: KeyTapPort, @unchecked Sendable {
         CFMachPortInvalidate(tap)
     }
 
-    /// A modifier changed. Which physical key it was comes from the key code;
-    /// whether it went down or up comes from its own device-dependent bit,
+    /// Device-dependent flag bits for every modifier key, both sides, from
+    /// `TapKey`. Whether a modifier went down or up comes from its own bit,
     /// because `.maskCommand` cannot tell the two Command keys apart and would
     /// read a release as a press whenever the other one is held.
-    /// Device-dependent flag bits for every modifier key, both sides, from
-    /// `TapKey` — which is where the codes and the bits are defined.
     ///
     /// Every key is in it, not only the bindable one: a modifier on the other
-    /// side must still *spoil* a tap, and without it a left press arrived as a
-    /// release, was never entered into the chord set, and left-⇧ right-⌘ fired
-    /// the gesture mid-shortcut. This was a second copy of those nine
-    /// constants, and its comment had drifted into describing a table holding
-    /// only the left ones.
+    /// side must still *spoil* a tap, or left-⇧ right-⌘ fires the gesture
+    /// mid-shortcut.
     private static let modifierMasks = TapKey.masksByKeyCode
 
     /// macOS has taken the tap away. `TapDisabled` says what that means.
     ///
-    /// Silence here is why this exists: both types used to fall through the
-    /// keycode switch, produce no characters and return, so Layout stopped
-    /// converting words and nothing anywhere said so. A timeout needs no
-    /// permission change to happen — the callback asks the accessibility server
-    /// for the frontmost app on every key, and one slow app in front is enough
-    /// to be judged too slow and switched off for the rest of the session.
+    /// Both disabling event types type no characters, so without this Layout
+    /// would stop converting and say nothing. A timeout needs no permission
+    /// change: when a word is judged the callback asks the accessibility server
+    /// whether the field is secure, and one slow app in front is enough to get
+    /// the tap switched off for the rest of the session.
     private func theSystemDisabledUs() {
-        lock.lock(); let tap = self.tap; lock.unlock()
+        lock.lock(); let tap = self.tap; let died = self.diedHandler; lock.unlock()
         guard let tap else { return }
         switch TapDisabled.response(stillTrusted: AXIsProcessTrusted()) {
         case .enableItAgain:
             CGEvent.tapEnable(tap: tap, enable: true)
-            HelmLog.shared.warn("layout", "the system switched the keyboard tap off; back on")
+            HelmLog.shared.warn(LayoutEngine.moduleID,
+                                "the system switched the keyboard tap off; back on")
         case .standDown:
             stop()
-            HelmLog.shared.warn("layout",
+            HelmLog.shared.warn(LayoutEngine.moduleID,
                                 "the accessibility grant was withdrawn — no longer watching")
+            // Read before `stop()` and called after it: standing down clears the
+            // handlers, and the engine has to hear about it or it will believe
+            // this tap is alive until the process ends.
+            died?()
         }
     }
 
@@ -185,7 +212,7 @@ public final class CGKeyTap: KeyTapPort, @unchecked Sendable {
         }
     }
 
-    private func deliver(_ event: CGEvent) {
+    func deliver(_ event: CGEvent) {
         // Before the marker check, not after: the system's own "I have switched
         // this tap off" carries no source data, and it is the one event that
         // must never be dropped.
@@ -203,11 +230,9 @@ public final class CGKeyTap: KeyTapPort, @unchecked Sendable {
         modifierHandler?(.otherInput)
         if event.type == .leftMouseDown { handler?(.click); return }
 
-        // A command or control chord is not text. Without this, ⌘S appended an
-        // "s" to the word and the next space converted the result — and the
-        // module's own shortcut broke itself, because a head-inserted tap sees
-        // the key before Carbon delivers the hotkey, so the letter was in the
-        // buffer by the time "convert the last word" ran.
+        // A command or control chord is not text: ⌘S would append an "s" to the
+        // word, and a head-inserted tap sees the module's own hotkey before
+        // Carbon delivers it, so its letter would be in the buffer by then.
         // Option and shift alone still type — ⌥Z is "Ω" — so they cannot be
         // dropped wholesale. But a *global shortcut* on one of them is
         // swallowed by Carbon and never reaches the field, while the tap has
@@ -216,44 +241,34 @@ public final class CGKeyTap: KeyTapPort, @unchecked Sendable {
         let flags = event.flags
         let modified = flags.contains(.maskCommand) || flags.contains(.maskControl)
             || flags.contains(.maskAlternate)
-        if modified {
-            // A chord is not text, and it is not a confirmation either. ⌘Space
-            // — the very gesture someone makes on noticing the wrong layout —
-            // used to arrive as a plain space: the word was "confirmed", a
-            // backspace was budgeted for a space that never reached the field,
-            // and the character to its left was eaten. ⌘S appended an "s". ⌘V
-            // changed the text underneath without saying what it now holds.
-            //
-            // `.chord` covers all of it: the word ends, nothing is confirmed,
-            // and the buffer stops describing a field it no longer matches.
-            //
-            // Its own case rather than `.navigation`, which this reported for
-            // years. The two are identical to the buffer and differ in exactly
-            // one place — a chord may have been the undo shortcut arriving, so
-            // `UndoRecord` forgives one, and a bare arrow may not have been, so
-            // it must not spend that forgiveness. Reporting both as one event
-            // handed the budget to ordinary typing.
-            handler?(.chord)
+        // The ordering is `TapEvent.classify`, pure so a test can ask it: a key
+        // held with ⌘, ⌥ or ⌃ is a chord unless it moves the caret or deletes
+        // backwards, ⌥Delete included. ⌘Space read as a plain space would
+        // confirm a word and budget a backspace for a space the field never got.
+        let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
+        if let classified = TapEvent.classify(keycode: code, modified: modified) {
+            handler?(classified)
             return
         }
 
-        switch Int(event.getIntegerValueField(.keyboardEventKeycode)) {
-        case kVK_Delete: handler?(.backspace)
-        case kVK_Space: handler?(.space)
-        case kVK_Return, kVK_ANSI_KeypadEnter: handler?(.newline)
-        case kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow,
-             kVK_Home, kVK_End, kVK_PageUp, kVK_PageDown, kVK_Escape, kVK_Tab:
-            handler?(.navigation)
-        default:
-            var length = 0
-            var characters = [UniChar](repeating: 0, count: 4)
-            event.keyboardGetUnicodeString(maxStringLength: 4, actualStringLength: &length,
-                                           unicodeString: &characters)
-            guard length > 0,
-                  let character = String(utf16CodeUnits: characters, count: length).first
-            else { return }
-            handler?(character.isLetter ? .character(character) : .punctuation(character))
-        }
+        var length = 0
+        var characters = [UniChar](repeating: 0, count: 4)
+        event.keyboardGetUnicodeString(maxStringLength: 4, actualStringLength: &length,
+                                       unicodeString: &characters)
+        guard length > 0,
+              let character = String(utf16CodeUnits: characters, count: length).first
+        else { return }
+        // **Not «is this a letter», but «is this key a letter anywhere».**
+        // `,` types `б` in Russian, `;` types `ж`, `[` types `х` — and
+        // punctuation confirms a word, so on a latin layout `cgfcb,j` would be
+        // cut at the comma.
+        //
+        // A Mac with only latin layouts installed answers false for every mark,
+        // and the comma goes on ending an English sentence's last word.
+        let letter = character.isLetter
+            || UCTranslation.letterKeys(installed: TISLayoutSources().installed())
+                .contains(UInt16(code))
+        handler?(letter ? .character(character) : .punctuation(character))
     }
 }
 
@@ -266,31 +281,75 @@ public final class CGKeyTap: KeyTapPort, @unchecked Sendable {
 public struct SynthesisTyping: TypingPort {
     public init() {}
 
+    /// **Every event is built before any of them is posted.**
+    ///
+    /// `CGEvent(keyboardEventSource:virtualKey:keyDown:)` is a failable
+    /// allocation that can answer nil on its own. Posted before the replacement
+    /// is built, the deletes could leave the word gone, nothing typed, and
+    /// `false` read by every caller as «the app refused, nothing happened» —
+    /// the partial retype `TypingPort.perform` promises never to make.
+    /// `SystemCommandKeys.press` in this file builds first for the same reason.
+    ///
+    /// **It does not make the plan atomic against the app**, and cannot: the
+    /// events go to the HID tap and whatever is in front may stop reading them
+    /// halfway. What it removes is the half that is this port's own doing.
     public func perform(_ plan: SwitchPlan) -> Bool {
-        guard let source = CGEventSource(stateID: .combinedSessionState) else { return false }
-        source.userData = helmEventMarker
+        guard let events = Self.events(for: plan) else { return false }
+        for event in events { event.post(tap: .cghidEventTap) }
+        return true
+    }
+
+    /// Every event for the plan, built and none posted; nil when any one could
+    /// not be built.
+    static func events(for plan: SwitchPlan) -> [CGEvent]? {
+        guard let source = helmEventSource() else { return nil }
+        return events(for: plan) { CGEvent(keyboardEventSource: source, virtualKey: $0, keyDown: $1) }
+    }
+
+    /// The building and the clearing, with the event factory a parameter so a test
+    /// can hand it events that carry the live modifier state.
+    static func events(for plan: SwitchPlan,
+                       make: (CGKeyCode, Bool) -> CGEvent?) -> [CGEvent]? {
+
+        var events: [CGEvent] = []
+        events.reserveCapacity(plan.backspaces * 2 + plan.insert.count * 2)
 
         for _ in 0..<plan.backspaces {
-            guard let down = CGEvent(keyboardEventSource: source,
-                                     virtualKey: CGKeyCode(kVK_Delete), keyDown: true),
-                  let up = CGEvent(keyboardEventSource: source,
-                                   virtualKey: CGKeyCode(kVK_Delete), keyDown: false)
-            else { return false }
-            down.post(tap: .cghidEventTap)
-            up.post(tap: .cghidEventTap)
+            guard let down = make(CGKeyCode(kVK_Delete), true),
+                  let up = make(CGKeyCode(kVK_Delete), false)
+            else { return nil }
+            // **Cleared, not inherited — this is the one that eats words.**
+            // `CGEventSource(stateID: .combinedSessionState)` carries the *live*
+            // modifier state, and the gesture is a tap of a modifier: if the
+            // person is still holding ⌥ when these go out, every one of them is
+            // ⌥Delete, which removes a whole word rather than a character, and
+            // a word beside the conversion disappears. ⌘ would be worse: a
+            // synthesised ⌘-letter is a menu command in whatever is in front.
+            //
+            // `SystemCommandKeys.press` in this file sets `.maskCommand` on purpose, which is
+            // what proves these are inherited rather than empty by default.
+            down.flags = []
+            up.flags = []
+            events.append(down)
+            events.append(up)
         }
 
         for character in plan.insert {
             var utf16 = Array(String(character).utf16)
-            guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
-            else { return false }
+            guard let down = make(0, true), let up = make(0, false)
+            else { return nil }
             down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
             up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
-            down.post(tap: .cghidEventTap)
-            up.post(tap: .cghidEventTap)
+            // The same reason, and the worse half: a held ⌘ turns each of these
+            // into a menu command in the app in front, and a held ⌥ can change
+            // what the key means before the unicode string is read.
+            down.flags = []
+            up.flags = []
+            events.append(down)
+            events.append(up)
         }
-        return true
+
+        return events
     }
 }
 
@@ -298,10 +357,15 @@ public struct SynthesisTyping: TypingPort {
 
 /// One place that reads the Text Input Sources list, because every other port
 /// here needs the same lookup — and so does the module's own menu-bar
-/// indicator, which is why this is public rather than internal. The indicator
-/// had grown its own copy of the list call, the layout filter and
-/// `string(_:_:)`, which is the drift this type exists to prevent.
+/// indicator, which is why this is public rather than internal.
 public enum InputSources {
+    /// The language tags the source declares, most specific first; empty when it names none.
+    public static func languages(of source: TISInputSource) -> [String] {
+        guard let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceLanguages)
+        else { return [] }
+        return (Unmanaged<CFArray>.fromOpaque(pointer).takeUnretainedValue() as? [String]) ?? []
+    }
+
     public static func all() -> [TISInputSource] {
         (TISCreateInputSourceList(nil, false)?.takeRetainedValue() as? [TISInputSource]) ?? []
     }
@@ -321,8 +385,58 @@ public enum InputSources {
         all().first { identifier(of: $0) == id }
     }
 
+    /// The layout the keyboard is on **now**.
+    ///
+    /// **Not `TISCopyCurrentKeyboardInputSource` first.** It answers out of
+    /// per-process state that HIToolbox refreshes as the process handles the
+    /// system's notification, and it can stop tracking: macOS switches layout
+    /// and the process reads the previous one until it restarts. The menu-bar
+    /// badge and the conversions share this reader, so both would freeze.
+    ///
+    /// A fresh `TISCreateInputSourceList` and the source that says it is
+    /// selected cannot go stale: the list is built on the call. It costs a list
+    /// walk, asked once per completed word rather than per keystroke.
+    ///
+    /// The cached call stays as the fallback, because with an input method in
+    /// front — Japanese, Chinese — no *keyboard layout* need report itself
+    /// selected, and an answer from the cache beats no answer at all. When the
+    /// two disagree the log says so once.
     public static func current() -> TISInputSource? {
-        TISCopyCurrentKeyboardInputSource()?.takeRetainedValue()
+        let cached = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue()
+        guard let live = selected() else { return cached }
+        if let cached, identifier(of: cached) != identifier(of: live) {
+            noteDisagreement()
+        }
+        return live
+    }
+
+    /// The enabled keyboard layout whose own `kTISPropertyInputSourceIsSelected`
+    /// is true, read off a list built on this call.
+    public static func selected() -> TISInputSource? {
+        keyboardLayouts().first { flag($0, kTISPropertyInputSourceIsSelected) == true }
+    }
+
+    /// Once per run, not once per word: a stale cache stays stale, so a line
+    /// every time somebody types would bury the log it belongs in. A lock and a
+    /// `Bool` rather than anything from `HelmRuntime` — nothing there does
+    /// «say it once», and one log guard is not shared plumbing.
+    private static let saidLock = NSLock()
+    nonisolated(unsafe) private static var said = false
+
+    private static func noteDisagreement() {
+        saidLock.lock()
+        let first = !said
+        said = true
+        saidLock.unlock()
+        guard first else { return }
+        HelmLog.shared.warn(LayoutEngine.moduleID,
+                            "macOS's cached current layout disagrees with the selected one — "
+                            + "reading the live list from here on")
+    }
+
+    private static func flag(_ source: TISInputSource, _ key: CFString!) -> Bool? {
+        guard let pointer = TISGetInputSourceProperty(source, key) else { return nil }
+        return CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(pointer).takeUnretainedValue())
     }
 
     public static func string(_ source: TISInputSource, _ key: CFString!) -> String? {
@@ -356,47 +470,39 @@ public struct TISLayoutSources: LayoutSourcePort {
 public struct UCTranslation: TranslationPort {
     public init() {}
 
+    /// The tables are this type's business; what a string becomes is
+    /// `KeyRemap`'s, where a test can reach it without a keyboard.
     public func translate(_ word: String, from: String, to: String) -> String? {
         guard let fromTable = Self.characterTable(from),
               let toTable = Self.characterTable(to) else { return nil }
-        var out = ""
-        for character in word {
-            // `Character(_:)` traps on a string that is not one grapheme, and
-            // uppercasing is not one-to-one: "ß".uppercased() is "SS". A crash
-            // inside a keyboard hook takes the whole app down, so the string
-            // form is appended as it comes.
-            guard let lower = character.lowercased().first,
-                  let code = fromTable.first(where: { $0.value == lower })?.key,
-                  let mapped = toTable[code] else { return nil }
-            out.append(character.isUppercase ? mapped.uppercased() : String(mapped))
-        }
-        return out
+        return KeyRemap.map(word, from: fromTable, to: toTable)
     }
 
     /// keyCode → the character it types, for the printable letter range.
     /// Cached: building it walks fifty keys through Carbon, and it changes only
     /// when the installed layouts do.
-    private static let cache = TableCache()
+    private static let cache = LockedMemo<String, [UInt16: Character]>()
 
-    private final class TableCache: @unchecked Sendable {
-        private let lock = NSLock()
-        private var tables: [String: [UInt16: Character]] = [:]
-
-        func table(_ sourceID: String, build: () -> [UInt16: Character]?) -> [UInt16: Character]? {
-            lock.lock()
-            if let cached = tables[sourceID] { lock.unlock(); return cached }
-            lock.unlock()
-            guard let built = build() else { return nil }
-            lock.lock(); tables[sourceID] = built; lock.unlock()
-            return built
-        }
+    /// Which keys type a letter in some installed layout.
+    ///
+    /// Built over the same cached tables the translation uses, and cached in
+    /// turn: the tap asks this on every keystroke, on the thread that must not
+    /// be busy. The keyboard type is in the key for the reason it is in the
+    /// table's.
+    static func letterKeys(installed: [String]) -> LetterKeys {
+        let id = installed.sorted().joined(separator: ",") + "#\(LMGetKbdType())"
+        return letterKeyCache.valueOrNothing(for: id) {
+            LetterKeys(tables: installed.compactMap { characterTable($0) })
+        } ?? LetterKeys(tables: [])
     }
+
+    private static let letterKeyCache = LockedMemo<String, LetterKeys>()
 
     private static func characterTable(_ sourceID: String) -> [UInt16: Character]? {
         // The keyboard type is baked into the table by `UCKeyTranslate`, so it
         // belongs in the key: plugging in an ISO keyboard where an ANSI one was
         // leaves every cached table describing the wrong hardware.
-        cache.table("\(sourceID)#\(LMGetKbdType())") { buildTable(sourceID) }
+        cache.valueOrNothing(for: "\(sourceID)#\(LMGetKbdType())") { buildTable(sourceID) }
     }
 
     private static func buildTable(_ sourceID: String) -> [UInt16: Character]? {
@@ -419,7 +525,16 @@ public struct UCTranslation: TranslationPort {
                                             &deadKeyState, 4, &length, &characters)
                 guard status == noErr, length > 0,
                       let character = String(utf16CodeUnits: characters, count: length).first,
-                      character.isLetter else { continue }
+                      // Not `isLetter`. A key is only «punctuation» in the
+                      // layout you happen to be holding: `,` types `б` in
+                      // Russian, `;` types `ж`, `[` types `х`. Letters only
+                      // would leave those letters with no key, in most
+                      // non-latin layouts.
+                      //
+                      // Whitespace stays out: a space is the same key in every
+                      // layout, and admitting it would let a word boundary
+                      // translate into a letter.
+                      !character.isWhitespace else { continue }
                 table[code] = character
             }
         }
@@ -447,11 +562,8 @@ public struct SystemSpell: SpellPort {
 
     /// "com.apple.keylayout.Russian" → "ru".
     private static func language(for sourceID: String) -> String? {
-        guard let source = InputSources.source(id: sourceID),
-              let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceLanguages)
-        else { return nil }
-        let languages = Unmanaged<CFArray>.fromOpaque(pointer).takeUnretainedValue() as? [String]
-        return languages?.first
+        guard let source = InputSources.source(id: sourceID) else { return nil }
+        return InputSources.languages(of: source).first
     }
 }
 
@@ -460,16 +572,13 @@ public struct SystemSpell: SpellPort {
 /// The system's own alert sound, not one of ours: it is already at the volume
 /// the user chose for such things, and it stops when they mute alerts.
 public struct SystemSound: SoundPort {
-    private let name: String
+    public init() {}
 
-    public init(name: String = "Tink") { self.name = name }
-
-    /// On the main thread, wherever it is called from. The engine reaches this
-    /// from the transport as well as from the tap, and AppKit is not a thing to
-    /// touch from whichever queue happened to deliver a command.
+    /// On the main thread, wherever it is called from: AppKit is not a thing to
+    /// touch from whichever queue a caller happens to be on.
     public func playSwitch() {
-        if Thread.isMainThread { NSSound(named: name)?.play(); return }
-        DispatchQueue.main.async { NSSound(named: self.name)?.play() }
+        if Thread.isMainThread { NSSound(named: "Tink")?.play(); return }
+        DispatchQueue.main.async { NSSound(named: "Tink")?.play() }
     }
 }
 
@@ -491,69 +600,106 @@ public struct AXSecureContext: SecureContextPort {
         return (role as? String) == "AXSecureTextField"
     }
 
-    /// Through the snapshot, never straight to AppKit.
-    ///
-    /// This used to be `NSWorkspace.shared.frontmostApplication` on whatever
-    /// thread asked. That survived while every caller was the tap's own
-    /// main-thread callback, and stopped surviving the moment the gesture moved
-    /// to a background queue — `NSWorkspace` off the main thread does not go
-    /// stale, it takes the process down (ARCHITECTURE.md § Running applications).
+    /// Through the snapshot, never straight to AppKit: the gesture asks from a
+    /// background queue, and `NSWorkspace` off the main thread takes the process
+    /// down (Architecture/RunningOtherPrograms.md § Running applications).
     public func frontmostBundleID() -> String { FrontmostApp.shared.bundleID() }
 }
 
 // MARK: - Selection
 
-/// The selected text, through the accessibility tree where the app answers and
-/// through the clipboard where it does not.
+/// The selected text, through the accessibility tree; written back through the
+/// tree where the app answers and through the clipboard where it does not.
 ///
-/// Two routes because neither covers the machine. `AXSelectedText` is exact,
-/// instantaneous and leaves nothing behind — and a great many apps do not
-/// implement it: Electron ones, most web views, some of Apple's own. The
-/// fallback is ⌘C: it works nearly everywhere and it costs the clipboard, so it
-/// is second and it puts back what it borrowed.
+/// Reading has one route. `AXSelectedText` is exact, instantaneous and leaves
+/// nothing behind, and an app whose tree says nothing is treated as having no
+/// selection. Writing keeps its fallback: the tree first, and ⌘V where the app
+/// refuses.
 public struct AXSelection: SelectionPort {
-    public init() {}
+    private let pasteboard: any PasteboardPort
+    private let focus: any FocusedTextPort
+    private let keys: any CommandKeyPort
 
-    public func selectedText() -> String? {
-        if let text = axSelection(), !text.isEmpty { return text }
-        return copySelection()
+    public init() {
+        self.init(pasteboard: SystemPasteboard(), focus: SystemFocusedText(), keys: SystemCommandKeys())
+    }
+
+    init(pasteboard: any PasteboardPort, focus: any FocusedTextPort, keys: any CommandKeyPort) {
+        self.pasteboard = pasteboard
+        self.focus = focus
+        self.keys = keys
     }
 
     public func selectedTextWithoutClipboard() -> String? {
-        guard let text = axSelection(), !text.isEmpty else { return nil }
+        guard let text = focus.selectedText(), !text.isEmpty else { return nil }
         return text
     }
 
     public func replaceSelection(with text: String) -> Bool {
-        if setAXSelection(text) { return true }
+        if focus.setSelectedText(text) { return true }
         // The paste route borrows the clipboard and can only give back a
         // string. Anything else on it — an image, RTF, a promised file — does
-        // not survive the round trip. That was contained by the shortcuts
-        // reaching this path being unbound; they are not any more, so the
-        // containment is a rule now: if the clipboard holds something Helm
+        // not survive the round trip, so if the clipboard holds something Helm
         // cannot put back, do not touch it.
         //
         // Declining is a correct outcome. The caller reports it, and the
         // person still has both their selection and their clipboard.
-        let held = NSPasteboard.general.types?.map(\.rawValue) ?? []
+        let held = pasteboard.types
         guard PasteboardSafety.canBorrow(types: held) else {
-            HelmLog.shared.warn("layout",
+            HelmLog.shared.warn(LayoutEngine.moduleID,
                                 "selection left alone: the clipboard holds \(held.count) type(s) " +
                                 "that would not survive being borrowed")
             return false
         }
         // Read before pasting, so the paste route has something to compare
         // against and can tell whether the app took it.
-        let before = axSelection()
+        let before = focus.selectedText()
         return pasteSelection(text, replacing: before)
     }
 
-    // MARK: The exact route
+    // MARK: The clipboard route
 
-    private func focusedElement() -> AXUIElement? { systemFocusedElement() }
+    /// Returns whether the app took the text, as far as this route can tell.
+    ///
+    /// In an app where ⌘V is not paste — a terminal, a game, a modal that
+    /// swallows it — an unconditional `true` reports a change that never
+    /// happened. There is no receipt for a synthesised keystroke, so what is
+    /// checked is whether the selection moved: if the tree still reports
+    /// exactly what was selected before, nothing replaced it.
+    private func pasteSelection(_ text: String, replacing previous: String?) -> Bool {
+        let saved = pasteboard.string()
+        pasteboard.clear()
+        pasteboard.setString(text)
+        keys.press(UInt16(kVK_ANSI_V))
+        // Long enough for the paste to have been read, short enough not to be
+        // felt. Restoring too early puts the old text back before the app has
+        // taken the new one, and the person pastes their own clipboard.
+        usleep(120_000)
+        restore(saved)
+        // Unreadable tree: no evidence either way, so do not claim failure on a
+        // paste that probably worked.
+        guard let now = focus.selectedText() else { return true }
+        return now != previous
+    }
 
-    private func axSelection() -> String? {
-        guard let element = focusedElement() else { return nil }
+    private func restore(_ saved: String?) {
+        pasteboard.clear()
+        if let saved { pasteboard.setString(saved) }
+    }
+}
+
+/// The general pasteboard, as `AXSelection`'s clipboard route uses it.
+struct SystemPasteboard: PasteboardPort {
+    var types: [String] { NSPasteboard.general.types?.map(\.rawValue) ?? [] }
+    func string() -> String? { NSPasteboard.general.string(forType: .string) }
+    func clear() { NSPasteboard.general.clearContents() }
+    func setString(_ text: String) { NSPasteboard.general.setString(text, forType: .string) }
+}
+
+/// The focused element's selected text, through the accessibility tree.
+struct SystemFocusedText: FocusedTextPort {
+    func selectedText() -> String? {
+        guard let element = systemFocusedElement() else { return nil }
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString,
                                             &value) == .success,
@@ -562,100 +708,19 @@ public struct AXSelection: SelectionPort {
         return text
     }
 
-    private func setAXSelection(_ text: String) -> Bool {
-        guard let element = focusedElement() else { return false }
+    func setSelectedText(_ text: String) -> Bool {
+        guard let element = systemFocusedElement() else { return false }
         return AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString,
                                             text as CFTypeRef) == .success
     }
+}
 
-    // MARK: The clipboard route
-
-    /// ⌘C, read, and put back what was there.
-    ///
-    /// The restore is not politeness: somebody's clipboard is theirs, and a
-    /// shortcut that quietly eats it is a shortcut people stop using. The
-    /// change count is what tells us the copy actually happened — a selection
-    /// of nothing leaves the pasteboard untouched, and reading it then would
-    /// return whatever was already on it and transliterate *that*.
-    private func copySelection() -> String? {
-        let pasteboard = NSPasteboard.general
-        // The same guard the paste route has, on the route that reads.
-        //
-        // `restore` puts back a *string*, so a clipboard holding an image, RTF
-        // or a promised file comes back as plain text or as nothing — which is
-        // the harm `PasteboardSafety` exists to prevent, and it was checked
-        // only where Helm writes. The ⌘C below destroys just as thoroughly, and
-        // this is the route `fix()` reaches for a selection the accessibility
-        // API will not answer for, which is most Electron apps and web views.
-        let held = pasteboard.types?.map(\.rawValue) ?? []
-        guard PasteboardSafety.canBorrow(types: held) else {
-            HelmLog.shared.warn("layout",
-                                "selection left alone: the clipboard holds \(held.count) " +
-                                "type(s) that would not survive being borrowed")
-            return nil
-        }
-        let saved = pasteboard.string(forType: .string)
-        let before = pasteboard.changeCount
-
-        send(key: CGKeyCode(kVK_ANSI_C))
-        guard waitForChange(from: before) else {
-            restore(saved)
-            return nil
-        }
-        let copied = pasteboard.string(forType: .string)
-        restore(saved)
-        return copied
-    }
-
-    /// Returns whether the app took the text, as far as this route can tell.
-    ///
-    /// It used to return `true` always. In an app where ⌘V is not paste — a
-    /// terminal, a game, a modal that swallows it — Helm clobbered the
-    /// clipboard, restored it, played the success sound and reported a change
-    /// that never happened. There is no receipt for a synthesised keystroke, so
-    /// what is checked is the one thing that can be: whether the app read the
-    /// pasteboard at all. `changeCount` does not move on a read, but the
-    /// selection does — if the tree still reports exactly what was selected
-    /// before, nothing replaced it.
-    private func pasteSelection(_ text: String, replacing previous: String?) -> Bool {
-        let pasteboard = NSPasteboard.general
-        let saved = pasteboard.string(forType: .string)
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        send(key: CGKeyCode(kVK_ANSI_V))
-        // Long enough for the paste to have been read, short enough not to be
-        // felt. Restoring too early puts the old text back before the app has
-        // taken the new one, and the person pastes their own clipboard.
-        usleep(120_000)
-        restore(saved)
-        // Unreadable tree: no evidence either way, so do not claim failure on a
-        // paste that probably worked. Claiming success is the bug being fixed;
-        // claiming failure here would only trade it for the opposite one.
-        guard let now = axSelection() else { return true }
-        return now != previous
-    }
-
-    private func restore(_ saved: String?) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        if let saved { pasteboard.setString(saved, forType: .string) }
-    }
-
-    /// Polled rather than slept: a fast app answers in a few milliseconds and a
-    /// slow one gets its 200, instead of everyone waiting for the slow one.
-    private func waitForChange(from before: Int) -> Bool {
-        for _ in 0..<20 {
-            usleep(10_000)
-            if NSPasteboard.general.changeCount != before { return true }
-        }
-        return false
-    }
-
-    private func send(key: CGKeyCode) {
-        guard let source = CGEventSource(stateID: .combinedSessionState) else { return }
-        source.userData = helmEventMarker
-        guard let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false)
+/// ⌘ plus one key, posted with Helm's marker.
+struct SystemCommandKeys: CommandKeyPort {
+    func press(_ key: UInt16) {
+        guard let source = helmEventSource(),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(key), keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(key), keyDown: false)
         else { return }
         down.flags = .maskCommand
         up.flags = .maskCommand
@@ -666,18 +731,74 @@ public struct AXSelection: SelectionPort {
 
 /// Whatever has keyboard focus anywhere on the system.
 ///
-/// Written twice, and only one copy checked the type ID before bitcasting. The
-/// check matters and the comment beside it said why: a `CFTypeRef` that is an
-/// `AXUIElement` is one, a conditional cast of a CF type is what Swift 6 will
-/// not do, and a trapping cast on the keystroke path would take the app down
-/// mid-sentence. The selection path bitcast whatever it got. One reader now,
-/// with the check, which is a guard the selection path gains.
+/// The type ID is checked before the bitcast: a conditional cast of a CF type
+/// is what Swift 6 will not do, and a trapping cast on the keystroke path
+/// would take the app down mid-sentence.
 private func systemFocusedElement() -> AXUIElement? {
+    let system = AXUIElementCreateSystemWide()
+    // **A second is the ceiling.** This is the one AX read on the keystroke
+    // path: `AXSecureContext.isSecure` goes through it, `emitState` calls that,
+    // and `emitState` runs from the tap's own callback — on main, where macOS
+    // kills a callback that takes too long (`TapDisabled`). The system-wide
+    // element's default messaging timeout is the global one, and a frozen app
+    // in front would have Helm wait it out with the keyboard in its hands.
+    //
+    // A refusal here is the safe direction: no focused element reads as «not a
+    // secure field», and the cheap `IsSecureEventInputEnabled` check that runs
+    // first is the one that catches the login window.
+    AXUIElementSetMessagingTimeout(system, 1)
     var focused: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(),
+    guard AXUIElementCopyAttributeValue(system,
                                         kAXFocusedUIElementAttribute as CFString,
                                         &focused) == .success,
           let element = focused, CFGetTypeID(element) == AXUIElementGetTypeID()
     else { return nil }
-    return unsafeBitCast(element, to: AXUIElement.self)
+    return unsafeDowncast(element, to: AXUIElement.self)
+}
+
+// MARK: - AppActivation
+
+/// `AppActivationPort` on the notification centre and `FrontmostApp`.
+///
+/// The frontmost watch goes through `FrontmostApp` rather than an `NSWorkspace`
+/// observer of its own: that type is the app's single observer of the
+/// activation notice and exists because `NSWorkspace` is main-thread-only.
+///
+/// Tokens are dropped before new ones are taken, not overwritten:
+/// `FrontmostApp.shared` is a process-wide singleton whose watchers are never
+/// pruned, so two starts in a row would leave the first registered, and
+/// unstoppable once its token was lost. A block observer does not remove
+/// itself either, and switching the module off and on would stack another each
+/// time. `deinit` takes them back too.
+public final class AppActivation: AppActivationPort, @unchecked Sendable {
+    private let lock = NSLock()
+    private var activeObserver: NSObjectProtocol?
+    private var frontmostWatch: UUID?
+
+    public init() {}
+
+    deinit { stopObserving() }
+
+    public func startObserving(helmBecameActive: @escaping @Sendable () -> Void,
+                               frontmostChanged: @escaping @Sendable (String) -> Void) {
+        stopObserving()
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { _ in helmBecameActive() }
+        let watch = FrontmostApp.shared.onChange(frontmostChanged)
+        lock.lock()
+        activeObserver = observer
+        frontmostWatch = watch
+        lock.unlock()
+    }
+
+    public func stopObserving() {
+        lock.lock()
+        let observer = activeObserver, watch = frontmostWatch
+        activeObserver = nil
+        frontmostWatch = nil
+        lock.unlock()
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        if let watch { FrontmostApp.shared.stopWatching(watch) }
+    }
 }

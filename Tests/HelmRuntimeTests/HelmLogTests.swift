@@ -1,26 +1,51 @@
 import XCTest
+import HelmTestSupport
 @testable import HelmRuntime
 
+/// A dev build logs whatever a beta sharing its settings domain saved.
 final class LogPolicyTests: XCTestCase {
     func testDevBuildsLogByDefault() {
-        XCTAssertTrue(LogPolicy.isEnabled(version: "0.7.0-dev.2", override: nil))
-        XCTAssertTrue(LogPolicy.isEnabled(version: "1.0.0-dev", override: nil))
+        XCTAssertTrue(LogPolicy.isEnabled(isDev: true, override: nil))
+        XCTAssertTrue(LogPolicy.isEnabled(isDev: true, override: nil))
     }
 
     func testStableBuildsStaySilentUnlessAskedTo() {
-        XCTAssertFalse(LogPolicy.isEnabled(version: "0.7.0", override: nil))
-        XCTAssertTrue(LogPolicy.isEnabled(version: "0.7.0", override: true))
-        // An explicit opt-out wins even on a dev build.
-        XCTAssertFalse(LogPolicy.isEnabled(version: "0.7.0-dev.2", override: false))
+        XCTAssertFalse(LogPolicy.isEnabled(isDev: false, override: nil))
+        XCTAssertTrue(LogPolicy.isEnabled(isDev: false, override: true))
+        XCTAssertFalse(LogPolicy.isEnabled(isDev: false, override: false))
+    }
+
+    /// The page greys the switch on a dev build, so a «off» saved by the beta
+    /// that shares the settings domain must not silence it with no way back.
+    func testADevBuildLogsWhateverWasSaved() {
+        XCTAssertTrue(LogPolicy.isEnabled(isDev: true, override: false))
+        XCTAssertTrue(LogPolicy.isEnabled(isDev: true, override: true))
     }
 }
 
+/// `start` takes the build's answer instead of reading the bundle, so a start
+/// that ignored it (and asked `Bundle.main`, which a test is never DEV in) is red.
+final class StartFollowsTheBuildItIsToldTests: XCTestCase {
+    func testADevBuildWritesItsStartLineAndAStableOneStaysSilent() {
+        let dev = HelmLog(seedFiles: [])
+        dev.start(version: "0.0.0", override: nil, isDev: true)
+        XCTAssertEqual(dev.recentEntries().count, 1, "a DEV build told so wrote no start line")
+
+        let stable = HelmLog(seedFiles: [])
+        stable.start(version: "0.0.0", override: nil, isDev: false)
+        XCTAssertEqual(stable.recentEntries().count, 0, "a build told it is not DEV logged unasked")
+    }
+}
+
+/// The one-line-per-event spelling `LogSeed` and «Copy log» read back, and the
+/// only test that flattening a newline is asserted: the Copy-log defect named at
+/// `LogLine.line`.
 final class LogLineTests: XCTestCase {
     private let stamp = Date(timeIntervalSince1970: 1_700_000_000)
 
     func testLineCarriesTimeLevelCategoryAndMessage() {
-        let line = LogLine.format(date: stamp, level: .error, category: "vpn",
-                                  message: "connect failed", timeZone: TimeZone(identifier: "UTC")!)
+        let line = LogLine.line(LogEntry(date: stamp, level: .error, category: "vpn", message: "connect failed"),
+                            timeZone: TimeZone(identifier: "UTC")!)
         XCTAssertTrue(line.hasSuffix("[error] [vpn] connect failed"), line)
         XCTAssertTrue(line.hasPrefix("2023-11-14 22:13:20"), line)
         XCTAssertFalse(line.contains("\n"))
@@ -28,9 +53,60 @@ final class LogLineTests: XCTestCase {
 
     /// Newlines would break one-line-per-event parsing when reading the file.
     func testMultilineMessagesAreFlattened() {
-        let line = LogLine.format(date: stamp, level: .info, category: "brew",
-                                  message: "line one\nline two", timeZone: TimeZone(identifier: "UTC")!)
+        let line = LogLine.line(LogEntry(date: stamp, level: .info, category: "brew", message: "line one\nline two"),
+                            timeZone: TimeZone(identifier: "UTC")!)
         XCTAssertTrue(line.hasSuffix("line one ⏎ line two"), line)
+    }
+}
+
+/// The log file is as private as its 0700 folder (Architecture/DiagnosticsLog.md § Diagnostics log).
+///
+/// Two halves, because a file gets its mode from whoever created it: `append`
+/// creates through `PrivateFile`, and a file an earlier build created keeps its
+/// mode for as long as it is appended to, so launch tightens what it finds.
+final class TheLogFileIsAsPrivateAsItsFolderTests: XCTestCase {
+
+    override func tearDown() {
+        HelmLog.shared.setEnabled(false)
+        HelmLog.shared.clearTail()
+        super.tearDown()
+    }
+
+    /// A file this app writes itself. The destination is the test folder — the
+    /// rule for that is `LogDestination`, and `TheSuiteDoesNotWriteTheUsersLog`
+    /// holds it.
+    func testALineWrittenIntoAFreshLogLeavesItPrivate() throws {
+        try? FileManager.default.removeItem(at: HelmLog.fileURL)
+        HelmLog.shared.setEnabled(true)
+
+        HelmLog.shared.info("app", "a line \(UUID().uuidString)")
+        _ = HelmLog.shared.recentEntries()   // drains the write queue
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: HelmLog.fileURL.path),
+                      "nothing was written, so the mode below is nobody's")
+        XCTAssertEqual(try mode(of: HelmLog.fileURL), 0o600)
+    }
+
+    /// And one an older build left behind. `start` is what the app calls at
+    /// launch; the marker is written first because the pre-redaction purge sits
+    /// in the same method and would otherwise delete the fixture rather than
+    /// tighten it.
+    func testLaunchTightensALogAnEarlierBuildLeftReadableToEverybody() throws {
+        let fm = FileManager.default
+        XCTAssertTrue(PrivateFile.directory(at: HelmLog.directory))
+        fm.createFile(atPath: HelmLog.resetMarkerURL.path, contents: Data())
+        try? fm.removeItem(at: HelmLog.fileURL)
+        fm.createFile(atPath: HelmLog.fileURL.path, contents: Data("old line\n".utf8),
+                      attributes: [.posixPermissions: 0o644])
+        XCTAssertEqual(try mode(of: HelmLog.fileURL), 0o644,
+                       "the fixture is already private, so nothing below is a test")
+
+        HelmLog.shared.start(version: "0.0.0", override: false, isDev: AppBuild.isDev)
+        _ = HelmLog.shared.recentEntries()   // drains the queue the hardening is on
+
+        XCTAssertEqual(try mode(of: HelmLog.fileURL), 0o600,
+                       "a log an earlier build created stays readable by every account on "
+                       + "the Mac for as long as it is appended to")
     }
 }
 

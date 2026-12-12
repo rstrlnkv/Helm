@@ -2,7 +2,7 @@ import XCTest
 import HelmTestSupport
 @testable import Module_Disk_Engine
 
-/// Against a real fixture tree in tmp — the bulk-attribute walk has too many
+/// Against a real fixture tree in tmp: the bulk-attribute walk has too many
 /// byte-layout edge cases to trust without touching an actual filesystem.
 final class DiskScannerTests: XCTestCase {
     private var fixture: URL!
@@ -40,19 +40,12 @@ final class DiskScannerTests: XCTestCase {
         XCTAssertNil(tree.children.first { $0.name == "link" })
     }
 
-    func testCancelReturnsNil() throws {
-        let scanner = DiskScanner(foldThreshold: 0)
-        scanner.cancel()
-        XCTAssertNil(scanner.scan(root: fixture.path))
-    }
-
     func testProgressReportsArrive() throws {
-        final class Box: @unchecked Sendable { var last: ScanProgress? }
-        let box = Box()
-        _ = DiskScanner(foldThreshold: 0).scan(root: fixture.path) { box.last = $0 }
-        let last = try XCTUnwrap(box.last)
-        XCTAssertEqual(last.filesSeen, 3)
-        XCTAssertGreaterThanOrEqual(last.bytesSeen, 210_000)
+        let box = Locked<ScanTick?>(nil)
+        let tree = try XCTUnwrap(DiskScanner(foldThreshold: 0).scan(root: fixture.path) { box.value = $0 })
+        let last = try XCTUnwrap(box.value)
+        XCTAssertEqual(last.files, 3)
+        XCTAssertGreaterThanOrEqual(tree.bytes, 210_000)
     }
 
     /// MODTIME sits between OBJTYPE and FILEID in attribute-bit order; a
@@ -71,8 +64,8 @@ final class DiskScannerTests: XCTestCase {
         XCTAssertEqual(node.bytes > 0, true)
     }
 
-    /// The skip set must actually prevent descent — the firmlink fix depends
-    /// on it, and a path-formatting slip made it silently inert once already.
+    /// The skip set must actually prevent descent: the firmlink skip depends on
+    /// it, and a path-formatting slip makes it silently inert.
     func testSkippedDirectoriesAreNotWalked() throws {
         let root = scratchDirectory("skip")
         let kept = root.appendingPathComponent("kept")

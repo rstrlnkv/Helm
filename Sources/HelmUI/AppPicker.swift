@@ -17,17 +17,13 @@ public enum AppInfo {
         init(name: String, icon: NSImage) { self.name = name; self.icon = icon }
     }
 
-    /// LaunchServices for the path, `FileManager` for the display name and
-    /// `NSWorkspace` for the icon — three trips to the system, about 0.14 ms
-    /// together, and `HelmAppRuleRow` asks for them in its **initialiser**.
-    /// Three modules draw lists of those rows, so every filter keystroke and
-    /// every scroll paid for the whole visible list again.
+    /// Three trips to the system (LaunchServices, `FileManager`, `NSWorkspace`),
+    /// and `HelmAppRuleRow` asks in its initialiser, so without a memo every
+    /// filter keystroke and scroll would pay for the visible list again.
     ///
-    /// Nothing invalidates it: an app renamed or moved while Helm is running
-    /// keeps the name and icon it had until the next launch. That is the answer
-    /// this app has always given — the Uninstaller's own icon memo has never
-    /// invalidated either — and the price of the alternative is watching
-    /// LaunchServices for a change nobody has reported noticing.
+    /// Nothing invalidates it: an app renamed or moved while Helm runs keeps its
+    /// old name and icon until the next launch, as with `AppInfo.icon(forFile:)`.
+    /// Watching LaunchServices is the price of the alternative.
     nonisolated(unsafe) private static let resolved = NSCache<NSString, Resolved>()
 
     public static func resolve(_ bundleID: String) -> (name: String, icon: NSImage) {
@@ -43,6 +39,31 @@ public enum AppInfo {
         }
         resolved.setObject(answer, forKey: bundleID as NSString)
         return (answer.name, answer.icon)
+    }
+
+    /// Bundle ids in the order the names they draw would be read.
+    ///
+    /// A list stored by key and read by name: sorting bundle ids puts Safari,
+    /// Zed, Firefox in an order with no rule in it. Shared, so two pages cannot
+    /// drift.
+    ///
+    /// `localizedStandardCompare` is the Finder's own comparison — case
+    /// insensitive, and a run of digits read as a number, so «Ableton 9» comes
+    /// before «Ableton 10». The id breaks a tie, because two apps can carry one
+    /// name and a list that reshuffles under the pointer is not sorted.
+    ///
+    /// Each id is resolved **once** rather than at every comparison a sort
+    /// makes, which is the same question asked per pair instead of per item.
+    public static func sortedByName(_ bundleIDs: some Sequence<String>) -> [String] {
+        bundleIDs.map { (id: $0, name: resolve($0).name) }
+            .sorted { left, right in
+                switch left.name.localizedStandardCompare(right.name) {
+                case .orderedAscending: return true
+                case .orderedDescending: return false
+                case .orderedSame: return left.id < right.id
+                }
+            }
+            .map(\.id)
     }
 
     /// The icon of a bundle whose **path** is what the caller has.
@@ -66,14 +87,29 @@ public enum AppInfo {
 /// Present an open-panel to pick one or more apps; returns their bundle IDs.
 public enum AppPicker {
     @MainActor public static func choose() -> [String] {
+        chooseApps().map(\.bundleID)
+    }
+
+    /// The same panel, with **where each chosen app is** as well as what it calls
+    /// itself.
+    ///
+    /// A bundle identifier is a string in a plist anybody can write, so a caller
+    /// that wants to bind a rule to the app a person actually pointed at needs the
+    /// path: `CodeIdentity.of(bundleAt:)` reads the signature there, and the choice
+    /// in front of a file dialog is the only moment that path is somebody's
+    /// deliberate answer. VPN's rules record it; the two callers that watch apps
+    /// without acting on their behalf still take `choose()`.
+    @MainActor public static func chooseApps() -> [(bundleID: String, url: URL)] {
         let panel = NSOpenPanel()
-        panel.title = L("Choose apps")
+        panel.title = L(.chooseApps)
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
         panel.allowedContentTypes = [.application]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         guard panel.runModal() == .OK else { return [] }
-        return panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier }
+        return panel.urls.compactMap { url in
+            Bundle(url: url)?.bundleIdentifier.map { (bundleID: $0, url: url) }
+        }
     }
 }

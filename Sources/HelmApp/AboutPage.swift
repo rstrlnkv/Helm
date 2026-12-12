@@ -2,87 +2,48 @@ import AppKit
 import SwiftUI
 import HelmRuntime
 import HelmUI
+import HelmAppStrings
 
 /// What colour each update channel is, decided once.
 ///
-/// The page names each channel twice — the badge on the wordmark says which
-/// build this is, the picker says which one to follow — and they used to
-/// disagree: the badge drew a dev build blue and a beta build orange. Two
-/// controls fifty points apart, saying the same word in different colours,
-/// each right on its own.
+/// The page names each channel twice (the badge on the wordmark says which
+/// build this is, the picker says which one to follow), and the two must say
+/// the same word in the same colour.
 ///
 /// Orange is `HelmSignal.warning` because that is what it means: this channel
 /// ships rough edges on purpose. Beta is the accent, which is what macOS uses
 /// for "the one that is chosen" everywhere else.
-///
-/// Internal rather than `private` for the reason `AboutHelmView` is: nothing
-/// outside `HelmApp` names it, and `ChannelInkTests` measures it.
-enum ChannelInk {
+private enum ChannelInk {
     static func fill(_ channel: UpdateCheck.Channel) -> Color {
         switch channel {
-        case .beta: return .accentColor
+        case .stable, .beta: return .accentColor
         case .dev: return HelmSignal.warning
         }
     }
 
-    /// What the chosen pill is filled with, and what its label is set in.
+    /// What the chosen pill is filled with.
     ///
-    /// Not the knocked-out white on a saturated capsule the panel's size chips
-    /// use, because that was measured here and it does not hold up: white on
-    /// the accent is **4.02:1** in both appearances and white on the warning
-    /// orange is **2.23:1** in dark, against the 4.5:1 floor `HelmSignal` was
-    /// solved for. So this follows `HelmBadge`'s rule instead — the tint
-    /// colours the fill and nothing else, and the lettering stays the text
-    /// colour, which cannot be got wrong.
-    ///
-    /// The wash is opaque and blended **inside** the appearance rather than
-    /// drawn as `tint.opacity(0.22)`: `NSColor(Color)` returns a dynamic
-    /// colour, so a blend made one line outside the block resolves against
-    /// whatever appearance happens to be current — the same trap
-    /// `HelmMetricStrip` documents. It also means the fill is a colour that can
-    /// be measured, rather than one that depends on what it lands on.
+    /// The wash is `HelmSurface.chosenWash`: opaque, blended inside the appearance.
     static func chosenFill(_ channel: UpdateCheck.Channel) -> Color {
         switch channel {
-        case .beta: return betaWash
+        case .stable, .beta: return betaWash
         case .dev: return devWash
         }
     }
 
-    /// The lettering on a chosen pill, which is the text colour whatever the
-    /// channel — the wash is what tells the two apart, and a label that changed
-    /// colour as well would be the pill deciding its own contrast.
-    static let chosenLabel = Color.primary
-
-    /// Stored, not built per call: `chosenFill` is read inside the view body
-    /// for every pill on every redraw, and each call would otherwise allocate a
-    /// colour and a provider closure. AppKit resolves the provider lazily per
-    /// appearance either way.
-    private static let betaWash = wash(fill(.beta))
-    private static let devWash = wash(fill(.dev))
-
-    private static func wash(_ tint: Color) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            var out = NSColor.windowBackgroundColor
-            appearance.performAsCurrentDrawingAppearance {
-                guard let ink = NSColor(tint).usingColorSpace(.sRGB),
-                      let base = NSColor.windowBackgroundColor.usingColorSpace(.sRGB),
-                      let blended = base.blended(withFraction: 0.22, of: ink)
-                else { return }
-                out = blended
-            }
-            return out
-        })
-    }
+    /// Stored, not built per call: the reason is on `HelmSurface.chosenWash`.
+    private static let betaWash = HelmSurface.chosenWash(fill(.beta))
+    private static let devWash = HelmSurface.chosenWash(fill(.dev))
 }
 
 /// The About page: what this build is, which channel it follows, and what
-/// changed. `HelmBezel` and `WhatsNewView` below are its own and stay private.
+/// changed. `WhatsNewView` below is its own and stays private.
 ///
 /// Internal rather than `private` because the router that chooses it lives in
 /// `SettingsWindow.swift`, and nothing outside `HelmApp` names it.
 struct AboutHelmView: View {
+    @ObservedObject var devGeometry: DevWindowGeometry
     @State private var showWhatsNew = false
-    @State private var channel = UpdateService.channel
     @ObservedObject private var updater = UpdateService.shared
 
     private var shortVersion: String {
@@ -94,26 +55,26 @@ struct AboutHelmView: View {
     private var moduleCount: Int { ModuleRegistry.all.count }
 
     var body: some View {
-        // A ScrollView because the page grows by ~50 pt when an update is
-        // available — a full-width prominent button — and it already measured
-        // 617 pt against the 540 pt minimum window. It overflowed at the
-        // default size precisely in the state that matters, dropping the
-        // Update button off the bottom.
+        // A ScrollView because the page grows when an update is available (a
+        // full-width prominent button) and is taller than the minimum window:
+        // without it the Update button would drop off the bottom.
         ScrollView {
             VStack(spacing: 0) {
-            Spacer(minLength: 12)
+            Spacer(minLength: HelmSpace.s5)
             hero
-            Spacer(minLength: 22).frame(maxHeight: 30)
+            Spacer(minLength: HelmSpace.s6).frame(maxHeight: HelmSpace.s7)
             instrumentRow
-                .padding(.bottom, 10)
-            // 10, the same gap the strip above it takes. Down the page the
-            // gaps were 22, 10, 20, 14, 24 — the author card glued to the
-            // strip above and adrift from the update card below, which is one
-            // card reading as two different distances from its neighbours.
+                .padding(.bottom, HelmSpace.s5)
+            if devGeometry.isUnlocked {
+                DevWindowGeometrySection(geometry: devGeometry)
+                    .padding(.bottom, HelmSpace.s5)
+            }
+            // The same gap the strip above it takes, so the author card sits
+            // at one distance from both neighbours.
             authorRow
-                .padding(.bottom, 10)
-            updateCard
-            HStack(spacing: 10) {
+                .padding(.bottom, HelmSpace.s5)
+            AboutUpdateCard(updater: updater)
+            HStack(spacing: HelmSpace.s5) {
                 Button {
                     showWhatsNew = true
                 } label: {
@@ -130,25 +91,27 @@ struct AboutHelmView: View {
                 }
             }
             .controlSize(.large)
-            .padding(.top, 14)
-            Spacer(minLength: 18)
-            // The flag credit was the second line here, and the comment above
-            // it named CC BY 4.0 — the licence of the EmojiOne set that was
-            // dropped, not of the flag-icons artwork that replaced it. MIT
-            // asks for its notice to *accompany* the copy, and `NOTICE.md`
-            // ships inside the bundle carrying the copyright and the full
-            // permission text. `NoticeShipsWithTheAppTests` is what keeps it
-            // there now that nothing on screen would show its absence.
+            .padding(.top, HelmSpace.s5)
+            Spacer(minLength: HelmSpace.s6)
+            // The flag-icons artwork is MIT, which asks for its notice to
+            // accompany the copy: `NOTICE.md` ships inside the bundle, and
+            // `NoticeShipsWithTheAppTests` keeps it there, since nothing on
+            // screen would show its absence.
             Text("© 2026 Helm · GPL-3.0")
-                .padding(.top, 6)
-                .font(.caption2)
+                .padding(.top, HelmSpace.s3)
+                .font(HelmText.smallPrint)
                 .foregroundStyle(HelmText.faint)
         }
             .frame(width: Self.column)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 24)
+            .padding(.vertical, HelmSpace.s7)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // The name of the page this one is a tab of, for the window's title;
+        // without it `SettingsWindow.applyTitle(_:)` falls back to the
+        // window's own name. A no-op where the card does not draw the header
+        // (`helmHeaderInCard` false).
+        .helmPageBar(title: AppStr.settingsPane)
         .sheet(isPresented: $showWhatsNew) {
             WhatsNewView(onClose: { showWhatsNew = false })
         }
@@ -159,117 +122,45 @@ struct AboutHelmView: View {
     // MARK: - Hero
 
     private var hero: some View {
-        VStack(spacing: 12) {
-            ZStack {
-                // No halo behind the mark: `HelmAppMark` casts its own shadow,
-                // and a radial gradient on top of it was a second light source
-                // with a visible rim where its ramp ended.
-                // The bezel turns only while a check is running: motion here
-                // means work, not decoration.
-                HelmBezel(active: updater.checking)
-                    .frame(width: 172, height: 172)
-                HelmAppMark(size: 92)
-            }
-            .frame(height: 186)
-            VStack(spacing: 5) {
-                // The badges hang off the wordmark instead of sharing a row
-                // with it. In an HStack the pair is centred together, so the
-                // name sat left of centre by half the badges' width — under a
-                // mark and above a tagline that are both centred on the column,
-                // which is where the eye reads the axis from. As an overlay
-                // they take no width, so "Helm" is centred on the same line
-                // everything else is.
-                //
-                // Measured on the rendered pixels, not judged
-                // (`Scripts/design/measure-wordmark.swift`): in the 380 pt
-                // column the row put the word 42.2 pt left of the axis; the
-                // overlay puts it at 189.8 against a centre of 190.
-                Text("Helm")
-                    .font(.system(size: 34, weight: .semibold))
-                    .tracking(-0.4)
-                    .overlay(alignment: .topTrailing) {
-                        badge
-                            .fixedSize()
-                            // The overlay's own leading edge, placed 7 pt past
-                            // the end of the word.
-                            .alignmentGuide(.trailing) { $0[.leading] - 7 }
-                            // The top of the capsule on the top of the H. Not a
-                            // guess: at 34 pt semibold the cap starts exactly
-                            // 9.00 pt below the line box's top, measured off
-                            // the rendered pixels
-                            // (Scripts/design/measure-wordmark.swift).
-                            .alignmentGuide(.top) { $0[.top] - 9 }
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(badgeAccessibilityLabel)
-                Text(AppStr.tagline)
-                    .font(.subheadline)
-                    .foregroundStyle(HelmText.quiet)
-            }
+        HelmAppHero(active: updater.checking, tagline: AppStr.tagline,
+                    spoken: badgeAccessibilityLabel) { badge }
+    }
+
+    private var installedBadge: String {
+        switch updater.installedPhase {
+        case .stable: AppStr.channelName(.stable).uppercased()
+        case .beta: AppStr.betaBadge
+        case .dev: AppStr.devBadge
         }
     }
 
-    /// One badge: what this copy *is*.
-    ///
-    /// It was two — BETA for the program and DEV for the channel — on the
-    /// reasoning that both facts were true. They are, but they are not two
-    /// things to the person reading: pre-1.0 and "on the early channel" both
-    /// answer "how finished is what I am running", and a pair reading BETA DEV
-    /// makes the reader work out which one wins.
-    ///
-    /// It then answered from the wrong fact. The badge read the *channel
-    /// preference*, so switching the segmented control to Beta on a
-    /// `0.7.2-dev.34` build relabelled the running build BETA — while the row
-    /// above it went on offering dev releases, because a preference is not a
-    /// binary. The badge describes the build; the picker below it describes
-    /// what will be offered next, and those are allowed to differ.
-    /// `AppBuild.isDev`, which is where that argument now lives — it was written
-    /// out here and twice more, and both other copies had stopped being read.
     private var badge: some View {
-        // The tint comes from `ChannelInk`, the same place the pills below read
-        // it. It used to be spelled here — dev blue, beta orange — which is the
-        // opposite of what the picker says, so a dev build showed a blue DEV
-        // over an orange Dev pill fifty points apart.
-        HelmBadge(AppBuild.isDev ? AppStr.devBadge : AppStr.betaBadge,
-                  tint: ChannelInk.fill(AppBuild.isDev ? .dev : .beta),
-                  emphasis: .prominent)
-            .help(AppStr.channelNote(AppBuild.isDev ? .dev : .beta))
+        HelmBadge(installedBadge, tint: ChannelInk.fill(updater.installedPhase), emphasis: .prominent)
     }
 
-    private var badgeAccessibilityLabel: String {
-        "Helm, \(AppBuild.isDev ? AppStr.devBadge : AppStr.betaBadge)"
-    }
+    private var badgeAccessibilityLabel: String { "Helm, \(installedBadge)" }
 
     // MARK: - Instrument row
 
     /// Who wrote it, and where to say something about it.
     ///
     /// Under the version and the build rather than in the small print at the
-    /// foot: the licence and the flag credit down there are obligations, and
-    /// this is not one — it is the answer to «who made this», which is a
-    /// question people actually ask of a menu-bar app they were handed.
-    /// The glyph belongs to the handle, not between the two items.
+    /// foot: the small print is obligations, and this answers «who made this».
     ///
-    /// As a `Label` the paperplane sat 10.5 pt from the name and 10.5 pt from
-    /// the handle — measured ink, both gaps equal — so it read as a separator
-    /// between three things rather than as the mark on a Telegram link. An
-    /// `HStack` at 3 inside the `Link` and 12 between the row's own items puts
-    /// it at 13.5 and 6.0: the glyph is now nearer the thing it belongs to by
-    /// more than twice.
-    ///
-    /// `.firstTextBaseline` for the row, which is the same change: a `Label`'s
-    /// box is 14.12 pt against the text's 16.00, so centring the two hung the
-    /// link 1.50 pt above the name's baseline. Measured after: 0.00. It is
-    /// worth applying only with the glyph change — on its own it grew the card
-    /// from 40 to 41.
+    /// The glyph belongs to the handle, not between the two items: an `HStack`
+    /// with a tight gap inside the `Link` and a wider one between the row's
+    /// items, so it reads as the mark on a Telegram link rather than a
+    /// separator. `.firstTextBaseline`, because the glyph's box is shorter
+    /// than the text's and centring would hang the link above the name's
+    /// baseline.
     private var authorRow: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        HStack(alignment: .firstTextBaseline, spacing: HelmSpace.s5) {
             Text(AppStr.author)
                 .foregroundStyle(HelmText.quiet)
-            Spacer(minLength: 8)
+            Spacer(minLength: HelmSpace.s4)
             Text(AppStr.authorName)
             Link(destination: URL(string: "https://t.me/r_strlnkv")!) {
-                HStack(spacing: 3) {
+                HStack(spacing: HelmSpace.s1) {
                     Image(systemName: "paperplane.fill")
                     Text("@r_strlnkv")
                 }
@@ -281,118 +172,99 @@ struct AboutHelmView: View {
     }
 
     private var instrumentRow: some View {
-        HelmMetricStrip([
+        let onBuildPress: (@MainActor () -> Void)?
+        if devGeometry.isAvailable {
+            onBuildPress = { devGeometry.pressBuildNumber() }
+        } else {
+            onBuildPress = nil
+        }
+        return HelmMetricStrip([
             .init(VersionLabel.split(shortVersion).figure,
                   VersionLabel.caption(AppStr.metricVersion, for: shortVersion)),
-            .init(buildNumber, AppStr.metricBuild),
+            .init(buildNumber, AppStr.metricBuild, onPress: onBuildPress),
             .init("\(moduleCount)", AppStr.metricModules),
         ])
         .helmCard(padding: 12)
     }
 
-    // MARK: - Update card
+}
+
+// MARK: - Update card
+
+struct AboutUpdateCard: View {
+    @ObservedObject var updater: UpdateService
+    @State private var channel: UpdateCheck.Channel
+
+    init(updater: UpdateService) {
+        self.updater = updater
+        _channel = State(initialValue: updater.channel)
+    }
 
     /// 12 horizontally, which is what `helmCard(padding: 12)` gives the two
-    /// cards above. At 14 the left text edge stepped 227 → 229 between the
-    /// author card and this one — two cards in one column starting their text
-    /// in two places, which is visible as a wobble long before anybody can say
-    /// what it is.
-    private var updateCard: some View {
+    /// cards above, so the column's text starts in one place.
+    var body: some View {
         VStack(spacing: 0) {
             updateRow
-                .padding(.horizontal, 12)
-                .padding(.vertical, 12)
+                .padding(.horizontal, HelmSpace.s5)
+                .padding(.vertical, HelmSpace.s5)
             // The token, not a divider dimmed by eye: every other hairline in
-            // the app is this colour, and 0.6 of a system divider is not a
-            // value anybody can match on the next screen over.
+            // the app is this colour.
             Rectangle()
                 .fill(HelmSurface.hairline)
                 .frame(height: 1)
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: HelmSpace.s3) {
                 HStack {
                     Text(AppStr.updateChannel)
                         // A row's own name, at the size every other row name on
-                        // the page is set in. `.callout` is 12, and it was the
-                        // fifth size on a page the type scale gives four.
+                        // the page is set in.
                         .font(HelmText.rowTitle)
                     Spacer()
                     channelPills
                         .onChange(of: channel) { _, newValue in updater.setChannel(newValue) }
                 }
-                Text(AppStr.channelNote(channel))
-                    .font(HelmText.rowDetail)
-                    .foregroundStyle(HelmText.quiet)
-                    .fixedSize(horizontal: false, vertical: true)
+                HelmSettingsNote(AppStr.channelNote(channel))
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 12)
+            .padding(.horizontal, HelmSpace.s5)
+            .padding(.vertical, HelmSpace.s5)
         }
         .helmCard(padding: 0)
     }
 
-    /// The two channels, as pills — the panel's size chips brought inside the
-    /// settings window: a capsule per choice, a material capsule under the
-    /// group, a hairline rim (`PanelChrome.sizeControl`).
-    ///
-    /// A segmented control could not carry the one thing this row is for. The
-    /// channels differ in kind, not in position, and the system draws both
-    /// segments in the accent whichever is chosen — so the control that asks
-    /// «how rough a build do you want» said it in one colour. Here Dev is the
-    /// warning orange it means and Beta is the accent, from `ChannelInk`, which
-    /// is also what the badge on the wordmark now reads.
-    ///
-    /// Buttons rather than a tap gesture on a shape, so Full Keyboard Access
-    /// reaches them and each carries its own label and selected trait —
-    /// `KeyboardReachableControlsTests` is about exactly this shape.
+    /// The channels, as pills (`HelmPillChoice`): Dev is the warning orange it means and Beta is the accent,
+    /// from `ChannelInk`, which is also what the badge on the wordmark reads.
     private var channelPills: some View {
-        HStack(spacing: 2) {
-            ForEach(UpdateCheck.Channel.allCases, id: \.self) { option in
-                let chosen = channel == option
-                Button { channel = option } label: {
-                    Text(AppStr.channelName(option))
-                        // One weight in both states: a semibold chosen label is
-                        // wider than a regular one, so the pill beside it would
-                        // move every time the choice did. The fill carries the
-                        // state instead.
-                        .font(HelmText.rowTitle)
-                        .foregroundStyle(chosen ? ChannelInk.chosenLabel
-                                         : HelmText.quiet)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 3)
-                        // A capsule inside a capsule, concentric at any type
-                        // size — the panel's chips learned this the hard way.
-                        .background(Capsule().fill(chosen ? ChannelInk.chosenFill(option)
-                                                   : Color.clear))
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help(AppStr.channelNote(option))
-                .accessibilityLabel(AppStr.channelName(option))
-                .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
-            }
-        }
-        .padding(2)
-        .background(Capsule().fill(.regularMaterial))
-        .overlay(Capsule().strokeBorder(HelmSurface.hairline))
-        .animation(HelmMotion.interface, value: channel)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(AppStr.updateChannel)
+        HelmPillChoice(AppStr.updateChannel, selection: $channel,
+                       items: UpdateCheck.Channel.allCases.map { option in
+            .init(option, label: AppStr.channelName(option),
+                  chosenFill: ChannelInk.chosenFill(option),
+                  help: AppStr.channelNote(option))
+        })
+    }
+
+    /// What this card is drawing, decided in one place that can be asked
+    /// (`UpdateCard`): an order of `else if`s inside a builder cannot be tested.
+    private var card: UpdateCard {
+        UpdateCard.drawn(installState: updater.installState, checking: updater.checking,
+                         hasRelease: updater.available != nil,
+                         hasAhead: updater.aheadOfChannel != nil, note: updater.note,
+                         hasUnfinishedUpdate: updater.unfinishedUpdate != nil)
     }
 
     @ViewBuilder
     private var updateRow: some View {
-        switch updater.installState {
+        // Exhaustive, no `default`: a state the updater learns to write is a
+        // build error here rather than a card quietly drawing the wrong thing.
+        switch card {
         case .downloading:
             statusLine(AppStr.downloadingUpdate)
         case .installing:
             statusLine(AppStr.installingUpdate)
+        case .checking:
+            statusLine(AppStr.checking)
         case .digestMismatch:
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    statusIcon("exclamationmark.triangle.fill", HelmSignal.danger)
-                    Text(AppStr.updateDigestMismatch).lineLimit(3)
-                    Spacer()
-                }
+            VStack(alignment: .leading, spacing: HelmSpace.s5) {
+                noticeRow("exclamationmark.triangle.fill", HelmSignal.danger,
+                          AppStr.updateDigestMismatch, lines: 3, wraps: false)
                 // No Retry: downloading the same file again would produce the
                 // same answer. The release page is where a person can see what
                 // was published and decide.
@@ -402,92 +274,85 @@ struct AboutHelmView: View {
                 }
             }
         case .failed:
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    statusIcon("exclamationmark.triangle.fill", HelmSignal.warning)
-                    Text(AppStr.updateFailed).lineLimit(2)
-                    Spacer()
-                }
+            VStack(alignment: .leading, spacing: HelmSpace.s5) {
+                noticeRow("exclamationmark.triangle.fill", HelmSignal.warning,
+                          AppStr.updateFailed, lines: 2, wraps: false)
                 if let rel = updater.available {
-                    HStack(spacing: 10) {
-                        Button(AppStr.retry) { updater.downloadAndInstall() }
+                    HStack(spacing: HelmSpace.s5) {
+                        Button(AppStr.retry) { updater.downloadAndInstall(rel) }
                             .frame(maxWidth: .infinity)
                         Link(AppStr.download, destination: rel.downloadURL ?? rel.pageURL)
                             .font(HelmText.rowTitle)
                     }
                 }
             }
-        case .idle:
-            if updater.checking {
-                statusLine(AppStr.checking)
-            } else if let rel = updater.available {
-                // The offer is the card's main action, so it gets full width
-                // instead of being squeezed next to the label.
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 10) {
-                        statusIcon("arrow.down.circle.fill", .accentColor)
-                        Text(AppStr.updateReady).lineLimit(1)
-                        Spacer()
-                        Text(rel.version)
-                            .font(HelmText.figureFont)
-                            .foregroundStyle(HelmText.quiet)
+        case .ready:
+            // The offer is the card's main action, so it gets full width
+            // instead of being squeezed next to the label.
+            VStack(alignment: .leading, spacing: HelmSpace.s5) {
+                HStack(spacing: HelmSpace.s5) {
+                    statusIcon("arrow.down.circle.fill", .accentColor)
+                    Text(AppStr.updateReady).lineLimit(1)
+                    Spacer()
+                }
+                if let offer = updater.available, let candidate = offer.manifest {
+                    Text("\(AppStr.channelName(candidate.phase)) · \(candidate.version) (\(String(candidate.build)))")
+                        .font(HelmText.rowTitle)
+                    if candidate.phase != updater.installedPhase {
+                        HelmSettingsNote(AppStr.keepUpdateChannel)
                     }
-                    Button(AppStr.updateAndRelaunch) { updater.downloadAndInstall() }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .frame(maxWidth: .infinity)
-                }
-            } else if updater.lastMessage == "manual-install" {
-                HStack(spacing: 10) {
-                    statusIcon("exclamationmark.triangle.fill", HelmSignal.warning)
-                    Text(AppStr.updateManualInstall).lineLimit(3)
-                    Spacer()
-                }
-            } else if updater.lastMessage == "error" {
-                HStack(spacing: 10) {
-                    statusIcon("exclamationmark.triangle.fill", HelmSignal.warning)
-                    // Two lines, like the `aheadOfChannel` branch below. At one
-                    // this sentence was cut in five of the eight languages: a
-                    // German whose update check failed read «Update-Prüfung
-                    // fehl…», where the string wants 198 pt of the roughly 240
-                    // the row leaves it. French wants 253, Portuguese 234,
-                    // Russian 225, Spanish 215. Only en, ja and zh ever fitted.
-                    Text(AppStr.updateCheckFailed)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    Button(AppStr.retry) { updater.checkNow() }
-                }
-            } else if let newest = updater.aheadOfChannel {
-                // Before "up to date", which this state used to be read as: the
-                // check reports both, and being ahead is the more specific
-                // answer of the two.
-                HStack(spacing: 10) {
-                    statusIcon("arrow.up.circle.fill", HelmSignal.warning)
-                    Text(AppStr.aheadOfChannel(newest))
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    Button(AppStr.checkNow) { updater.checkNow() }
-                }
-            } else if updater.lastMessage == "up-to-date" {
-                HStack(spacing: 10) {
-                    statusIcon("checkmark.circle.fill", HelmSignal.success)
-                    Text(AppStr.upToDate).lineLimit(1)
-                    Spacer()
-                    Button(AppStr.checkNow) { updater.checkNow() }
-                }
-            } else {
-                // Nothing has been checked in this session: report when the
-                // last check happened rather than claiming to be current.
-                HStack(spacing: 10) {
-                    statusIcon("arrow.triangle.2.circlepath", .secondary)
-                    Text(lastCheckedText).lineLimit(1).foregroundStyle(HelmText.quiet)
-                    Spacer()
-                    Button(AppStr.checkNow) { updater.checkNow() }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: HelmSpace.s3) {
+                            Spacer(minLength: 0)
+                            offerActions(offer).fixedSize()
+                        }
+                        VStack(alignment: .trailing, spacing: HelmSpace.s3) {
+                            offerActions(offer)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    .controlSize(.large)
                 }
             }
+        case .manualInstall:
+            noticeRow("exclamationmark.triangle.fill", HelmSignal.warning, AppStr.updateManualInstall, lines: 3, wraps: false)
+        case .cannotReplaceItself:
+            noticeRow("exclamationmark.triangle.fill", HelmSignal.warning, AppStr.updateCannotReplaceItself, lines: 3, wraps: false)
+        case .checkFailed:
+            // Two lines, like every notice arm here: at one, the longer
+            // languages are cut beside the button.
+            noticeRow("exclamationmark.triangle.fill", HelmSignal.warning, AppStr.updateCheckFailed, lines: 2,
+                      button: (AppStr.retry, { updater.checkNow() }))
+        case .ahead:
+            noticeRow("arrow.up.circle.fill", HelmSignal.warning,
+                      AppStr.aheadOfChannel(updater.aheadOfChannel ?? ""), lines: 2,
+                      button: (AppStr.checkNow, { updater.checkNow() }))
+        case .upToDate:
+            // Two lines: beside «Check Now», Russian, Portuguese and French
+            // need more than one.
+            noticeRow("checkmark.circle.fill", HelmSignal.success, AppStr.upToDate, lines: 2,
+                      button: (AppStr.checkNow, { updater.checkNow() }))
+        case .unfinishedUpdate:
+            HStack(spacing: HelmSpace.s5) {
+                statusIcon("exclamationmark.triangle.fill", HelmSignal.warning)
+                Text(AppStr.updateNotInstalled(AppBuild.shortVersion ?? ""))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button(AppStr.checkNow) { updater.checkNow() }
+            }
+        case .lastChecked:
+            // Nothing has been decided this session: report when the last
+            // check happened rather than claiming to be current. Two lines,
+            // for the reason the arm above has them.
+            noticeRow("arrow.triangle.2.circlepath", HelmText.quiet, lastCheckedText, lines: 2,
+                      quiet: true, button: (AppStr.checkNow, { updater.checkNow() }))
         }
+    }
+
+    @ViewBuilder private func offerActions(_ offer: UpdateService.Release) -> some View {
+        Button(AppStr.later) { updater.later() }
+        Button(AppStr.updateAndRelaunch) { updater.downloadAndInstall(offer) }
+            .buttonStyle(.borderedProminent)
     }
 
     /// "Checked 2 hours ago" from the stored timestamp, or a never-checked note.
@@ -496,95 +361,54 @@ struct AboutHelmView: View {
         // The same reading `checkOnLaunch` makes of the same key, so the line
         // cannot say "checked 2 hours ago" about a number that stopped the
         // check from running.
-        guard let when = UpdateCheck.lastChecked(stored: stamp, now: Date()) else {
+        // Two refusals, one door: a stamp ahead of the clock is one the check
+        // itself will not have, and a stamp with no age to word is one this
+        // line cannot finish. Both fall to the note that also carries the
+        // button — «Проверялось » with nothing after it would not.
+        guard let when = UpdateCheck.lastChecked(stored: stamp, now: Date()),
+              let age = HelmDates.age(when) else {
             return AppStr.neverChecked
         }
-        return AppStr.lastChecked(HelmDates.relative(when))
+        return AppStr.lastChecked(age)
     }
 
-    /// Always spinning: every state that draws this line is work in flight. It
-    /// took a `spinning:` flag that all three call sites passed `true` and the
-    /// body never read.
+    /// Always spinning: every state that draws this line is work in flight.
     private func statusLine(_ text: String) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: HelmSpace.s5) {
             ProgressView().controlSize(.small)
             Text(text).foregroundStyle(HelmText.quiet)
             Spacer()
         }
     }
 
+    /// One notice line: icon, sentence, and the button that answers it. Each
+    /// modifier is applied only where its arm had it, so a limit or a style
+    /// the arm never set is not forced on it.
+    @ViewBuilder
+    private func noticeRow(_ symbol: String, _ tint: Color, _ text: String, lines: Int,
+                           wraps: Bool = true, quiet: Bool = false,
+                           button: (title: String, action: () -> Void)? = nil) -> some View {
+        HStack(spacing: HelmSpace.s5) {
+            statusIcon(symbol, tint)
+            let words = Text(text).lineLimit(lines)
+            if wraps {
+                if quiet {
+                    words.fixedSize(horizontal: false, vertical: true).foregroundStyle(HelmText.quiet)
+                } else {
+                    words.fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                words
+            }
+            Spacer()
+            if let button { Button(button.title, action: button.action) }
+        }
+    }
+
     private func statusIcon(_ name: String, _ color: Color) -> some View {
         Image(systemName: name)
-            .font(.system(size: 15))
+            .font(HelmText.statusGlyph)
             .foregroundStyle(color)
-    }
-}
-
-/// A compass/helm bezel: fine tick marks ringing the app icon, every fifth one
-/// longer. It rotates only while an update check is in flight.
-private struct HelmBezel: View {
-    var active: Bool
-    /// Where the dial stands when nothing is driving it.
-    @State private var resting: Double = 0
-    /// When the current turn began — the angle is a **function of time**, not a
-    /// value being animated towards.
-    ///
-    /// It was the latter, and that is why stopping rewound the wheel: with
-    /// `repeatForever` the model sits at 360 while the dial is somewhere inside
-    /// the turn, so retargeting to 0 runs backwards from wherever it happens to
-    /// be. Driven from a clock there is no target to retarget — the stop reads
-    /// the angle actually reached and coasts forward from there.
-    @State private var since: Date?
-
-    private static let secondsPerTurn: Double = 6
-
-    private func angle(_ now: Date) -> Double {
-        guard let since else { return resting }
-        return resting + now.timeIntervalSince(since) / Self.secondsPerTurn * 360
-    }
-
-    var body: some View {
-        // Paused rather than switched away from: an `if` here would swap the
-        // view's identity at the moment of stopping, and a newly inserted view
-        // has no previous angle to interpolate from — the coast would not play.
-        TimelineView(.animation(paused: since == nil)) { timeline in
-            dial.rotationEffect(.degrees(angle(timeline.date)))
-        }
-        .onChange(of: active) { _, running in
-            if running {
-                // Reduce Motion: no spin at all, rather than a fast one.
-                guard !HelmMotion.reduceMotion else { return }
-                since = .now
-            } else if since != nil {
-                let reached = angle(.now)
-                since = nil
-                resting = reached
-                withAnimation(HelmMotion.spinDown) { resting = reached + 24 }
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    private var dial: some View {
-        Canvas { context, size in
-            let center = CGPoint(x: size.width / 2, y: size.height / 2)
-            let radius = min(size.width, size.height) / 2
-            for tick in 0..<60 {
-                let long = tick % 5 == 0
-                let length: CGFloat = long ? 7 : 4
-                let a = Double(tick) / 60 * 2 * .pi
-                let outer = CGPoint(x: center.x + cos(a) * radius,
-                                    y: center.y + sin(a) * radius)
-                let inner = CGPoint(x: center.x + cos(a) * (radius - length),
-                                    y: center.y + sin(a) * (radius - length))
-                var path = Path()
-                path.move(to: inner)
-                path.addLine(to: outer)
-                context.stroke(path,
-                               with: .color(.primary.opacity(long ? 0.20 : 0.10)),
-                               lineWidth: long ? 1.4 : 1)
-            }
-        }
     }
 }
 
@@ -592,32 +416,32 @@ private struct HelmBezel: View {
 private struct WhatsNewView: View {
     let onClose: () -> Void
 
+    private static let sheetSize = CGSize(width: 520, height: 460)
+
     var body: some View {
         VStack(spacing: 0) {
-            HelmPageHeader(symbol: "sparkles", tint: .indigo,
-                           title: AppStr.whatsNew, subtitle: AppStr.whatsNewSummary) {
+            HelmPageHeader(symbol: "sparkles", tint: ModuleTint.whatsNewColour,
+                           title: AppStr.whatsNew) {
                 // Escape closes it, like every sheet on the machine.
-                // `HelmHotkeyRecorder` special-cases Escape during capture and
-                // explains why; that care never reached the sheets.
-                Button(AppStr.close, action: onClose)
+                Button(HelmWord.close, action: onClose)
                     .keyboardShortcut(.cancelAction)
             }
             Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: HelmSpace.s6) {
                     ForEach(Changelog.entries) { entry in
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text(entry.version).font(.title3.bold())
+                        VStack(alignment: .leading, spacing: HelmSpace.s4) {
+                            HStack(alignment: .firstTextBaseline, spacing: HelmSpace.s4) {
+                                Text(entry.version).font(HelmText.entryHeading)
                                 // The entry stores "2026-07-28" because that is
                                 // what sorts; no language writes it that way.
                                 Text(HelmDates.day(entry.date))
-                                    .font(.caption).foregroundStyle(HelmText.faint)
+                                    .font(HelmText.rowDetail).foregroundStyle(HelmText.faint)
                             }
-                            ForEach(entry.items) { item in
-                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            ForEach(Array(entry.items.enumerated()), id: \.offset) { _, item in
+                                HStack(alignment: .firstTextBaseline, spacing: HelmSpace.s4) {
                                     badge(item.kind)
-                                    Text(item.text).font(.callout).foregroundStyle(HelmText.quiet)
+                                    Text(item.text).font(HelmText.rowTitle).foregroundStyle(HelmText.quiet)
                                 }
                             }
                         }
@@ -625,16 +449,14 @@ private struct WhatsNewView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // Matches the header plate above it, which sits at 20.
-                .padding(.horizontal, 20).padding(.vertical, 16)
+                .padding(.horizontal, HelmLayout.formInset).padding(.vertical, HelmSpace.s6)
             }
         }
-        .frame(width: 520, height: 460)
+        .frame(width: Self.sheetSize.width, height: Self.sheetSize.height)
     }
 
     private func badge(_ kind: ChangeKind) -> some View {
-        // The one pill. This was the last hand-rolled one, and the worst:
-        // orange text on orange fill at 11 pt is about 1.6:1, on the screen
-        // every user sees right after an update.
+        // The kit's badge, which keeps its text legible on its tint.
         HelmBadge(kind.label, tint: kind.color)
             // Fixed width wrapped half the languages onto a second line.
             .fixedSize()

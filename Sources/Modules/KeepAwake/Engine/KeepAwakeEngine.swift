@@ -8,39 +8,93 @@ import HelmRuntime
 /// (host enables/disables the module); the keep-awake session itself is controlled
 /// independently via `startSession`/`stopSession`/`toggleSession`.
 public final class KeepAwakeEngine: ModuleEngine, @unchecked Sendable {
+    /// The module's own name for itself, and the namespace its settings are
+    /// stored under; the descriptor forwards it upward.
+    /// `StoreNamespacesAreModuleIdsTests` records the registered ids and fails
+    /// on a rename: this is stored-settings data, and a rename orphans
+    /// everything anybody has configured.
+    public static let moduleID = "keep-awake"
+
     private let settings: KeepAwakeSettings
     private let store: NamespacedStore
     private let assertions: SleepAssertions
     private let displayInfo: DisplayInfoPort
+    private let lidInfo: LidInfoPort
+    /// True only inside `lidSwitchTurned`: the edge it records may prompt.
+    private var switchGesture = false
     private let displayObserver: DisplayObserverPort
     private let power: PowerInfoPort
     private let apps: AppRunningPort
     private let pointer: PointerPort
-    private let clamshell: ClamshellPort
+    /// «Stay awake with the lid closed», and the NOPASSWD rule it needs — see
+    /// `ClamshellCoordinator`.
+    private let lid: ClamshellCoordinator
     private let clock: Clock
-    private let localTransport: LocalTransport
-    public let transport: EngineTransport
+    private let news: EngineNews<StatePayload>
+    /// Guards `lastEmitted` and the `say` that follows its comparison: an emit
+    /// comes from the lid's callback and from every observer, on any thread.
+    private let emitLock = NSLock()
+    private var lastEmitted: StatePayload?
 
-    public private(set) var isActive = false
-    public private(set) var activeConditions: Set<ActiveCondition> = []
-    public private(set) var clamshellActive = false
-    public private(set) var endDate: Date?
+    private(set) var isActive = false
+    private(set) var activeConditions: Set<ActiveCondition> = []
+    /// IOKit refused the sleep assertion the session asked for. Cleared by the
+    /// next one it takes and by every release, the battery guard's included.
+    private(set) var assertionRefused = false
+    /// Forwarded under the name the state and the panel use.
+    var clamshellActive: Bool { lid.active }
+    /// macOS was asked to turn sleep off and refused, and the lid row says so —
+    /// see `ClamshellCoordinator.refused`.
+    var lidRefused: Bool { lid.refused }
+    /// The option is off and its passwordless rule is still in `/etc/sudoers.d`.
+    var lidGrantRemains: Bool { lid.grantRemains }
+    private(set) var endDate: Date?
     /// When the current timed session began (nil when there is no timer).
-    public private(set) var startDate: Date?
+    private(set) var startDate: Date?
 
     private var manualOn = false
-    private var suppressed = false
-    /// An admin password prompt is on screen and has not been answered.
+    /// An automatic condition is true and is being ignored, because a session
+    /// was ended — by hand, or by a timer the person asked to end automation.
     ///
-    /// Nothing else can stand for this. `isSudoersInstalled()` asks the
-    /// filesystem, and the file appears only when the person types their
-    /// password — so for the whole life of the prompt, which is seconds to
-    /// minutes, the answer is the same "no" that started it.
-    private var sudoersInstallInFlight = false
+    /// Published under the same name, so a Mac that sleeps with the rule's app
+    /// still on screen has an account of itself.
+    private(set) var suppressed = false
+    /// The rules whose triggers are true right now — **whether or not they are
+    /// being obeyed**, which is what makes this different from
+    /// `activeConditions`.
+    ///
+    /// A suppressed rule contributes nothing to `activeConditions`, so without
+    /// this a paused rule and a rule whose app has quit look identical
+    /// (`Architecture/KeepAwake.md § Vetoes and the notice`).
+    ///
+    /// Non-empty means the same three expressions `stopSession()` asks afresh as «a rule holds», the input
+    /// `StopPress` weighs when it decides whether Stop silences a rule as well as
+    /// ending the session.
+    private(set) var triggeredConditions: Set<ActiveCondition> = []
+    /// The bundle ids of the app rules that are satisfied right now — so the
+    /// screen can say *which* app, rather than «App». Ids rather than names:
+    /// the lookup belongs to whoever draws, and names stay out of the state.
+    private(set) var holdingApps: [String] = []
+    /// The battery guard is holding everything down, and nothing this module
+    /// does will run until the charge comes back or the charger goes in.
+    ///
+    /// Published because otherwise the session ends with nobody touching
+    /// anything and only the log says why — a person pressed «15 min» and
+    /// nothing happened.
+    private(set) var batteryStopped = false
 
     private var expiryToken: AnyObject?
     private var jiggleToken: AnyObject?
     private var batteryToken: AnyObject?
+
+    /// Where the battery veto's one notification goes — nil in every test that
+    /// is not about it, and in any build with no way to reach macOS.
+    private let batteryVeto: BatteryVetoChannel?
+    /// Cancelled by `deactivate()`: `requestAuthorization` waits for the person
+    /// to answer a system prompt, which can be minutes, and a banner from a
+    /// module they have switched off in the meantime is worse than none. Holds
+    /// nothing of `self` — see `tellSomebodyTheVetoArrived`.
+    private var noticeTask: Task<Void, Never>?
 
     public init(settings: KeepAwakeSettings,
                 store: NamespacedStore,
@@ -52,44 +106,42 @@ public final class KeepAwakeEngine: ModuleEngine, @unchecked Sendable {
                 pointer: PointerPort,
                 clamshell: ClamshellPort,
                 clock: Clock,
-                transport: LocalTransport = LocalTransport()) {
+                lidInfo: LidInfoPort,
+                news: EngineNews<StatePayload> = EngineNews(),
+                batteryVeto: BatteryVetoChannel? = nil) {
+        self.batteryVeto = batteryVeto
         self.settings = settings
         self.store = store
         self.assertions = assertions
         self.displayInfo = displayInfo
+        self.lidInfo = lidInfo
         self.displayObserver = displayObserver
         self.power = power
         self.apps = apps
         self.pointer = pointer
-        self.clamshell = clamshell
         self.clock = clock
-        self.localTransport = transport
-        self.transport = transport
-        wireTransport()
+        self.news = news
+        self.lid = ClamshellCoordinator(clamshell: clamshell, store: store, settings: settings)
+        // After every stored property is set, which is the first moment `self`
+        // may be captured. Both are asked at the moment of use rather than read
+        // now: a password prompt can be on screen for minutes.
+        self.lid.sessionIsActive = { [weak self] in self?.isActive ?? false }
+        self.lid.stateChanged = { [weak self] in self?.emitState() }
     }
 
     // MARK: - ModuleEngine (module enabled/disabled)
 
     public func activate() {
-        // Only shell out to pmset when we actually recorded disabling sleep;
-        // Swift evaluates both call arguments, so short-circuit with the flag.
-        if store.bool("clamshellGuard", default: false),
-           ClamshellRecovery.sleepDisabled(inPmsetOutput: clamshell.pmsetReport()) {
-            _ = clamshell.setDisableSleep(false)
-            store.set(false, for: "clamshellGuard")
-        }
+        lid.recoverAtLaunch()
         // The one loss in this module that nothing else reports: a rules string
         // the file got wrong reads as no rules, so the apps somebody chose stop
         // holding the Mac awake and every screen goes on looking well.
         if settings.appRulesUnreadable {
-            HelmLog.shared.warn("keepawake", "the stored app rules could not be read; "
+            HelmLog.shared.warn(Self.moduleID, "the stored app rules could not be read; "
                                 + "no app is holding sleep")
         }
         displayObserver.startObserving { [weak self] in self?.recompute() }
-        power.startObserving { [weak self] in
-            self?.batteryCheck()
-            self?.recompute()
-        }
+        power.startObserving { [weak self] in self?.recompute() }
         apps.startObserving { [weak self] in self?.recompute() }
         // Before the recompute, so the session the person started is one of the
         // conditions it resolves rather than something added afterwards.
@@ -97,26 +149,58 @@ public final class KeepAwakeEngine: ModuleEngine, @unchecked Sendable {
         recompute()
     }
 
+    /// The module is being switched off by the person's own switch, or «Reset all
+    /// settings» is handing the system back, and the person is still looking at
+    /// the screen.
+    ///
+    /// The grant's lifetime is the *feature*, not the process, so switching
+    /// all of Keep Awake off is the lid option's falling edge reached from one
+    /// screen up. It is the last moment there is anybody to answer the
+    /// administrator dialog: quitting runs `deactivate()` and must not ask
+    /// (`ModuleEngine.willDisable`).
+    public func willDisable() {
+        lid.releaseOnModuleDisabled()
+    }
+
+    /// The one place a session's record is left unwritten.
+    ///
+    /// `applicationWillTerminate` runs `host.shutdown()` (`AppDelegate`), which
+    /// calls this on every live engine (`ModuleHost.shutdown`), so recording
+    /// «off» here would erase the session on every quit, the updater's included —
+    /// the relaunch the stored record exists for. The record is written wherever the
+    /// person's intent changes. The cost, stated rather than
+    /// hidden: this cannot tell quitting from the module being switched off, so
+    /// switching Keep Awake off and on again resumes an unexpired session. Of the
+    /// two mistakes, forgetting what was asked for is the worse.
     public func deactivate() {
         // Before anything else: the module can be switched off from Settings,
         // and what that drops is this engine and everything it owns. An
         // observer left armed is a pointer into freed memory the next time the
         // charger moves.
         //
-        // **Only this one, and the other two are not an oversight.** The power
-        // port hands IOKit an *unretained* pointer to itself as the callback
-        // context (`IOPSNotificationCreateRunLoopSource`), so a callback already
+        // **Power is the one that would be a crash**: it hands IOKit an
+        // *unretained* pointer to itself as the callback context
+        // (`IOPSNotificationCreateRunLoopSource`), so a callback already
         // scheduled would resolve a context that is going away — which is why
         // its `stopObserving` invalidates the source as well as removing it.
-        // `ScreenParamsObserver` and `WorkspaceAppPort` register blocks that
-        // capture the caller's closure and never `self`; each clears its own
-        // token at the top of `startObserving` and again in `deinit`, so
-        // dropping the engine takes them with it. Read as a general rule, this
-        // line says the other two were forgotten. They were not.
+        //
+        // The display observer would only leak, but this is the moment it is
+        // meant to stop, not whenever the last reference goes.
         power.stopObserving()
+        displayObserver.stopObserving()
+        apps.stopObserving()
         if isActive { assertions.release() }
-        if clamshellActive { disengageClamshell() }
+        // Sleep back, and the grant with it where it has nothing left to do.
+        // `manualOn` is read here rather than after the reset below: a session
+        // still running is one the next launch resumes, and it resumes without
+        // prompting, so withdrawing the rule under it would take the lid away in
+        // silence. `tearDown` has the other two refusals.
+        lid.tearDown(sessionWillResume: manualOn)
         cancelTimers()
+        // A notification still waiting on macOS's permission prompt belongs to a
+        // module that no longer exists — see `tellSomebodyTheVetoArrived`.
+        noticeTask?.cancel()
+        noticeTask = nil
         expiryToken = nil
         isActive = false
         manualOn = false
@@ -129,9 +213,20 @@ public final class KeepAwakeEngine: ModuleEngine, @unchecked Sendable {
 
     // MARK: - Session control (keep-awake on/off)
 
+    /// The one verb the keyboard has, and it has to be able to undo itself:
+    /// with a rule holding the Mac, off pauses the rule and on resumes it rather
+    /// than starting a session by hand. Off, then on, is where you started.
+    ///
+    /// **Which is why this one is not the stepped Stop below.** The shortcut, the
+    /// panel's header switch and the menu-bar item all read as on/off, and a switch that
+    /// needed two presses to go off would spring back once in front of the person
+    /// pressing it. A sequence needs a control that can show which step it is on;
+    /// this one has nowhere to show it.
     public func toggleSession() {
         if isActive {
-            stopSession()
+            endSession(pausingRules: currentAutoConditionHolds())
+        } else if suppressed {
+            resumeAutomation()
         } else {
             startSession(minutes: settings.defaultDurationMinutes)
         }
@@ -140,11 +235,10 @@ public final class KeepAwakeEngine: ModuleEngine, @unchecked Sendable {
     /// The engine has the last word on how long a session may be.
     ///
     /// Every number a person can pick is bounded where they pick it — the
-    /// settings stepper, the tile's presets, `TimerPolicy.extendedMinutes` for
-    /// the "+15" — and one caller is not a person: `wireTransport` decodes
-    /// `KeepAwakeStart` from a JSON payload and hands `payload.minutes`
-    /// straight here, where `minutes * 60` **traps** on `Int` overflow. A
-    /// clamp in every view is a clamp in no engine.
+    /// settings menu, the tile's presets, `TimerPolicy.extendedMinutes` for
+    /// the "+15" — and the engine is not only called from those: `minutes * 60`
+    /// **traps** on `Int` overflow. A clamp in every view is a clamp in no
+    /// engine.
     ///
     /// A negative is refused rather than brought up to the floor: zero is this
     /// module's spelling of "until I say stop", so clamping would turn a
@@ -167,13 +261,45 @@ public final class KeepAwakeEngine: ModuleEngine, @unchecked Sendable {
             endDate = nil
         }
         rememberSession()
+        // Start never raises the administrator dialog: only the lid switch's
+        // own gesture does (`lidSwitchTurned`). Without a grant the session
+        // holds the Mac without the lid rule.
         recompute()
     }
 
+    /// The Stop button, and the one press of it that is happening now.
+    ///
+    /// Which of the two things Stop can do this press does is `StopPress`'s, and
+    /// the sentence about who is where is written there. The three inputs are
+    /// read at the moment of the press and nothing is kept between two of them:
+    /// a rule that quit in between takes its own second step away, and a rule
+    /// that fired in between is one this press ends.
+    ///
+    /// The same three facts are what the button spells itself from, so the word
+    /// somebody read and the act they got come from one function.
     public func stopSession() {
-        if currentAutoConditionHolds() {
-            suppressed = true
+        // One reading of the world for both halves of the decision. Asked twice
+        // it would be two readings, and the second could differ from the one the
+        // step was chosen against.
+        let ruleHolds = currentAutoConditionHolds()
+        switch StopPress.next(sessionRunning: manualOn, ruleHolds: ruleHolds,
+                              timerEndsAutomation: settings.timerEndsAutomation) {
+        case .stopEverything, .turnAutomationOff:
+            endSession(pausingRules: ruleHolds)
+        case .stopSessionOnly:
+            // The rules keep going. The person is here; the next press is theirs
+            // to take or leave.
+            endSession(pausingRules: false)
         }
+    }
+
+    /// End the hand-started session, and pause the rules or leave them running.
+    ///
+    /// The one place a session is put down, so the three callers that end one —
+    /// the person's Stop, the one-gesture toggle, and the timer running out —
+    /// cannot come to disagree about what else goes with it.
+    private func endSession(pausingRules: Bool) {
+        if pausingRules { suppressed = true }
         manualOn = false
         endDate = nil
         startDate = nil
@@ -185,47 +311,95 @@ public final class KeepAwakeEngine: ModuleEngine, @unchecked Sendable {
         recompute()
     }
 
+    /// Lift a suppression without starting a session.
+    ///
+    /// Not `startSession`: that is a manual session, which outlives the rule
+    /// and would go on holding the Mac after the app quit. The automatic
+    /// conditions are true or they are not; this only stops ignoring them, and
+    /// if none of them holds any more the recompute simply finds nothing.
+    public func resumeAutomation() {
+        guard suppressed else { return }
+        suppressed = false
+        // Lifting it is as much a decision as setting it, and the store has to
+        // hear both or the next launch puts back a pause the person has ended.
+        rememberSession()
+        HelmLog.shared.info(Self.moduleID, "automation resumed by hand")
+        recompute()
+    }
+
     // MARK: - Core recompute
 
+    /// Never raises an administrator password dialog: engaging the closed-lid
+    /// setting installs a NOPASSWD sudoers rule, and only the person's gesture
+    /// on the lid switch may ask for it (`lidSwitchTurned`, through
+    /// `reconcileActiveSettings`). A Start press, a rule starting a session and
+    /// a store value written from outside engage only when the grant already
+    /// exists — that costs no dialog — and otherwise say so in the log and carry
+    /// on holding sleep the ordinary way.
     private func recompute() {
-        let ext = externalDisplayCondition()
-        let pwr = powerCondition()
-        let appR = appCondition()
+        // The battery guard is a **veto, not a suppression.** While the charge is
+        // at or under the floor nothing may hold the Mac — and the moment the charger
+        // goes in the veto lifts by itself, because it is recomputed rather than
+        // remembered. `suppressed` means somebody said stop, and only lifts when
+        // the *trigger* drops and returns, so a battery veto written as one would
+        // stay after the Mac was plugged back in.
+        // **The sets are refreshed before the veto returns, not after it**
+        // (`Architecture/KeepAwake.md § Vetoes and the notice`).
+        refreshTriggers()
+        guard !batteryVetoes() else {
+            // **The arrival is the news, and only if it took something away.**
+            // Asked before `releaseForBattery` clears the three facts it reads,
+            // and only on the rising edge: this runs from every power event
+            // IOKit reports, which on a draining battery is one per percentage
+            // step.
+            let news = !batteryStopped
+                && BatteryVetoNews.tookSomethingAway(active: isActive, manual: manualOn,
+                                                     hasDeadline: endDate != nil)
+            batteryStopped = true
+            releaseForBattery()
+            if news { tellSomebodyTheVetoArrived() }
+            return
+        }
+        batteryStopped = false
 
-        if suppressed && !(ext || pwr || appR) {
+        // Read from the set `refreshTriggers` just built, not asked of the
+        // ports a second time: a second reading could differ from the one the
+        // screen is about to be told about.
+        if suppressed && triggeredConditions.isEmpty {
             suppressed = false
+            // The other way a pause ends — the trigger it was set against
+            // dropped. Written down inside the `if`, so this costs one store
+            // write per lift rather than one per recompute, and a relaunch a
+            // moment later does not find a pause whose rule is long gone.
+            rememberSession()
         }
 
         var inputs = Conditions.Inputs()
         inputs.manual = manualOn
         inputs.timerRunning = (endDate != nil && endDate! > clock.now())
-        inputs.externalDisplay = ext
-        inputs.onPower = pwr
-        inputs.appRunning = appR
+        inputs.externalDisplay = triggeredConditions.contains(.externalDisplay)
+        inputs.onPower = triggeredConditions.contains(.power)
+        inputs.appRunning = triggeredConditions.contains(.app)
         inputs.suppressed = suppressed
 
         let r = Conditions.resolve(inputs)
 
         // Logged on the transition and never on the recompute. `recompute()` runs
         // from three observers — a display moving, the charger, an app launching —
-        // so a line here per call would be a stream, and the one trail that has to
-        // stay readable would be mostly this module. Whether sleep is held is the
-        // module's entire output and it changes rarely, which is exactly what a log
-        // is for.
+        // so a line here per call would be a stream.
         if r.isActive && !isActive {
             isActive = true
-            assertions.preventSleep(display: settings.keepDisplayOn)
-            HelmLog.shared.info("keepawake", "holding sleep: \(ConditionLabel.of(r.conditions))"
+            HelmLog.shared.info(Self.moduleID, "holding sleep: \(ConditionLabel.of(r.conditions))"
                                 + (settings.keepDisplayOn ? ", display too" : ""))
-            if settings.clamshellEnabled { engageClamshell() }
+            noteIfTheAssertionWasRefused(assertions.preventSleep(display: settings.keepDisplayOn))
+            if lidInfo.hasLid(), settings.clamshellEnabled {
+                lid.engage(mayPrompt: false)
+            }
             if settings.jiggleEnabled { scheduleJiggle() }
             scheduleBatteryWatch()
         } else if !r.isActive && isActive {
-            assertions.release()
-            HelmLog.shared.info("keepawake", "released")
-            if clamshellActive { disengageClamshell() }
-            cancelTimers()
-            isActive = false
+            HelmLog.shared.info(Self.moduleID, "released")
+            letGo()
         }
         activeConditions = r.conditions
         emitState()
@@ -234,14 +408,32 @@ public final class KeepAwakeEngine: ModuleEngine, @unchecked Sendable {
     /// Re-apply live-tunable side effects to current settings while a session is
     /// active, so toggling keepDisplayOn / clamshell / jiggle takes effect now
     /// (not only on the next session).
-    private func reconcileActiveSettings() {
-        guard isActive else { return }
+    ///
+    /// The lid half asks `lidInfo.hasLid()` like `recompute`: a stored
+    /// `clamshellEnabled` on a Mac with no lid never reaches `lid.engage`.
+    ///
+    /// Answers the lid option's edge, because the *release* needs the same
+    /// reading and there is only one of it per `settingsChanged` — see
+    /// `ClamshellCoordinator.consumeEdge`.
+    private func reconcileActiveSettings() -> ClamshellCoordinator.Edge {
+        // Consumed before the `isActive` guard — see `consumeEdge`.
+        let edge = lid.consumeEdge()
+        guard isActive else {
+            // No session: the switch's own gesture still asks for the rule, so
+            // the next Start finds it. `engage` only installs here; it holds
+            // nothing (`reallyEngage` wants a running session).
+            if edge == .rising, switchGesture, lidInfo.hasLid() { lid.engage(mayPrompt: true) }
+            return edge
+        }
         assertions.release()
-        assertions.preventSleep(display: settings.keepDisplayOn)
-        if settings.clamshellEnabled, !clamshellActive {
-            engageClamshell()
-        } else if !settings.clamshellEnabled, clamshellActive {
-            disengageClamshell()
+        noteIfTheAssertionWasRefused(assertions.preventSleep(display: settings.keepDisplayOn))
+        let wantsLid = settings.clamshellEnabled && lidInfo.hasLid()
+        if wantsLid, !lid.active {
+            // The rising edge prompts only when the person's own gesture on the
+            // switch made it, not when a store value changed under us.
+            lid.engage(mayPrompt: edge == .rising && switchGesture)
+        } else if !wantsLid, lid.active {
+            lid.disengage()
         }
         if settings.jiggleEnabled, jiggleToken == nil {
             scheduleJiggle()
@@ -249,24 +441,65 @@ public final class KeepAwakeEngine: ModuleEngine, @unchecked Sendable {
             jiggleToken = nil
         }
         emitState()
+        return edge
+    }
+
+    /// IOKit would not take the assertion, so the Mac will sleep on schedule
+    /// while every surface here says it is being held.
+    ///
+    /// The trail and `StatePayload.assertionRefused` are where this lands, and
+    /// the hero and the panel tile draw it from the payload as a notice. Written
+    /// beside «holding sleep» rather than instead of it, because both are true —
+    /// the session is running, and it is not holding what it says.
+    private func noteIfTheAssertionWasRefused(_ held: Bool) {
+        assertionRefused = !held
+        guard !held else { return }
+        HelmLog.shared.warn(Self.moduleID, "the sleep assertion could not be taken; "
+                            + "this Mac will sleep on its own schedule")
     }
 
     private func externalDisplayCondition() -> Bool {
-        settings.autoExternalDisplay && ExternalDisplaySupport.hasExternal(builtInFlags: displayInfo.builtInFlags())
+        // The page hides this rule on a Mac with no lid, and the engine has to
+        // agree (`Architecture/KeepAwake.md § Rules read from the machine`).
+        guard lidInfo.hasLid() else { return false }
+        return settings.autoExternalDisplay && hasExternalDisplay()
     }
+
+    private func externalDisplayAttached() -> Bool {
+        lidInfo.hasLid() && hasExternalDisplay()
+    }
+
+    private func hasExternalDisplay() -> Bool {
+        ExternalDisplaySupport.hasExternal(builtInFlags: displayInfo.builtInFlags())
+    }
+
+    /// **Definitely** on mains — the only reading that may hold a Mac awake, and
+    /// this module's fold of the port's three answers (`PowerInfoPort.supply()`
+    /// has why). A supply nothing named fails toward sleep, which is the
+    /// opposite of the background scan's fold in `PowerSource.isOnMains(_:)` and
+    /// the reason neither fold lives in the port.
+    private func onMains() -> Bool { power.supply() == .mains }
+
     private func powerCondition() -> Bool {
-        settings.autoPower && (power.snapshot().map { !$0.onBattery } ?? false)
+        settings.autoPower && onMains()
     }
-    private func appCondition() -> Bool {
+    private func appCondition() -> Bool { !holdingAppRules().isEmpty }
+
+    private func holdingAppRules() -> [String] {
         let rules = settings.appTriggers
-        guard !rules.isEmpty else { return false }
+        guard !rules.isEmpty else { return [] }
         // A rule may be narrowed to "only at the desk" or "only plugged in",
-        // so the same inputs the other conditions use are passed in.
-        return AppTriggerRules.isHolding(
+        // so the same inputs the other conditions use are passed in. The display
+        // one asks `lidInfo.hasLid()` the way `externalDisplayCondition` does,
+        // so the two agree. On a Mac with no lid it is false: «external display» means nothing there, and the rule must not
+        // fire from a display attached to a desktop.
+        return AppTriggerRules.holding(
             rules,
             running: Set(apps.runningBundleIDs()),
-            externalDisplay: ExternalDisplaySupport.hasExternal(builtInFlags: displayInfo.builtInFlags()),
-            onPower: power.snapshot().map { !$0.onBattery } ?? false)
+            externalDisplay: externalDisplayAttached(),
+            // The same reading as `powerCondition` above, not `snapshot()`,
+            // which is nil on every Mac without a battery.
+            onPower: onMains())
     }
     private func currentAutoConditionHolds() -> Bool {
         externalDisplayCondition() || powerCondition() || appCondition()
@@ -283,123 +516,102 @@ public final class KeepAwakeEngine: ModuleEngine, @unchecked Sendable {
     }
 
     private func handleExpiry() {
-        switch TimerPolicy.onExpiry(hasAutoCondition: currentAutoConditionHolds(), suppressed: suppressed) {
+        switch TimerPolicy.onExpiry(hasAutoCondition: currentAutoConditionHolds(),
+                                    suppressed: suppressed,
+                                    timerEndsAutomation: settings.timerEndsAutomation) {
         case .continueAsAuto:
             // The timer ran out and the Mac stays awake anyway, because a display
             // or the charger is holding it. Without this line the countdown simply
             // disappears and nothing accounts for the assertion still being held.
-            HelmLog.shared.info("keepawake", "timer ended; an automatic condition still holds")
-            manualOn = false
-            endDate = nil
-            startDate = nil
-            rememberSession()
-            recompute()
+            HelmLog.shared.info(Self.moduleID, "timer ended; an automatic condition still holds")
+            endSession(pausingRules: false)
         case .deactivate:
-            stopSession()
-        }
-    }
-
-    // MARK: - A session across the end of the process
-
-    /// Not private, so the tests that plant a session name the same keys the
-    /// engine reads rather than spelling them a second time.
-    enum SessionKey {
-        static let on = "sessionOn"
-        static let startedAt = "sessionStartedAt"
-        static let endsAt = "sessionEndsAt"
-    }
-
-    /// Written wherever the person's intent changes, and **not** in
-    /// `deactivate()`.
-    ///
-    /// `deactivate()` looks like the place for it and is the one place it must not
-    /// go: `applicationWillTerminate` calls it on every live engine
-    /// (`HelmApp/AppDelegate.swift:237`), so recording "off" there would erase the
-    /// session on every quit — including the silent updater's, which is the
-    /// relaunch this whole thing exists for. It would have been a fix that
-    /// changed nothing.
-    ///
-    /// The cost of that choice, stated: `deactivate()` also runs when the module
-    /// is switched off in Settings, and it cannot tell the two callers apart. So
-    /// switching Keep Awake off and on again resumes a session that has not
-    /// expired. Of the two possible mistakes, forgetting what the person asked for
-    /// is the one that was reported.
-    /// Stored against 2001 and not 1970, which is not a style choice: a `Date`
-    /// *is* a `Double` of seconds since the reference date, so that round-trips
-    /// exactly, while going through `timeIntervalSince1970` adds and then
-    /// subtracts 978 307 200 and loses the low-order bits. The restored deadline
-    /// then differs from the stored one by a fraction of a second — enough for a
-    /// re-scheduled expiry to miss the interval it was scheduled for, and enough
-    /// to make a test of it pass or fail on the fractional part of `Date()`.
-    private func rememberSession() {
-        store.set(manualOn, for: SessionKey.on)
-        store.set(startDate?.timeIntervalSinceReferenceDate ?? 0, for: SessionKey.startedAt)
-        store.set(endDate?.timeIntervalSinceReferenceDate ?? 0, for: SessionKey.endsAt)
-    }
-
-    private func restoreSession() {
-        let stamp = { (seconds: Double) -> Date? in
-            seconds > 0 ? Date(timeIntervalSinceReferenceDate: seconds) : nil
-        }
-        let storedStart = stamp(store.double(SessionKey.startedAt, default: 0))
-        let storedEnd = stamp(store.double(SessionKey.endsAt, default: 0))
-
-        switch SessionRestore.decide(manualOn: store.bool(SessionKey.on, default: false),
-                                     startDate: storedStart, endDate: storedEnd,
-                                     now: clock.now()) {
-        case .none:
-            let hadOne = store.bool(SessionKey.on, default: false)
-            manualOn = false
-            startDate = nil
-            endDate = nil
-            // The record goes with it, so a later launch cannot find the same
-            // spent deadline and weigh it again.
-            rememberSession()
-            // Worth a line precisely because nothing visible happens: this is the
-            // answer to "why did my Mac sleep" when the app was gone longer than
-            // the session had left.
-            if hadOne {
-                HelmLog.shared.info("keepawake", "a stored session had already ended")
+            // A session ending because a rule was asked to end with its timer
+            // reads, from outside, exactly like one ending because the timer
+            // ran out — and the two leave the Mac in different states: this one
+            // leaves an automatic condition true and deliberately ignored.
+            let ruleHolds = currentAutoConditionHolds()
+            if settings.timerEndsAutomation && ruleHolds {
+                HelmLog.shared.info(Self.moduleID,
+                                    "timer ended; automation suppressed until the trigger returns")
             }
-        case .indefinite:
-            manualOn = true
-            startDate = nil
-            endDate = nil
-            HelmLog.shared.info("keepawake", "restored a session with no deadline")
-        case .remaining(let left):
-            manualOn = true
-            startDate = storedStart
-            // The deadline the module decided on, not the one it read. The two
-            // differ wherever the decision bounded the stored pair — a clock
-            // that moved, or a pair that is credible as a duration and absurd
-            // as dates — and the countdown every surface draws is this date
-            // minus now, converted to an `Int`.
-            endDate = clock.now().addingTimeInterval(left)
-            scheduleExpiry(after: left)
-            HelmLog.shared.info("keepawake", "restored a session: \(Int(left / 60)) min left")
+            // **Not the person's `stopSession()`**, which hands the second half
+            // back to whoever is at the keyboard. This is the timer keeping the
+            // promise its own switch made, and its whole point is that it keeps
+            // it with nobody there — see `StopPress`.
+            endSession(pausingRules: ruleHolds)
         }
     }
 
     // MARK: - Battery guard
 
-    private func batteryCheck() {
-        guard let snap = power.snapshot() else { return }
-        if BatteryGuard.shouldDeactivate(enabled: settings.batteryGuardEnabled,
-                                          isOnBattery: snap.onBattery,
-                                          percent: snap.percent,
-                                          threshold: settings.batteryGuardPercent) {
-            // The session ends without the person touching anything, so the log is
-            // the only place that can say who ended it and why.
-            HelmLog.shared.info("keepawake", "battery guard stopped the session at "
-                                + "\(snap.percent)% (floor \(settings.batteryGuardPercent)%)")
-            stopSession()
+    /// What the screens read about the rules, whatever else this recompute
+    /// decides. Same three expressions `stopSession` consults, built once.
+    private func refreshTriggers() {
+        holdingApps = holdingAppRules()
+        triggeredConditions = []
+        if externalDisplayCondition() { triggeredConditions.insert(.externalDisplay) }
+        if powerCondition() { triggeredConditions.insert(.power) }
+        if !holdingApps.isEmpty { triggeredConditions.insert(.app) }
+    }
+
+    /// True while the charge is at or under the floor the person set.
+    private func batteryVetoes() -> Bool {
+        guard lidInfo.hasBattery() else { return false }
+        // No reading is two states and the supply tells them apart
+        // (`BatteryGuard.shouldDeactivateWithNoReading`).
+        guard let snap = power.snapshot() else {
+            return BatteryGuard.shouldDeactivateWithNoReading(
+                enabled: settings.batteryGuardEnabled, isOnMains: onMains())
         }
+        return BatteryGuard.shouldDeactivate(enabled: settings.batteryGuardEnabled,
+                                             isOnBattery: snap.onBattery,
+                                             percent: snap.percent,
+                                             threshold: settings.batteryGuardPercent)
+    }
+
+    /// Everything a running session holds, put down: the assertion, the lid
+    /// option, the timers, and with them `assertionRefused` and `isActive`,
+    /// which it clears. The caller's log line comes first.
+    private func letGo() {
+        assertions.release()
+        assertionRefused = false
+        if lid.active { lid.disengage() }
+        cancelTimers()
+        isActive = false
+    }
+
+    /// Let go, and say so once — not once per power notification.
+    private func releaseForBattery() {
+        activeConditions = []
+        // A session that was *asked for* counts, even though it never became
+        // active (`BatteryVetoNews.tookSomethingAway`). The question is
+        // asked there, not copied here, so the log line below and the
+        // notification the caller posts cannot disagree.
+        guard BatteryVetoNews.tookSomethingAway(active: isActive, manual: manualOn,
+                                                hasDeadline: endDate != nil)
+        else { emitState(); return }
+        // The session ends without the person touching anything, so the log
+        // says who ended it and why — and a figure it did not read has no
+        // business in it: 0 % is the one charge that means the Mac is about to
+        // go out.
+        let charge = power.snapshot().map { "\($0.percent)%" } ?? "an unreadable charge"
+        HelmLog.shared.info(Self.moduleID, "battery guard stopped the session at "
+                            + "\(charge) (floor \(settings.batteryGuardPercent)%)")
+        letGo()
+        // A hand-started session really is over — there is no deadline left to
+        // come back to. A rule is not: it holds again the moment the veto lifts.
+        manualOn = false
+        endDate = nil
+        startDate = nil
+        rememberSession()
+        emitState()
     }
 
     private func scheduleBatteryWatch() {
         batteryToken = clock.schedule(after: 30) { [weak self] in
             guard let self else { return }
-            self.batteryCheck()
+            self.recompute()
             if self.isActive { self.scheduleBatteryWatch() }
         }
     }
@@ -421,142 +633,204 @@ public final class KeepAwakeEngine: ModuleEngine, @unchecked Sendable {
               let t = JiggleTarget.nudge(from: p, in: b) else { return }
         pointer.move(to: t)
         // Announced because the system cannot tell this from a hand on the
-        // trackpad. Measured: a synthetic `mouseMoved` took the idle counter
-        // from 284,97 s to 0,30 s. The default interval here is five minutes —
-        // exactly `ScanSchedule.idleThreshold` — so anything deciding "has the
-        // person left" from that counter alone would find the Mac permanently
-        // busy, and **no background scan would ever run** for anybody with this
-        // switch on. `ScanCoordinator` subtracts what it hears here.
+        // trackpad: a synthetic `mouseMoved` resets the idle counter. The
+        // default interval here is five minutes — exactly
+        // `ScanSchedule.idleThreshold` — so anything deciding "has the person
+        // left" from that counter alone would find the Mac permanently busy, and
+        // **no background scan would ever run** for anybody with this switch
+        // on. `ScanCoordinator` subtracts what it hears here.
         NotificationCenter.default.post(name: .helmPointerNudged, object: nil)
     }
 
-    // MARK: - Clamshell
-
-    private func engageClamshell() {
-        if !clamshell.isSudoersInstalled() {
-            // Every false→true edge of `isActive` and every settings change
-            // reaches here, and while a prompt is up the disk still says the
-            // rule is missing — so without this the person got one password
-            // dialog per click for a single decision, each of them an
-            // `osascript` writing the same staging file in /etc/sudoers.d.
-            // A *declined* prompt is a different state: the flag clears when
-            // the prompt is answered, so the next session asks again.
-            guard !sudoersInstallInFlight else { return }
-            sudoersInstallInFlight = true
-            clamshell.installSudoers { [weak self] ok in
-                // The osascript callback arrives on a background queue; engine
-                // state and store writes belong on main.
-                DispatchQueue.main.async {
-                    self?.sudoersInstallFinished(granted: ok)
-                }
-            }
-        } else {
-            reallyEngageClamshell()
-        }
+    /// The person's own gesture on the lid switch: the one entry through which
+    /// the switch writes `clamshellEnabled`: the store write and
+    /// `settingsChanged()`. The engine learns of the
+    /// gesture two ways: the option's edge (`consumeEdge`) and `switchGesture`,
+    /// set here; `edge == .rising && switchGesture` is what tells the switch
+    /// from an outside write to the same key.
+    public func lidSwitchTurned(_ on: Bool) {
+        settings.setClamshellEnabled(on)
+        switchGesture = true
+        defer { switchGesture = false }
+        settingsChanged()
     }
 
-    /// The prompt has been answered, and only now is there a file to reason
-    /// about. Both questions asked while it was up were asked of a rule that
-    /// did not exist yet, so both are asked again here.
-    private func sudoersInstallFinished(granted: Bool) {
-        sudoersInstallInFlight = false
-        guard granted else { return }
-        reallyEngageClamshell()
-        releaseSudoersIfUnneeded()
+    /// What a settings edit does, in the order it does it — **the one spelling
+    /// of it**. `KeepAwakeSettings` reads the store at every access, so a write
+    /// nobody announces here is seen by the next `recompute` or read; what only
+    /// this call does is re-apply a running session's assertion, lid and jiggle,
+    /// and hand the option's falling edge to `lid.releaseIfUnneeded`.
+    public func settingsChanged() {
+        recompute()
+        let edge = reconcileActiveSettings()
+        lid.releaseIfUnneeded(switchedOff: edge == .falling)
     }
 
-    /// Switching the option off takes the passwordless-sudo rule back out.
-    ///
-    /// The rule is the price of the feature, not of having installed Helm: a
-    /// permanent NOPASSWD line in /etc/sudoers.d for something the user has
-    /// turned off is a grant nobody is holding. Silent on failure — the user
-    /// declined the password prompt, which is an answer, and the rule stays
-    /// until they say otherwise.
-    private func releaseSudoersIfUnneeded() {
-        guard !settings.clamshellEnabled, clamshell.isSudoersInstalled() else { return }
-        clamshell.removeSudoers { _ in }
-    }
-
-    private func reallyEngageClamshell() {
-        // The sudoers prompt is async; the session may have already ended (or
-        // clamshell may have been disabled) by the time the user answers it.
-        // Never disable sleep for a session that is no longer active.
-        guard isActive, settings.clamshellEnabled else { return }
-        store.set(true, for: "clamshellGuard")
-        _ = clamshell.setDisableSleep(true)
-        clamshellActive = true
-        // A change to the system's own sleep setting, made through sudo and
-        // outliving the process — the one thing this module does that a crash can
-        // leave behind. Both ends of it belong in the trail.
-        HelmLog.shared.info("keepawake", "closed-lid sleep disabled")
-    }
-
-    private func disengageClamshell() {
-        _ = clamshell.setDisableSleep(false)
-        store.set(false, for: "clamshellGuard")
-        clamshellActive = false
-        HelmLog.shared.info("keepawake", "closed-lid sleep restored")
-    }
+    /// Everything the lid coordinator queued has run — the removal prompt is
+    /// asked for on its own queue, so a test that counts the asks must wait for
+    /// it. See `ClamshellCoordinator.drainForTests`.
+    func drainClamshellForTests() async { await lid.drainForTests() }
 
     private func cancelTimers() {
         jiggleToken = nil
         batteryToken = nil
     }
 
-    // MARK: - Transport
+    // MARK: - What the engine says
 
-    /// Public because the page decodes it. It was typed out again over there,
-    /// matched to this one by field names across a JSON hop with no compiler
-    /// in between — and a field that stops matching does not fail, it silently
-    /// decodes to nothing and the screen keeps its defaults forever. That is
-    /// the bug `ModuleViewModel`'s own doc comment records, shipped once and
-    /// then re-created inside the modules.
-    public struct StatePayload: Codable {
-        public let isActive: Bool
-        public let conditions: [String]
-        public let clamshellActive: Bool
-        public let endDate: Date?
-        public let startDate: Date?
-    }
+    /// The state, as a stream: the latest one first, then every later one, in
+    /// order. **Registered before this returns, in the one hold of the lock that
+    /// replays what was last said**
+    /// (`Architecture/KeepAwake.md § How the model reaches the engine`).
+    /// Ending the iteration removes the subscriber.
+    public func stream() -> AsyncStream<StatePayload> { news.stream() }
 
-    private func wireTransport() {
-        localTransport.setHandler { [weak self] cmd in
-            guard let self else { return Data() }
-            // On main, like every other writer here. The display, power and
-            // application observers all deliver on the main thread; commands
-            // arrived on a concurrency pool, so `isActive`, `activeConditions`
-            // and the timer dates were written from two threads with no lock —
-            // and the class carried `@unchecked Sendable` without saying why.
-            await MainActor.run {
-            // Inside `MainActor.run`, which returns nothing: an unknown name
-            // leaves without doing anything, and the empty reply below is the
-            // same answer the caller would have got from a `default`.
-            guard let name = KeepAwakeCommand(rawValue: cmd.name) else { return }
-            switch name {
-            case .toggle:
-                self.toggleSession()
-            case .start:
-                if let payload = EngineReply.decode(KeepAwakeStart.self, from: cmd) {
-                    self.startSession(minutes: payload.minutes)
-                }
-            case .stop:
-                self.stopSession()
-            case .settingsChanged:
-                self.recompute()
-                self.reconcileActiveSettings()
-                self.releaseSudoersIfUnneeded()
-            }
-            }
-            return Data()
-        }
-    }
+    public var subscriberCount: Int { news.subscriberCount }
 
     private func emitState() {
         let payload = StatePayload(isActive: isActive,
-                                    conditions: activeConditions.map(\.rawValue).sorted(),
+                                    conditions: activeConditions,
                                     clamshellActive: clamshellActive,
                                     endDate: endDate,
-                                    startDate: startDate)
-        localTransport.emit(KeepAwakeEvent.state, encoding: payload)
+                                    startDate: startDate,
+                                    suppressed: suppressed,
+                                    triggeredConditions: triggeredConditions,
+                                    holdingApps: holdingApps,
+                                    batteryStopped: batteryStopped,
+                                    lidRefused: lidRefused,
+                                    lidGrantRemains: lidGrantRemains,
+                                    assertionRefused: assertionRefused)
+        // Compared, recorded and said under one lock, so the payload recorded
+        // as last is the one said last, and one equal to it is not said again.
+        emitLock.lock()
+        defer { emitLock.unlock() }
+        guard payload != lastEmitted else { return }
+        lastEmitted = payload
+        news.say(payload)
+    }
+}
+
+// MARK: - A session across the end of the process
+
+/// Where a session is written down, and what the next launch makes of what it
+/// finds.
+///
+/// An extension because this is a concern of its own: the only part of this
+/// engine addressed to a later process. Same file, because every field it
+/// writes is `private` to it.
+extension KeepAwakeEngine {
+    /// Not private, so the tests that plant a session name the same keys the
+    /// engine reads rather than spelling them a second time.
+    enum SessionKey {
+        static let on = "sessionOn"
+        static let startedAt = "sessionStartedAt"
+        static let endsAt = "sessionEndsAt"
+        /// The pause, which is the other half of what Stop can mean.
+        static let suppressed = "sessionSuppressed"
+    }
+
+    /// Written wherever the person's intent changes, and **not** in
+    /// `deactivate()`; the reason and its cost are on that doc comment.
+    ///
+    /// Stored against 2001 and not 1970, which is not a style choice: a `Date`
+    /// *is* a `Double` of seconds since the reference date, so that round-trips
+    /// exactly, while going through `timeIntervalSince1970` adds and then
+    /// subtracts 978 307 200 and loses the low-order bits. The restored deadline
+    /// then differs from the stored one by a fraction of a second — enough for a
+    /// re-scheduled expiry to miss the interval it was scheduled for, and enough
+    /// to make a test of it pass or fail on the fractional part of `Date()`.
+    ///
+    /// **The pause is written here too.** Pressing Stop while a *rule* holds
+    /// the Mac ends no session — there is none — it silences the rule. Without
+    /// the pause on disk, a relaunch (the updater's) lets the rule take the Mac
+    /// straight back with nobody having touched anything.
+    private func rememberSession() {
+        store.set(manualOn, for: SessionKey.on)
+        store.set(startDate?.timeIntervalSinceReferenceDate ?? 0, for: SessionKey.startedAt)
+        store.set(endDate?.timeIntervalSinceReferenceDate ?? 0, for: SessionKey.endsAt)
+        store.set(suppressed, for: SessionKey.suppressed)
+    }
+
+    /// Brings back what `SessionRestore` found worth keeping, as a *deadline*
+    /// rather than a duration: scheduling the original minutes again would end
+    /// the session later on every restart, so what is scheduled is what is left.
+    private func restoreSession() {
+        // Before the switch below, because two of its branches write the record
+        // back and would otherwise store a pause the flag has not been given
+        // yet. A pause outlives the process for the same reason a session does,
+        // and lifts on the same event: the trigger dropping and coming back,
+        // which the recompute after this decides.
+        suppressed = store.bool(SessionKey.suppressed, default: false)
+        // Raw, not `store.double(default: 0)`: a value that is no number reads as
+        // 0 there, and 0 is «no deadline».
+        let storedStart = SessionRestore.Stored(store.object(SessionKey.startedAt))
+        let storedEnd = SessionRestore.Stored(store.object(SessionKey.endsAt))
+
+        let decision = SessionRestore.decide(manualOn: store.bool(SessionKey.on, default: false),
+                                             start: storedStart, end: storedEnd, now: clock.now())
+        switch decision {
+        case .none, .unreadable:
+            let hadOne = store.bool(SessionKey.on, default: false)
+            manualOn = false
+            startDate = nil
+            endDate = nil
+            // The record goes with it, so a later launch cannot find the same
+            // spent deadline and weigh it again.
+            rememberSession()
+            // Worth a line precisely because nothing visible happens: this is the
+            // answer to "why did my Mac sleep" when the app was gone longer than
+            // the session had left.
+            if hadOne {
+                HelmLog.shared.info(Self.moduleID, decision == .unreadable
+                    ? "refused a stored session: its dates are not ones Helm writes"
+                    : "a stored session had already ended")
+            }
+        case .indefinite:
+            manualOn = true
+            startDate = nil
+            endDate = nil
+            HelmLog.shared.info(Self.moduleID, "restored a session with no deadline")
+        case .remaining(let left):
+            manualOn = true
+            startDate = storedStart.date
+            // The deadline the module decided on, not the one it read. The two
+            // differ wherever the decision bounded the stored pair — a clock
+            // that moved, or a pair that is credible as a duration and absurd
+            // as dates — and the countdown every surface draws is this date
+            // minus now, converted to an `Int`.
+            endDate = clock.now().addingTimeInterval(left)
+            scheduleExpiry(after: left)
+            // The countdown every surface draws, not a second reading of the
+            // same number: whole minutes would report a session with seconds
+            // left as over, and the log and the screen must say the same thing
+            // about the same session.
+            HelmLog.shared.info(Self.moduleID,
+                                "restored a session: \(TimerProgress.label(remaining: left)) left")
+        }
+    }
+}
+
+// MARK: - The one notification
+
+/// An extension because this is a concern of its own: the whole of what the
+/// engine does about a person who is not at the screen.
+extension KeepAwakeEngine {
+
+    /// One system notification, on the arrival of the veto that ended something
+    /// — the only event this module has that happens with nobody in front of the
+    /// screen. What is said and who is asked is `BatteryVetoNews`'s; this is the
+    /// call and the task that carries it.
+    ///
+    /// **The task captures no `self`.** The words are written and the port bound
+    /// out of the channel before it starts, so a notification waiting on a system
+    /// prompt holds none of the engine; `deactivate()` cancels it, because the
+    /// prompt can stand for minutes and a banner from a module the person has
+    /// just switched off is worse than no banner at all.
+    func tellSomebodyTheVetoArrived() {
+        guard let batteryVeto else { return }
+        let port = batteryVeto.port
+        let words = batteryVeto.words(settings.batteryGuardPercent)
+        noticeTask?.cancel()
+        noticeTask = Task { await BatteryVetoNews.tell(port, words) }
     }
 }

@@ -2,29 +2,24 @@
 // Copyright (C) 2026 Helm contributors
 
 import XCTest
-import HelmRuntime
 @testable import Module_VPN_Engine
 
-/// "No VPNs are configured" and "scutil did not answer" are different facts,
-/// and until now they were the same empty array.
+/// "No VPNs are configured" and "scutil did not answer" are different facts.
 ///
-/// `ScutilRunner.run` returns only the tool's stdout and throws the exit status
-/// away, and `parseList` skips every line it cannot read — so a failed read
-/// produced `[]`, exactly like a machine with nothing configured. Two things
-/// then went wrong at once, and the second is the worse one:
+/// `parseList` skips every line it cannot read, so a failed read parsed alone
+/// would produce `[]`, exactly like a machine with nothing configured. Two
+/// things would go wrong at once:
 ///
-/// 1. The page said "No VPNs in System Settings" while two were connected, and
-///    every per-app rule reported that its connection no longer exists. That is
-///    what the user photographed.
-/// 2. `refreshNow` computes what dropped as `_autoConnected - up`. With an
-///    empty read, **everything Helm ever raised looks dropped** — so the module
-///    concludes the tunnels went away, and now that a firing is announced, it
-///    would spin the ring and name a disconnection that never happened.
+/// 1. The page would say "No VPNs in System Settings" while two were
+///    connected, and every per-app rule would report its connection gone.
+/// 2. `refreshNow` computes what dropped from `_autoConnected` and what is up.
+///    With an empty read **everything Helm ever raised looks dropped**, and the
+///    ring would name a disconnection that never happened.
 ///
 /// The discriminator: a real answer either carries the header `scutil --nc
 /// list` prints before it enumerates anything — present even on a machine with
-/// no VPNs at all, checked against the real tool — or contains at least one row
-/// we could read. Nothing else is an answer.
+/// no VPNs at all — or contains at least one row we could read. Nothing else
+/// is an answer.
 final class UnreadableListTests: XCTestCase {
 
     private let header = "Available network connection services in the current set (*=enabled):"
@@ -34,10 +29,10 @@ final class UnreadableListTests: XCTestCase {
     }
 
     private func makeEngine(_ runner: FakeRunner) -> VPNEngine {
-        VPNEngine(settings: VPNSettings(store: NamespacedStore(namespace: "vpn",
-                                                               backing: InMemoryKeyValueStore())),
+        VPNEngine(settings: VPNSettings.inMemory(),
                   runner: runner,
                   apps: FakeApps(),
+                  interfaces: FakeInterfaces(), exit: FakeExit(), speed: FakeSpeed(),
                   work: .inline)
     }
 
@@ -67,8 +62,7 @@ final class UnreadableListTests: XCTestCase {
     // MARK: - What the engine does with a silence
 
     func testAnUnreadableRefreshKeepsTheConnectionsItAlreadyHad() {
-        let runner = FakeRunner()
-        runner.listOutput = row("Connected", "work")
+        let runner = FakeRunner(list: row("Connected", "work"))
         let engine = makeEngine(runner)
         engine.refresh()
         XCTAssertEqual(engine.connections.map(\.name), ["work"])
@@ -82,8 +76,7 @@ final class UnreadableListTests: XCTestCase {
     }
 
     func testAnAnswerSayingNothingIsConfiguredIsStillObeyed() {
-        let runner = FakeRunner()
-        runner.listOutput = row("Connected", "work")
+        let runner = FakeRunner(list: row("Connected", "work"))
         let engine = makeEngine(runner)
         engine.refresh()
 
@@ -98,8 +91,7 @@ final class UnreadableListTests: XCTestCase {
     /// The dangerous half: a read that failed must not look like every tunnel
     /// dropping at once.
     func testAnUnreadableRefreshDoesNotAnnounceADisconnection() {
-        let runner = FakeRunner()
-        runner.listOutput = row("Connected", "work")
+        let runner = FakeRunner(list: row("Connected", "work"))
         let engine = makeEngine(runner)
         engine.connect("work", auto: true)
         engine.refresh()                    // it came up because of us

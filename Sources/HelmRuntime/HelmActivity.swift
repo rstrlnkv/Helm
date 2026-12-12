@@ -3,26 +3,22 @@ import os
 
 /// What the app is doing, while it is doing it.
 ///
-/// The memory trail says what a phase cost once it is over, and that has never
-/// been enough: a spike of 75 → 508 → 1066 → 1338 MB across ninety seconds sat
-/// in the log with no operation named beside it, and a run of timer samples was
-/// read as an idle app while `listApps` and `appSizes` were running between
-/// them. A footprint with no phase against it can only be guessed at.
+/// The memory trail says what a phase cost once it is over; a footprint with no
+/// phase named against it can only be guessed at.
+/// Architecture/DiagnosticsLog.md § The activity registry.
 ///
-/// Written by engines, read by whoever asks — the same shape as `HelmLog`, and
-/// for the same reason: a module publishes what it is doing without anyone being
-/// able to reach in and command it. Nothing here crosses a transport, because
-/// nothing here carries a decision.
+/// Written by engines, read by whoever asks, like `HelmLog`: a module publishes
+/// what it is doing, and nothing here takes a command.
 ///
 /// Also emits `os_signpost` intervals, so the same boundaries land on the
 /// Instruments timeline beside the allocator's own. One call site, two readers;
-/// finer-grained signposts (per file, per chunk) stay direct calls and never
-/// enter this registry, which is phase-level only.
+/// a finer-grained signpost (per file, per chunk), if one is added, stays a
+/// direct call and does not enter this registry, which is phase-level only.
 public enum HelmActivity {
 
     public struct Running: Sendable, Equatable {
         public let label: String
-        public let started: Date
+        let started: Date
         public init(label: String, started: Date) {
             self.label = label
             self.started = started
@@ -32,11 +28,11 @@ public enum HelmActivity {
     /// A leaked interval must not grow without bound: this is the mechanism for
     /// finding memory bugs and must not become one. Past the limit a phase runs
     /// unregistered rather than failing — the work matters more than the record.
-    public static let liveLimit = 64
+    static let liveLimit = 64
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var live: [String: Running] = [:]
-    private static let signposts = OSLog(subsystem: "com.helm.app", category: .pointsOfInterest)
+    private static let signposts = OSLog(subsystem: AppBuild.releaseIdentifier, category: .pointsOfInterest)
 
     /// Runs `body` as a named phase. The `defer` closes the interval on every way
     /// out — return, throw, cancellation — which is the whole reason this is a
@@ -44,12 +40,8 @@ public enum HelmActivity {
     @discardableResult
     public static func phase<T>(_ label: String, _ body: () throws -> T) rethrows -> T {
         let id = OSSignpostID(log: signposts)
-        begin(label)
-        os_signpost(.begin, log: signposts, name: "phase", signpostID: id, "%{public}s", label)
-        defer {
-            os_signpost(.end, log: signposts, name: "phase", signpostID: id, "%{public}s", label)
-            end(label)
-        }
+        open(label, id)
+        defer { close(label, id) }
         return try body()
     }
 
@@ -58,13 +50,19 @@ public enum HelmActivity {
     @discardableResult
     public static func phase<T>(_ label: String, _ body: () async throws -> T) async rethrows -> T {
         let id = OSSignpostID(log: signposts)
+        open(label, id)
+        defer { close(label, id) }
+        return try await body()
+    }
+
+    private static func open(_ label: String, _ id: OSSignpostID) {
         begin(label)
         os_signpost(.begin, log: signposts, name: "phase", signpostID: id, "%{public}s", label)
-        defer {
-            os_signpost(.end, log: signposts, name: "phase", signpostID: id, "%{public}s", label)
-            end(label)
-        }
-        return try await body()
+    }
+
+    private static func close(_ label: String, _ id: OSSignpostID) {
+        os_signpost(.end, log: signposts, name: "phase", signpostID: id, "%{public}s", label)
+        end(label)
     }
 
     public static func begin(_ label: String) {
@@ -73,10 +71,7 @@ public enum HelmActivity {
         live[label] = Running(label: label, started: Date())
     }
 
-    public static func end(_ label: String) {
-        lock.lock(); defer { lock.unlock() }
-        live[label] = nil
-    }
+    public static func end(_ label: String) { lock.withLock { live[label] = nil } }
 
     /// Everything a module had open, dropped with the module. `ModuleHost` owns
     /// the lifecycle, so it is the only place with standing to do this: a scan
@@ -88,31 +83,24 @@ public enum HelmActivity {
         }
     }
 
-    public static var running: [Running] {
-        lock.lock(); defer { lock.unlock() }
-        return Array(live.values)
-    }
-
-    /// For tests, which must not inherit another test's phases.
-    static func reset() {
-        lock.lock(); defer { lock.unlock() }
-        live.removeAll()
-    }
+    public static var running: [Running] { lock.withLock { Array(live.values) } }
 
     /// The phrase that goes after a memory reading.
     ///
     /// Oldest first, because a phase that has been running for forty minutes is
     /// the finding. Never timed out and never hidden for being too old — that
     /// would hide the one class of defect this exists to surface.
-    /// `excluding` is the phase asking. A phase's own line reports what it cost,
-    /// and it knows its own name — what it cannot know is what else was running
-    /// beside it, which is the only thing worth appending. Without this the line
-    /// read `uninstaller.appSizes: 59 MB — nothing running`, which denies the
-    /// operation named at the start of the same sentence.
-    public static func describe(_ running: [Running], now: Date = Date(),
+    /// `excluding` is the phase asking: its line already names it, and what is
+    /// worth appending is what else ran beside it.
+    ///
+    /// «No phases running», not «nothing running»: an empty registry means no
+    /// *named phase* is open. The SwiftUI render, a VPN refresh, the Layout tap,
+    /// the update check and the trash sweep all run outside this registry, so
+    /// the line must not call the app idle.
+    static func describe(_ running: [Running], now: Date = Date(),
                                 excluding label: String? = nil) -> String {
         let running = running.filter { $0.label != label }
-        guard !running.isEmpty else { return label == nil ? "nothing running" : "" }
+        guard !running.isEmpty else { return label == nil ? "no phases running" : "" }
         return running
             .sorted { $0.started < $1.started }
             .map { "\($0.label) \(Int(now.timeIntervalSince($0.started))) s" }

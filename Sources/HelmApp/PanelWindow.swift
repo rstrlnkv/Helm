@@ -4,18 +4,15 @@ import HelmRuntime
 import HelmUI
 
 /// Borderless, non-activating panel shown below the status item; stacks each
-/// enabled module's panel tile (settings/quit live in the right-click menu).
+/// enabled module's panel tile (settings/quit live in the right-click menu and, when
+/// switched on, the panel's footer).
 /// Borderless panels can't normally become key; this one must, so its SwiftUI
 /// controls (toggles, text fields) accept input.
 private final class KeyablePanel: NSPanel {
     override var canBecomeKey: Bool { true }
 
-    /// Escape closes it, as every menu and popover on the machine does.
-    ///
-    /// The panel took key focus so its controls would accept input, and then
-    /// answered only the mouse: clicking outside dismissed it, Escape did
-    /// nothing at all. Somebody who opened it from the keyboard shortcut had no
-    /// way to close it from the keyboard.
+    /// Escape closes it, as every menu and popover on the machine does, so a
+    /// panel opened from the keyboard can be closed from it.
     ///
     /// `cancelOperation` rather than a key handler: it is what AppKit sends for
     /// Escape *and* for ⌘. , and it arrives after the responder chain has had
@@ -29,46 +26,36 @@ private final class KeyablePanel: NSPanel {
 
 /// One width for the strip window and the card content inside it.
 ///
-/// It was briefly a setting, on the argument that the column count follows from
-/// it. It does — 480 buys a third column — and that is not a reason to ask:
-/// three columns of 147 pt in a menu-bar panel is a grid nobody wants and a
-/// question everybody has to answer once.
+/// Not a setting: a wider panel buys a third column, and three narrow columns
+/// in a menu-bar panel are a grid nobody wants and a question everybody would
+/// have to answer once.
 ///
-/// **320, not the 300 it shipped at.** `PanelGrid.minimumTile` is 144 and the
-/// prose under it argues the floor properly — «below it a button already costs
-/// the figure it sits under» — and then 300 pt bought two columns of 134. Every
-/// 1×1 in the app was 10 pt under a floor the app itself had written down. 320
-/// is the width the mockups always used, and it makes the rule true: two tiles
-/// of exactly 144.
-///
-/// Internal rather than `private` so `PanelWidthTests` can read it. Written out
-/// as 300, that test went on passing after the panel moved to 320 — both answer
-/// two columns — which is a check that cannot fail for the thing it is named
-/// after.
-let helmPanelWidth: CGFloat = 320
+/// **320** is two `PanelGrid.minimumTile` tiles of exactly 144, one
+/// `PanelGrid.gap` and `PanelGrid.padding` either side: below the floor a
+/// button already costs the figure it sits under.
+let helmPanelWidth: CGFloat = PanelGrid.minimumTile * 2 + PanelGrid.gap + PanelGrid.padding * 2
 /// Room on each side of the card for the glass to cast into.
 ///
-/// A window shadow is drawn by the window server *outside* the frame, so the
-/// strip could be exactly as wide as the card. Glass draws its shading inside
-/// the view, so with the two the same width the card's own shadow was cut off
-/// flat at the left and right edges. The band is transparent and behaves like
-/// the rest of the strip below the card: a click there dismisses the panel.
+/// Glass draws its shading inside the view, unlike a window shadow, so a strip
+/// as wide as the card would cut the card's shadow off flat at the left and
+/// right edges. The band is transparent and behaves like the rest of the strip
+/// below the card: a click there dismisses the panel.
 private let helmPanelShadowMargin: CGFloat = 28
 
 @MainActor final class HelmPanel: NSObject {
     private let panel: NSPanel
-    private let hosting: NSHostingView<HelmPanelContent>
     private var dismissMonitor: Any?
+    /// The global monitor never sees a click into Helm's own windows (Settings);
+    /// this one does.
+    private var localDismissMonitor: Any?
     private var dismissObserver: NSObjectProtocol?
     private var statusButtonScreenFrame: NSRect = .zero
     /// Screen the panel was opened on; clamping target for repositioning.
     private var anchorScreen: NSScreen?
 
     init(host: ModuleHost) {
-        // A placeholder — `reframe()` sets the real frame before every open —
-        // but spelled from the width rather than left at the 300 the panel
-        // shipped at before it went to 320. A stale number in a placeholder is
-        // the next person's evidence about what the panel is.
+        // A placeholder (`reframe()` sets the real frame before every open),
+        // spelled from the width so it cannot become a stale number.
         let panel = KeyablePanel(
             contentRect: NSRect(x: 0, y: 0,
                                 width: helmPanelWidth + helmPanelShadowMargin * 2, height: 200),
@@ -85,12 +72,10 @@ private let helmPanelShadowMargin: CGFloat = 28
         panel.isOpaque = false
         panel.backgroundColor = .clear
         // The window draws no shadow: Liquid Glass carries its own, and the two
-        // disagree about what the silhouette is. With `.regularMaterial` the
-        // window's shadow was derived from the opaque part — the card — and
-        // looked right. Glass paints its backdrop across the hosting view,
-        // which is a transparent strip running from the status item to the
-        // bottom of the screen, so AppKit started shading *that*: a hairline
-        // tracing the shadow instead of the card's edge.
+        // disagree about what the silhouette is. Glass paints its backdrop
+        // across the hosting view, a transparent strip from the status item to
+        // the bottom of the screen, so a window shadow would trace the strip
+        // rather than the card's edge.
         panel.hasShadow = false
         panel.isMovable = false
         self.panel = panel
@@ -98,13 +83,12 @@ private let helmPanelShadowMargin: CGFloat = 28
         // Sized ONCE per open (a transparent strip from the status item to the
         // screen bottom) and never moved while visible: moving a transparent
         // layer-backed window drags its composited surface ahead of the SwiftUI
-        // redraw, which is what made an animating card look like it slid. The
-        // card is top-pinned and animates entirely inside the static window.
-        // A plain NSHostingView is used deliberately — a custom hitTest here
-        // previously swallowed every click.
+        // redraw, so an animating card would look like it slid. The card is
+        // top-pinned and animates entirely inside the static window.
+        // A plain NSHostingView, deliberately: a custom hitTest here swallows
+        // every click.
         let hosting = NSHostingView(rootView: HelmPanelContent(host: host))
         hosting.sizingOptions = []
-        self.hosting = hosting
         panel.contentView = hosting
         super.init()
         dismissObserver = NotificationCenter.default.addObserver(
@@ -131,8 +115,7 @@ private let helmPanelShadowMargin: CGFloat = 28
     }
 
     /// Whether the panel is on screen, for a caller that wants it open rather
-    /// than toggled. The one accessor: a second one spelled `isVisible` sat
-    /// beside this saying the same thing and was read by nobody.
+    /// than toggled.
     var isShown: Bool { panel.isVisible }
 
     private func hide() {
@@ -142,10 +125,9 @@ private let helmPanelShadowMargin: CGFloat = 28
 
     /// The strip, sized and clamped to the screen the panel was opened on.
     ///
-    /// Pulled out of `toggle` when the width became a setting: changing it
-    /// while the panel is open has to move the window, and re-deriving the
-    /// frame from the anchor is the only way that stays centred on the status
-    /// item rather than growing off one edge.
+    /// Called once per opening, before the panel is ordered front. Derived from
+    /// the anchor, so it stays centred on the status item rather than growing
+    /// off one edge.
     private func reframe() {
         let visible = anchorScreen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
         let margin: CGFloat = 8
@@ -173,12 +155,22 @@ private let helmPanelShadowMargin: CGFloat = 28
             if self.statusButtonScreenFrame.contains(loc) { return }
             self.hide()
         }
+        localDismissMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, event.window !== self.panel else { return event }
+            if self.statusButtonScreenFrame.contains(NSEvent.mouseLocation) { return event }
+            self.hide()
+            return event
+        }
     }
 
     private func removeDismissMonitor() {
         if let dismissMonitor {
             NSEvent.removeMonitor(dismissMonitor)
             self.dismissMonitor = nil
+        }
+        if let localDismissMonitor {
+            NSEvent.removeMonitor(localDismissMonitor)
+            self.localDismissMonitor = nil
         }
     }
 }

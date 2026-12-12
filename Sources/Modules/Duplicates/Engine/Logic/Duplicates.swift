@@ -1,14 +1,15 @@
+import CryptoKit
 import Foundation
 import HelmRuntime
 
 /// One file, as the duplicate search needs it.
-public struct FileFacts: Hashable, Sendable {
-    public let path: String
-    public let bytes: Int
+struct FileFacts: Hashable, Sendable {
+    let path: String
+    let bytes: Int
     /// The inode. Two paths sharing one are one file wearing two names — a
     /// hard link — and deleting either frees nothing, so the pair must never
     /// be offered as a duplicate.
-    public let fileID: UInt64
+    let fileID: UInt64
     /// What it occupies, as opposed to how long it is.
     ///
     /// The two are separate on purpose. Grouping by size is a *content*
@@ -16,28 +17,28 @@ public struct FileFacts: Hashable, Sendable {
     /// agree on that and need not agree on blocks, so grouping by what they
     /// occupy would lose duplicates — a worse failure than an imprecise total.
     /// The arithmetic the screen shows is about space, so it uses this.
-    public let allocated: Int
-    /// When the file arrived in its folder — the Finder's "Date Added", and
-    /// what decides which copy stays. Not the creation date: a file carries
+    let allocated: Int
+    /// When the file arrived in its folder — the Finder's "Date Added", one of
+    /// the rungs that decide which copy stays. Not the creation date: a file carries
     /// that with it when it is copied, so it would call the copy exactly as old
     /// as the original. nil on a volume that does not record it.
-    public let added: Date?
+    let added: Date?
     /// The APFS clone family, when the volume has one. Files sharing it share
     /// their blocks, so removing one of them frees nothing — the same reasoning
     /// as `fileID` above, one level up: a hard link is one file with two names,
     /// a clone is two files with one set of blocks.
-    public let cloneFamily: UInt64?
-    /// When the contents last changed, to the resolution `lstat` reports.
+    let cloneFamily: UInt64?
+    /// When the contents last changed.
     ///
     /// Part of what identifies a file to `HashCache`, together with the inode
     /// and the size: a digest may only be reused while all three still hold.
-    /// Free to collect — the walk already calls `lstat` on every candidate for
-    /// the inode and the device.
-    public let modified: TimeInterval?
+    /// Free to collect — `BulkWalk` hands it over with each entry, as it does
+    /// the inode.
+    let modified: TimeInterval?
 
-    public init(path: String, bytes: Int, fileID: UInt64, added: Date? = nil,
-                allocated: Int? = nil, cloneFamily: UInt64? = nil,
-                modified: TimeInterval? = nil) {
+    init(path: String, bytes: Int, fileID: UInt64, added: Date? = nil,
+         allocated: Int? = nil, cloneFamily: UInt64? = nil,
+         modified: TimeInterval? = nil) {
         self.path = path
         self.bytes = bytes
         self.fileID = fileID
@@ -49,16 +50,14 @@ public struct FileFacts: Hashable, Sendable {
 }
 
 /// Files with identical content, and what keeping only one would free.
-public struct DuplicateGroup: Codable, Equatable, Sendable, Identifiable {
+public struct DuplicateGroup: Equatable, Sendable, Identifiable {
 
     /// One copy, with what it occupies.
     ///
     /// Each copy carries its own figure because content-identical files need
     /// not agree on one: an APFS clone or an HFS-compressed copy occupies far
-    /// less than its logical length. The group used to hold a single size and
-    /// multiply it, which made the answer depend on which copy the walk reached
-    /// first.
-    public struct Copy: Codable, Equatable, Sendable {
+    /// less than its logical length.
+    public struct Copy: Equatable, Sendable {
         public let path: String
         public let bytes: Int
         /// The APFS clone family this copy belongs to, when the volume has one.
@@ -68,19 +67,48 @@ public struct DuplicateGroup: Codable, Equatable, Sendable, Identifiable {
         /// that. `nil` means no family, or a read that failed, and counts as a
         /// file of its own: under-reporting space somebody really gets back is
         /// the worse of the two errors.
-        public let cloneFamily: UInt64?
+        let cloneFamily: UInt64?
+        /// When this copy arrived in its folder — the Finder's "Date Added",
+        /// one of the rungs `SurvivingCopy` reads.
+        ///
+        /// The walk already reads it for that decision; carrying it here is what
+        /// lets the copy that stays be re-decided from the group alone, without
+        /// reading the folder again. `nil` on a volume that does not record it.
+        public let added: Date?
 
-        public init(path: String, bytes: Int, cloneFamily: UInt64? = nil) {
+        public init(path: String, bytes: Int, cloneFamily: UInt64? = nil,
+                    added: Date? = nil) {
             self.path = path
             self.bytes = bytes
             self.cloneFamily = cloneFamily
+            self.added = added
         }
     }
 
     /// The copies, the one that stays first — `SurvivingCopy`'s order.
     public let copies: [Copy]
 
-    public var id: String { copies.first?.path ?? "" }
+    /// What the group is, independent of how its copies are arranged.
+    ///
+    /// Not the survivor's path, which is a fact about the *order* of the array:
+    /// re-deciding which copy stays permutes `copies`, and
+    /// `ForEach(dvm.groups)` would then read one group as a removal and an
+    /// insertion, animating a change nobody made. The paths sorted are the same
+    /// set however it is arranged.
+    ///
+    /// A digest and not the paths themselves: an identity travels into places a
+    /// path may not go, and it stays one short
+    /// string for a group of forty copies. Separated by NUL, which is the one
+    /// byte a POSIX path cannot hold, so two copies cannot be run together into
+    /// the spelling of a third.
+    public var id: String {
+        var bytes: [UInt8] = []
+        for path in copies.map(\.path).sorted() {
+            bytes.append(contentsOf: path.utf8)
+            bytes.append(0)
+        }
+        return HexDigest.string(of: SHA256.hash(data: bytes))
+    }
     /// Every path holding this content, in the same order.
     public var paths: [String] { copies.map(\.path) }
     /// The size of one copy: the one that stays.
@@ -88,25 +116,39 @@ public struct DuplicateGroup: Codable, Equatable, Sendable, Identifiable {
     /// What deleting all but the first actually returns to the disk.
     ///
     /// Not the sum of their sizes. On APFS a clone shares its blocks with the
-    /// copy it was made from, so removing it frees nothing — measured here, a
-    /// 20 MB file cloned with `cp -c` cost 0 bytes of free space while a real
-    /// copy cost 20 MB, and `stat` reported the same allocated size for both.
-    /// Adding the sizes up promised space the disk would not give back, and the
-    /// promise was exactly double for a folder of Finder duplicates.
+    /// copy it was made from, so removing it frees nothing, though `stat`
+    /// reports the same allocated size for a clone and a real copy.
     public var wasted: Int {
-        CloneShare.reclaimable(
-            removing: copies.dropFirst().map { (id: $0.cloneFamily, bytes: $0.bytes) },
-            keeping: copies.first.map { [$0.cloneFamily] } ?? [])
+        Self.reclaimable(marking: Set(copies.dropFirst().map(\.path)), in: [self])
+    }
+
+    /// Bytes the disk gains when `marked` goes and every other copy on the
+    /// screen stays.
+    ///
+    /// The one rule, asked by the group (`wasted`), by the bar under the list and
+    /// by the toolbar's total, so the confirmation and the banner inherit one
+    /// figure. Adding `Copy.bytes` up would quote double on the ordinary case:
+    /// Finder's Duplicate command makes clones.
+    ///
+    /// **Over every group at once, not group by group.** It is the same slate
+    /// `HelmTrash` opens for the batch, so the figure before the press and the
+    /// figure after it are arithmetic of the same shape; a family counted once per
+    /// group would part company with the banner the moment one spanned two.
+    ///
+    /// What stays is every copy that is not marked — not merely each group's
+    /// survivor. A clone left unticked holds its family's blocks exactly as the
+    /// survivor does.
+    static func reclaimable(marking marked: Set<String>,
+                                   in groups: [DuplicateGroup]) -> Int {
+        let copies = groups.flatMap(\.copies)
+        return CloneShare.reclaimable(
+            removing: copies.filter { marked.contains($0.path) }
+                .map { (id: $0.cloneFamily, bytes: $0.bytes) },
+            keeping: copies.filter { !marked.contains($0.path) }.map(\.cloneFamily))
     }
 
     public init(copies: [Copy]) {
         self.copies = copies
-    }
-
-    /// Where every copy is known to occupy the same amount — a fixture, or a
-    /// group being rebuilt from paths alone.
-    public init(bytes: Int, paths: [String]) {
-        self.copies = paths.map { Copy(path: $0, bytes: bytes) }
     }
 }
 
@@ -118,11 +160,12 @@ public struct DuplicateGroup: Codable, Equatable, Sendable, Identifiable {
 /// where the cheap check agrees. A file that cannot be read cannot be judged
 /// and leaves the running — reporting it "identical" unread would be a guess
 /// wearing a fact's clothing.
-public enum Duplicates {
+enum Duplicates {
 
     /// Groups worth hashing: same size, above the floor, more than one file —
     /// with hard-linked twins collapsed to one representative first.
-    public static func sizeGroups(_ files: [FileFacts], minBytes: Int) -> [[FileFacts]] {
+    static func sizeGroups(_ files: [FileFacts], minBytes: Int,
+                           by rule: KeepRule) -> [[FileFacts]] {
         var byID: [UInt64: FileFacts] = [:]
         // fileID 0 means the inode could not be read. Unknown is not "the
         // same": collapsing all unknowns into one representative would hide
@@ -138,8 +181,12 @@ public enum Duplicates {
                 // apart. Reached-first is the walk order, which is not a fact
                 // about the files. The one that would survive among its own
                 // names stands for them all.
-                let keeper = SurvivingCopy.order([standing, file]).first
-                byID[file.fileID] = keeper == standing.path ? standing : file
+                //
+                // **Chosen before the hashing, and the policy is why.** The
+                // representative is what the group would offer to keep, so
+                // deciding it by one rule and the survivor by another would let
+                // a search set to «by place» keep the name in Downloads.
+                byID[file.fileID] = SurvivingCopy.order([standing, file], by: rule)[0]
             } else {
                 byID[file.fileID] = file
             }
@@ -155,63 +202,34 @@ public enum Duplicates {
 
     /// Splits one candidate group by a digest. Files whose digest cannot be
     /// taken are dropped; sub-groups of one stop being candidates.
-    public static func refine(_ group: [FileFacts],
-                              by digest: (FileFacts) -> String?) -> [[FileFacts]] {
+    static func refine(_ group: [FileFacts],
+                       by digest: (FileFacts) -> String?) -> [[FileFacts]] {
         var byDigest: [String: [FileFacts]] = [:]
         for file in group {
             guard let d = digest(file) else { continue }
             byDigest[d, default: []].append(file)
         }
         // Sorted, not `Dictionary.values`: that order comes from a hash seeded
-        // per process, so the same folder listed its groups differently on
-        // every launch. `SurvivingCopy` goes to the trouble of a third tiebreak
-        // so a row does not move between scans; between groups nothing did.
+        // per process, so the same folder would list its groups differently on
+        // every launch.
         return byDigest.keys.sorted().compactMap { key in
             let group = byDigest[key]!
             return group.count > 1 ? group : nil
         }
     }
 
-    /// One group, assembled the one way.
+    /// One group, assembled the one way, by `DuplicateScanner.find` and by the tests that need a group without a disk.
     ///
-    /// There are two pipelines over the same three passes: this file's
-    /// `groups`, which the unit tests drive, and `DuplicateScanner.find`, which
-    /// the engine drives concurrently. When `SurvivingCopy` replaced the
-    /// alphabetical rule it was wired into the first and not the second, so the
-    /// page explained one rule in its tooltip while the app followed another.
-    /// Both call this now, and a change to which copy survives cannot land in
-    /// one line and miss the other.
-    public static func group(_ identical: [FileFacts]) -> DuplicateGroup {
+    /// The one place a group is built, so the rule the page explains is the
+    /// rule the scanner follows.
+    static func group(_ identical: [FileFacts], by rule: KeepRule) -> DuplicateGroup {
         // Each copy with what it occupies, because `wasted` promises what
         // removing the extras frees and the removal reports the same measure.
-        // One size for the group took it from the walk order while the paths
-        // came from the survivor rule — two orderings of one array — so a clone
-        // beside its original reported nothing wasted or everything wasted
-        // depending on which was reached first.
-        let occupied = Dictionary(identical.map { ($0.path, $0.allocated) },
-                                  uniquingKeysWith: { first, _ in first })
-        let families = Dictionary(identical.map { ($0.path, $0.cloneFamily) },
-                                  uniquingKeysWith: { first, _ in first })
-        return DuplicateGroup(copies: SurvivingCopy.order(identical).map {
-            DuplicateGroup.Copy(path: $0, bytes: occupied[$0] ?? 0,
-                                cloneFamily: families[$0] ?? nil)
+        // One size for the group would follow the walk order, so a clone beside
+        // its original would read as nothing or everything wasted.
+        DuplicateGroup(copies: SurvivingCopy.order(identical, by: rule).map { fact in
+            DuplicateGroup.Copy(path: fact.path, bytes: fact.allocated,
+                                cloneFamily: fact.cloneFamily, added: fact.added)
         })
-    }
-
-    /// The whole pipeline: size → prefix hash → full hash → groups, largest
-    /// waste first. `partial` and `full` are injected so the pipeline can be
-    /// tested without a disk and driven with real hashing in production.
-    public static func groups(files: [FileFacts], minBytes: Int,
-                              partial: (FileFacts) -> String?,
-                              full: (FileFacts) -> String?) -> [DuplicateGroup] {
-        var result: [DuplicateGroup] = []
-        for candidates in sizeGroups(files, minBytes: minBytes) {
-            for byPrefix in refine(candidates, by: partial) {
-                for identical in refine(byPrefix, by: full) {
-                    result.append(group(identical))
-                }
-            }
-        }
-        return result.sorted { $0.wasted > $1.wasted }
     }
 }

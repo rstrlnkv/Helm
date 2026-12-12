@@ -1,85 +1,84 @@
 import HelmRuntime
 import HelmUI
+import Module_Duplicates_Engine
 import SwiftUI
 
 /// The module's page: pick a folder, watch it read, decide what goes.
-public struct DuplicatesSettingsPage: View {
+struct DuplicatesSettingsPage: View {
     /// Observed, never owned: Settings tears this page down on every sidebar
-    /// visit, and a `@StateObject` here took the search, the basket and the
-    /// phase with it. Hashing a folder is minutes of reading and there is no
-    /// on-disk cache behind it — the view model outlives the page.
+    /// visit, and hashing a folder is minutes of reading with no on-disk cache
+    /// behind it, so the view model outlives the page.
     @ObservedObject private var dvm: DuplicatesViewModel
     @State private var confirming = false
     @State private var diskAccess: PermissionState = .granted
-    /// The width of the pane, which decides what the toolbar can carry.
-    @State private var paneWidth: CGFloat = 0
 
-    public init(vm: ModuleViewModel, store: NamespacedStore) {
-        dvm = DuplicatesViewModel.shared(vm: vm, store: store)
+    init(dvm: DuplicatesViewModel) {
+        self.dvm = dvm
     }
 
-    public var body: some View {
+    var body: some View {
         VStack(spacing: 0) {
-            // What the pane offers, read from something that cannot want more
-            // than it is given. Hung on the toolbar itself — which is where it
-            // was — this reported the width the row *resolved to*, and once the
-            // row overflows that is what the row demanded: 935 pt inside an
-            // 810 pt pane in Russian. Worse, it latched: a reading over the
-            // threshold added the count, which made the row wider still, so
-            // nothing could ever bring it back down. A zero-height,
-            // zero-minimum child has no opinion of its own, so it resolves to
-            // exactly the proposal.
-            Color.clear
-                .frame(height: 0)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
-                    paneWidth = $0
-                }
             // Page level: without the grant the walk simply sees less, and a
             // short answer looks exactly like a clean one.
             if diskAccess == .denied {
                 HelmPermissionNote(need: .fullDiskAccess, text: DupStr.needsAccess)
-                    .padding(.horizontal, 20).padding(.vertical, 10)
+                    .helmPageStrip()
                 Divider()
             }
             if dvm.folder != nil || dvm.phase != .start {
-                // Measured, not guessed: what the row drops is decided by what
-                // it can hold. `DuplicatesLayout` has the numbers.
-                toolbar(DuplicatesLayout(availableWidth: paneWidth))
+                toolbar
                 Divider()
             }
-            // What the answer excludes belongs with the answer. This note used
-            // to appear only when nothing was found, so anyone who got results
-            // was never told that files under a megabyte were never compared.
+            // Under the toolbar and above everything the search says, from the
+            // moment a folder is chosen: it decides what the next search offers
+            // to delete, so it cannot wait for results.
+            if dvm.folder != nil {
+                policyRow
+                Divider()
+            }
+            // What the answer excludes belongs with the answer: anyone who got
+            // results is told that files under a megabyte were never compared.
             if dvm.phase == .result, !dvm.groups.isEmpty {
-                Text(DupStr.floorNote)
-                    .font(.caption).foregroundStyle(HelmText.quiet)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20).padding(.vertical, 8)
+                VStack(alignment: .leading, spacing: HelmSpace.s3) {
+                    HelmSettingsNote(DupStr.floorNote)
+                    // The one clone-corrected total on the page, at every width.
+                    HelmSettingsNote(DupStr.found(dvm.groups.count, Bytes(dvm.wastedBytes)))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, HelmLayout.formInset).padding(.vertical, HelmSpace.s4)
                 Divider()
             }
             content
-            if !dvm.basket.isEmpty || dvm.banner != nil || !dvm.failures.isEmpty {
+            // The note about the marks brings the bar up on its own: «skipped:
+            // 3» is drawn for a press that marked nothing at all, which is
+            // exactly the press worth explaining.
+            if !dvm.basket.isEmpty || hasReport || dvm.marksNote != nil {
                 Divider()
                 basketBar
             }
         }
+        // The band stands on the permission note, the page's own toolbar or the
+        // start screen's empty state, never on a scroll view, so it is lit from
+        // the first frame (`helmPageStandsOnStillContent`).
+        .helmPageStandsOnStillContent()
         .helmTracksFullDiskAccess($diskAccess)
+        .task { dvm.appear() }
         .animation(HelmMotion.interface, value: dvm.phase)
         .animation(HelmMotion.interface, value: dvm.basket.isEmpty)
-        // And on the groups themselves, which is the change somebody actually
-        // makes here: the other two cover the state around the list, so
-        // emptying the basket animated the bar and dropped the rows it emptied
-        // in one frame. The same line Leftovers already has.
+        // And on the groups, or emptying the basket animates the bar and drops
+        // the rows it emptied in one frame.
         .animation(HelmMotion.interface, value: dvm.groups.count)
+        // And on `busy`, which brings the removal's own row — progress and
+        // Stop — up and down in the bar the way the neighbours above arrive.
+        .animation(HelmMotion.interface, value: dvm.busy)
         .confirmationDialog(DupStr.confirmTrash(dvm.basket.count, Bytes(dvm.basketBytes)),
                             isPresented: $confirming, titleVisibility: .visible) {
-            Button(DupStr.moveToTrash, role: .destructive) {
+            Button(HelmWord.moveToTrash, role: .destructive) {
                 Task { await dvm.emptyBasket() }
             }
             // Without an explicit cancel SwiftUI supplies its own, in English
             // whatever language the rest of the dialog is in.
-            Button(DupStr.cancel, role: .cancel) {}
+            Button(HelmWord.cancel, role: .cancel) {}
         } message: {
             Text(Self.confirmationMessage(dvm.basket))
         }
@@ -100,77 +99,84 @@ public struct DuplicatesSettingsPage: View {
 
     // MARK: - Toolbar
 
-    private func toolbar(_ layout: DuplicatesLayout) -> some View {
-        HStack(spacing: 8) {
+    private var toolbar: some View {
+        HStack(spacing: HelmSpace.s4) {
             if let folder = dvm.folder {
                 Image(systemName: "folder")
                     .foregroundStyle(HelmText.quiet)
                     .accessibilityHidden(true)
                 Text(Redact.path(folder.path))
-                    .font(.callout.weight(.semibold))
+                    .font(HelmText.sectionHeading)
                     .lineLimit(1).truncationMode(.middle)
-                    .frame(minWidth: 180, maxWidth: 260, alignment: .leading)
+                    .frame(minWidth: DuplicatesLayout.pathWidth.lowerBound,
+                           maxWidth: DuplicatesLayout.pathWidth.upperBound, alignment: .leading)
             }
-            Spacer(minLength: 12)
+            Spacer(minLength: HelmSpace.s5)
 
             if dvm.phase == .searching {
                 ProgressView().controlSize(.small)
-                Button(DupStr.stop) { dvm.cancel() }
+                Button(HelmWord.stopScan) { dvm.cancel() }
                     .controlSize(.small)
             } else {
-                if !dvm.groups.isEmpty, layout.showsCount {
-                    // A count that wraps onto a second line makes the row
-                    // taller than the buttons in it; the path yields first,
-                    // being the thing that already truncates.
-                    Text(DupStr.found(dvm.groups.count, Bytes(dvm.wastedBytes)))
-                        .font(.caption).foregroundStyle(HelmText.faint)
-                        .lineLimit(1).fixedSize()
-                }
-                // Every control stays at every width. What a narrow pane takes
-                // is labels, and only from the two whose words are said again
-                // elsewhere on the page — the path truncates, being the one
-                // thing here that says the same when shortened.
+                // Every control keeps its label at every width: the path is the
+                // one thing here that says the same when shortened.
                 Button(dvm.folder == nil ? DupStr.chooseFolder : DupStr.chooseAnother) {
                     dvm.chooseFolder()
                 }
                 .controlSize(.small)
                 .fixedSize()
+                .disabled(dvm.busy)
                 if dvm.folder != nil {
                     let title = dvm.groups.isEmpty ? DupStr.search : DupStr.searchAgain
-                    control(title, symbol: "arrow.clockwise", labelled: layout.labelsSearch) {
-                        dvm.search()
-                    }
+                    // Dimmed while a removal runs, like the clear button: this
+                    // press empties the basket the request is out with, and
+                    // takes the removal's own tick and Stop button down with it.
+                    Button(title) { dvm.search() }
+                        .controlSize(.small)
+                        .fixedSize()
+                        .disabled(dvm.busy)
                 }
                 if !dvm.groups.isEmpty {
-                    // The label goes before the button does: every group header
-                    // already reads "Mark the extra copies", so the words are
-                    // what repeats — while on twenty groups the button itself
-                    // saves nineteen clicks.
-                    control(DupStr.basketAllExtras, symbol: "checklist",
-                            labelled: layout.labelsMarkAll) {
-                        dvm.basketAllExtras()
-                    }
+                    Button(DupStr.basketAllExtras) { dvm.basketAllExtras() }
+                        .controlSize(.small)
+                        .fixedSize()
                 }
             }
         }
-        .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 10)
+        .helmPageStrip()
     }
 
-    /// A toolbar control that keeps its name where there is room for it, and
-    /// keeps saying it to VoiceOver and to the pointer where there is not.
-    private func control(_ title: String, symbol: String, labelled: Bool,
-                         action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            if labelled {
-                Text(title)
-            } else {
-                Image(systemName: symbol)
+    // MARK: - What an extra copy is
+
+    /// One sentence with a pop-up in the middle: «An extra copy is …».
+    ///
+    /// A sentence and not a titled setting: a label above and a caption under
+    /// would take four lines, and the two options are the only two halves that
+    /// finish the sentence.
+    ///
+    /// `DuplicatesLayout.policyPickerWidth` is measured from the labels themselves.
+    private var policyRow: some View {
+        HStack(spacing: HelmSpace.s4) {
+            Text(DupStr.extraCopyIs)
+                .font(HelmText.rowDetail)
+            // Named with the label beside it and drawn without it: that is what
+            // `labelsHidden` is for, and an empty title is a pop-up VoiceOver
+            // reads as «pop up button» with nothing to say what it decides.
+            Picker(DupStr.extraCopyIs,
+                   selection: Binding(get: { dvm.policy }, set: { dvm.choose($0) })) {
+                // The enum, in its own order: a pop-up listing what a module
+                // believes is the one place a new belief must appear without
+                // anybody remembering to add it.
+                ForEach(KeepPolicy.allCases, id: \.self) { policy in
+                    Text(DupStr.policyName(policy)).tag(policy)
+                }
             }
+            .labelsHidden()
+            .disabled(dvm.busy)
+            .frame(width: DuplicatesLayout.policyPickerWidth())
+            Spacer(minLength: 0)
         }
-        .controlSize(.small)
-        .fixedSize()
-        .help(title)
-        .accessibilityLabel(title)
+        .padding(.horizontal, HelmLayout.formInset).padding(.vertical, HelmSpace.s4)
     }
 
     // MARK: - Content
@@ -178,11 +184,14 @@ public struct DuplicatesSettingsPage: View {
     @ViewBuilder private var content: some View {
         switch dvm.phase {
         case .start:
-            HelmEmptyState(symbol: "doc.on.doc", tint: ModuleCategory.files.tint,
-                           message: DupStr.startHint) {
-                // With a folder already remembered the page must not ask for
-                // one again — the toolbar above is showing it. Reading it is
-                // expensive, so it is offered rather than started.
+            // A stopped search is a named outcome: the folder is still chosen
+            // and the toolbar shows it, so «Pick a folder» would read as if
+            // nothing had happened.
+            HelmEmptyState(symbol: "doc.on.doc", tint: DuplicatesDescriptor.tint.colour,
+                           message: dvm.searchStopped ? DupStr.searchStopped()
+                               : dvm.folder == nil ? DupStr.startHint : DupStr.startHintWithFolder) {
+                // Reading a remembered folder is expensive, so it is offered
+                // rather than started.
                 if dvm.folder == nil {
                     Button(DupStr.chooseFolder) { dvm.chooseFolder() }
                         .buttonStyle(.borderedProminent)
@@ -192,12 +201,12 @@ public struct DuplicatesSettingsPage: View {
                 }
             }
         case .searching:
-            HelmBusyState(dvm.progress.map { $0.candidates > 0
-                                             ? DupStr.progressLine($0.hashed, $0.candidates)
-                                             : DupStr.searching } ?? DupStr.searching)
+            HelmBusyState(DupStr.busyLine(dvm.progress))
         case .result:
-            if dvm.groups.isEmpty {
-                HelmEmptyState(message: DupStr.none, note: DupStr.floorNote)
+            // `nothingToShow`, not `groups.isEmpty`: the two agree on when there
+            // is no list, not on what to say about it.
+            if let nothing = dvm.nothingToShow {
+                HelmEmptyState(message: DupStr.emptyMessage(nothing), note: DupStr.floorNote)
             } else {
                 DuplicatesView(dvm: dvm)
             }
@@ -209,42 +218,91 @@ public struct DuplicatesSettingsPage: View {
     private var basketBar: some View {
         // Stacked, not exclusive: what macOS refused stays ticked so the person
         // can fix the permission and press the button again, which means the
-        // basket and the outcome are both true at the same moment. Drawing the
-        // outcome only for an empty basket hid the failure list in exactly the
-        // case it exists for — seen on a render, not reasoned about.
-        VStack(alignment: .leading, spacing: 8) {
-            if dvm.banner != nil || !dvm.failures.isEmpty {
+        // basket and the outcome are both true at the same moment.
+        VStack(alignment: .leading, spacing: HelmSpace.s4) {
+            if hasReport {
                 outcomeRow
+            }
+            // The removal, while it runs: the same tick the search draws (both
+            // read files in full) and its Stop. Above the basket row so the
+            // count being acted on stays put under it.
+            if dvm.busy {
+                HStack(spacing: HelmSpace.s5) {
+                    ProgressView().controlSize(.small)
+                    Text(DupStr.busyLine(dvm.progress))
+                        .helmQuietDetail()
+                        .contentTransition(.numericText())
+                        .animation(HelmMotion.interface, value: dvm.progress?.hashed)
+                    Spacer(minLength: HelmSpace.s4)
+                    if dvm.offersStop {
+                        Button(DupStr.stopRemoval) { dvm.stopRemoval() }
+                            .controlSize(.small)
+                            .fixedSize()
+                    }
+                }
+            }
+            // What the last press did to the marks, above the count it changed:
+            // «unmarked: 2» is only worth reading beside the figure it explains.
+            if let note = dvm.marksNote {
+                HelmSettingsNote(note)
             }
             if !dvm.basket.isEmpty {
                 basketRow
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 20).padding(.vertical, 12)
+        .helmPageStrip()
     }
 
-    /// What actually happened, named and reasoned — the component Disk,
-    /// Leftovers and the orphans tab already use.
+    /// Whether the row above the basket has anything to say: one spelling for
+    /// the bar and the block inside it, so the two cannot disagree.
+    private var hasReport: Bool {
+        dvm.removalStopped || dvm.banner != nil || !dvm.failures.isEmpty
+    }
+
+    /// What actually happened, named and reasoned: the component Disk,
+    /// Leftovers and the orphans tab use.
     private var outcomeRow: some View {
-        HStack(spacing: 10) {
-            HelmRemovalOutcome(
-                succeededText: dvm.banner ?? "",
-                removed: dvm.removedCount,
-                failures: dvm.failures.map(HelmRemovalFailure.init),
-                needsFullDiskAccess: diskAccess == .denied)
+        HStack(spacing: HelmSpace.s5) {
+            removalReport
                 // Bounded, as Leftovers bounds it: unbounded, each named
-                // failure's Reveal button ran to the right edge and sat under
-                // the Close button.
-                .frame(maxWidth: 520, alignment: .leading)
-            Spacer(minLength: 8)
-            Button(DupStr.close) { dvm.dismissBanner() }
+                // failure's Reveal button runs to the right edge, under the
+                // Close button.
+                .frame(maxWidth: DuplicatesLayout.outcomeWidth, alignment: .leading)
+            Spacer(minLength: HelmSpace.s4)
+            Button(HelmWord.close) { dvm.dismissBanner() }
                 .controlSize(.small)
         }
     }
 
+    /// Drawn for a batch that refused everything as well (see `hasReport`),
+    /// where there is no banner, only a list of failures.
+
+    private var removalReport: some View {
+        VStack(alignment: .leading, spacing: HelmSpace.s3) {
+            // Above the counts, because it qualifies them: a stopped removal
+            // moved nothing, and the refusals below were found before the
+            // stop. Read off the reply, so a removal that ran to the end never
+            // draws it.
+            if dvm.removalStopped {
+                Text(DupStr.removalStopped())
+                    .helmQuietDetail()
+            }
+            HelmRemovalOutcome(
+                succeededText: dvm.banner ?? "",
+                removed: dvm.removedCount,
+                // `.search`, because the sentence's closing verb names a
+                // control: three modules draw «Scan again», this page's
+                // button is «Search again» — and `changedSinceScan` is this
+                // module's *ordinary* refusal, raised by the engine itself
+                // for every pair that stopped matching.
+                failures: dvm.failures.map { HelmRemovalFailure($0, refresh: .search) },
+                needsFullDiskAccess: diskAccess == .denied)
+        }
+    }
+
     private var basketRow: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: HelmSpace.s5) {
             // A count is not a list. Everything about to be trashed can be
             // named here, and taken back out without hunting for its row.
             Menu {
@@ -252,25 +310,36 @@ public struct DuplicatesSettingsPage: View {
                     Button {
                         dvm.toggleBasket(path)
                     } label: {
-                        Text(DupStr.basketItem((path as NSString).lastPathComponent,
-                                               Bytes(dvm.bytes(of: path))))
+                        Text(HelmBasket.item(name: (path as NSString).lastPathComponent,
+                                             size: Bytes(dvm.bytes(of: path))))
                     }
+                    .disabled(dvm.busy)
                 }
             } label: {
-                Text(DupStr.basketLine(dvm.basket.count, Bytes(dvm.basketBytes)))
+                Text(HelmBasket.line(count: dvm.basket.count, size: Bytes(dvm.basketBytes)))
                     .contentTransition(.numericText())
                     .animation(HelmMotion.interface, value: dvm.basketBytes)
                     .font(HelmText.figureFont)
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help(DupStr.basketContents)
+            // "Basket" appears nowhere on screen in any language — the bar above these
+            // controls is headed "To remove".
+            .help(HelmWord.showWhatIsMarkedForRemoval)
             Spacer()
+            // Dimmed while a removal runs: the paths are already in the call to
+            // the engine, so emptying the basket here clears the screen and not
+            // the request.
             Button(DupStr.clearBasket) { dvm.clearBasket() }
                 .controlSize(.small)
-            Button(DupStr.moveToTrash) { confirming = true }
-                    .disabled(dvm.busy)
+                .fixedSize()
+                .disabled(dvm.busy)
+            Button(HelmWord.moveToTrash) { confirming = true }
+                .disabled(dvm.busy)
                 .buttonStyle(.borderedProminent)
+                // Never truncated: this is the one control on the page whose
+                // words must survive every width.
+                .fixedSize()
         }
     }
 }

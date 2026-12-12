@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Helm
+
+import Foundation
+import HelmContract
+import HelmRuntime
+import XCTest
+@testable import Module_VPN_Engine
+
+/// **Every tunnel that is up reaches the page**, ordered so that «the first»
+/// means the one the traffic actually leaves through.
+///
+/// And what that ordering is *for*: a measurement cannot be taken for a tunnel
+/// that is not carrying the default route. `networkQuality` cannot be bound to
+/// an interface, so an unbound run follows the default route whatever the
+/// switcher is showing, and one tunnel's figure would be filed under another's
+/// name. The refusal is in the engine and not only in the view, because the
+/// view is not the only thing that can send a command.
+final class TheStripIsAboutEveryTunnelThatIsUpTests: XCTestCase {
+
+    private let at = Date(timeIntervalSince1970: 1_700_000_000)
+
+    /// Two configurations, in the order `scutil --nc list` hands them over.
+    private func list(_ first: String, _ second: String) -> String {
+        """
+        * (\(first)) 11111111-1111-1111-1111-111111111111 VPN (com.x.work) "work" [VPN:com.x.work]
+        * (\(second)) 22222222-2222-2222-2222-222222222222 VPN (com.x.home) "home" [VPN:com.x.home]
+        """
+    }
+
+    /// Both tunnels up, each on its own `utunN`, with the default route on
+    /// whichever is named.
+    private func bothUp(routed: String?) -> (FakeRunner, FakeInterfaces) {
+        let runner = FakeRunner(list: list("Connected", "Connected"))
+        runner.statusOutput = ["work": scutilStatus("utun4"), "home": scutilStatus("utun7")]
+        let interfaces = FakeInterfaces()
+        interfaces.primary = routed
+        interfaces.counters = ["utun4": (in: 4_000, out: 2_000),
+                               "utun7": (in: 9_000, out: 3_000)]
+        return (runner, interfaces)
+    }
+
+    private func makeEngine(_ runner: FakeRunner, news: EngineNews<VPNEngine.StatePayload>,
+                            interfaces: FakeInterfaces, speed: FakeSpeed = FakeSpeed(),
+                            exit: FakeExit = FakeExit()) -> VPNEngine {
+        VPNEngine(settings: VPNSettings.inMemory(), runner: runner, apps: FakeApps(),
+                  news: news, interfaces: interfaces, exit: exit, speed: speed,
+                  work: .inline)
+    }
+
+    // MARK: - Both of them reach the page
+
+    func test_two_tunnels_up_both_reach_the_page() async {
+        let (runner, interfaces) = bothUp(routed: "utun7")
+        let news = EngineNews<VPNEngine.StatePayload>()
+        let engine = makeEngine(runner, news: news, interfaces: interfaces)
+
+        engine.refresh()
+
+        let tunnels = await lastState(on: news)?.tunnels ?? []
+        XCTAssertEqual(tunnels.count, 2, """
+            \(tunnels.count) tunnel(s) in the state with two up: the second is \
+            drawn nowhere and cannot be reached from the page at all
+            """)
+        XCTAssertEqual(Set(tunnels.map(\.interface)), ["utun4", "utun7"])
+    }
+
+    /// The order is the promise «the first» rests on, and the page opens on the
+    /// first: the default-route tunnel leads, and the rest keep the tool's order.
+    func test_the_tunnel_carrying_the_traffic_is_first_on_the_wire() async {
+        let (runner, interfaces) = bothUp(routed: "utun7")   // «home», the tool's second
+        let news = EngineNews<VPNEngine.StatePayload>()
+        let engine = makeEngine(runner, news: news, interfaces: interfaces)
+
+        engine.refresh()
+
+        let tunnels = await lastState(on: news)?.tunnels ?? []
+        XCTAssertEqual(tunnels.map(\.name), ["home", "work"], """
+            the page opens on «\(tunnels.first?.name ?? "nothing")» while the \
+            traffic leaves through «home» — and a selection that goes stale falls \
+            back to that same first entry
+            """)
+    }
+
+    /// A tunnel the tool has not named an interface for is not in the state: the
+    /// strip's every reading is about an interface, and a segment for a tunnel
+    /// with none is a segment leading to an empty card.
+    func test_a_tunnel_with_no_interface_reading_yet_is_not_offered() async {
+        let (runner, interfaces) = bothUp(routed: "utun4")
+        runner.statusOutput = ["work": scutilStatus("utun4")]   // «home» is still coming up
+        let news = EngineNews<VPNEngine.StatePayload>()
+        let engine = makeEngine(runner, news: news, interfaces: interfaces)
+
+        engine.refresh()
+
+        let named = await lastState(on: news)?.tunnels.map(\.name)
+        XCTAssertEqual(named, ["work"])
+    }
+
+    // MARK: - The refusal
+
+    /// **The rule the strip turns on.** A run for «work» while the route is on
+    /// «home» would measure «home» and file the figure under «work» — so it never
+    /// starts, and no subprocess is spent finding that out.
+    func test_a_measurement_on_a_tunnel_that_is_not_routed_starts_nothing() async throws {
+        let (runner, interfaces) = bothUp(routed: "utun7")      // the route is on «home»
+        let news = EngineNews<VPNEngine.StatePayload>()
+        let speed = FakeSpeed()
+        speed.answer = VPNSpeedReading(down: 240, up: 40, at: at)
+        let engine = makeEngine(runner, news: news, interfaces: interfaces, speed: speed)
+        engine.refresh()
+        let count = await lastState(on: news)?.tunnels.count
+        XCTAssertEqual(count, 2,
+                       "precondition: there is no second tunnel to refuse a measurement for")
+
+        engine.measureSpeed("work")
+
+        XCTAssertTrue(speed.askedFor.isEmpty, """
+            fifteen seconds of somebody's traffic were spent measuring the route \
+            — which is «home» — and the figure would have been drawn under «work»
+            """)
+    }
+
+    /// And the tunnel that *does* hold the route is measured, so the refusal
+    /// above is a refusal rather than a measurement that never works.
+    func test_the_routed_tunnel_is_measured() async throws {
+        let (runner, interfaces) = bothUp(routed: "utun7")
+        let news = EngineNews<VPNEngine.StatePayload>()
+        let speed = FakeSpeed()
+        speed.answer = VPNSpeedReading(down: 240, up: 40, at: at)
+        let engine = makeEngine(runner, news: news, interfaces: interfaces, speed: speed)
+        engine.refresh()
+
+        let landed = expectation(description: "the reading reached the page")
+        let watcher = watchState(news,
+                                 until: { $0.tunnels.contains { $0.speed != nil } },
+                                 then: landed)
+        engine.measureSpeed("home")
+
+        await fulfillment(of: [landed], timeout: 5)
+        watcher.cancel()
+        XCTAssertEqual(speed.askedFor, [nil], "one run, and unbound")
+    }
+
+    /// **A refusal sets no flag.** The refusal happens before the run's own
+    /// state is written, so no tunnel comes back saying a measurement is in
+    /// flight for it — which is what a spinner is drawn from, and what would
+    /// turn for ever if the flag were set and then never cleared.
+    ///
+    /// Asserted on the flag rather than on «a payload was emitted»: the refusal
+    /// leaves every field as it was, so `emitState` withholds it as a duplicate,
+    /// and the news replays its last event to every new subscriber — counting
+    /// arrivals would pass with the refusal deleted.
+    func test_a_refused_measurement_leaves_no_run_in_flight() async throws {
+        let (runner, interfaces) = bothUp(routed: "utun7")
+        let news = EngineNews<VPNEngine.StatePayload>()
+        let speed = FakeSpeed()
+        speed.answer = VPNSpeedReading(down: 240, up: 40, at: at)
+        speed.blocksUntilReleased = true       // a run that started would still be going
+        defer { speed.release() }
+        let engine = makeEngine(runner, news: news, interfaces: interfaces, speed: speed)
+        engine.refresh()
+
+        engine.measureSpeed("work")
+
+        let tunnels = await lastState(on: news)?.tunnels ?? []
+        XCTAssertEqual(tunnels.count, 2, "precondition: the state never reached the page")
+        XCTAssertTrue(tunnels.allSatisfy { !$0.measuring }, """
+            the engine marked a run in flight for a tunnel it then refused to \
+            measure — nothing ends that run, so the mark never comes off
+            """)
+    }
+
+    /// A command naming a tunnel that is not there at all — a stale press, a
+    /// name that was renamed in System Settings — is the same refusal.
+    func test_a_measurement_for_a_tunnel_nobody_has_is_refused() async throws {
+        let (runner, interfaces) = bothUp(routed: "utun7")
+        let news = EngineNews<VPNEngine.StatePayload>()
+        let speed = FakeSpeed()
+        speed.answer = VPNSpeedReading(down: 1, up: 1, at: at)
+        let engine = makeEngine(runner, news: news, interfaces: interfaces, speed: speed)
+        engine.refresh()
+
+        engine.measureSpeed("a tunnel nobody has")
+
+        XCTAssertTrue(speed.askedFor.isEmpty)
+    }
+
+    // MARK: - Whose run it is
+
+    /// **The flag is per tunnel**: the engine holds the measured *name*, so
+    /// exactly one tunnel says it is measuring.
+    func test_only_the_measured_tunnels_flag_is_set() async throws {
+        let (runner, interfaces) = bothUp(routed: "utun7")
+        let news = EngineNews<VPNEngine.StatePayload>()
+        let speed = FakeSpeed()
+        speed.answer = VPNSpeedReading(down: 240, up: 40, at: at)
+        speed.blocksUntilReleased = true
+        defer { speed.release() }
+        let engine = VPNEngine(settings: VPNSettings.inMemory(), runner: runner, apps: FakeApps(),
+                               news: news, interfaces: interfaces,
+                               exit: FakeExit(), speed: speed, work: .background)
+
+        let ready = expectation(description: "both tunnels are in the state")
+        let first = watchState(news, until: { $0.tunnels.count == 2 }, then: ready)
+        engine.refresh()
+        await fulfillment(of: [ready], timeout: 5)
+        first.cancel()
+
+        let running = expectation(description: "the page was told a run is in flight")
+        let watcher = watchState(news,
+                                 until: { $0.tunnels.contains(where: \.measuring) },
+                                 then: running)
+        engine.measureSpeed("home")
+        await fulfillment(of: [running], timeout: 5)
+        watcher.cancel()
+
+        let tunnels = await lastState(on: news)?.tunnels ?? []
+        XCTAssertEqual(tunnels.filter(\.measuring).map(\.name), ["home"], """
+            \(tunnels.filter(\.measuring).count) of \(tunnels.count) tunnels say a \
+            measurement is in flight for them, and one run is going: a spinner is \
+            turning over a tunnel nobody is measuring
+            """)
+    }
+
+    // MARK: - A figure belongs to the tunnel it was taken on
+
+    /// **The figure stays with its tunnel when the route moves.** It was taken
+    /// while that tunnel held the route, so it is that tunnel's own reading, and
+    /// it carries its age on screen once older than
+    /// `VPNTunnelFacts.speedGoesStaleAfter`. What drops it is the tunnel going.
+    func test_a_figure_stays_with_its_tunnel_when_the_route_moves() async throws {
+        let (runner, interfaces) = bothUp(routed: "utun7")      // «home» holds the route
+        let news = EngineNews<VPNEngine.StatePayload>()
+        let speed = FakeSpeed()
+        speed.answer = VPNSpeedReading(down: 240, up: 40, at: at)
+        let engine = makeEngine(runner, news: news, interfaces: interfaces, speed: speed)
+        engine.refresh()
+        let landed = expectation(description: "the reading reached the page")
+        let watcher = watchState(news,
+                                 until: { $0.tunnels.contains { $0.speed != nil } },
+                                 then: landed)
+        engine.measureSpeed("home")
+        await fulfillment(of: [landed], timeout: 5)
+        watcher.cancel()
+
+        interfaces.primary = "utun4"                            // the route moves to «work»
+        engine.refresh()
+
+        let tunnels = await lastState(on: news)?.tunnels ?? []
+        XCTAssertEqual(tunnels.first(where: { $0.name == "home" })?.speed?.down, 240, """
+            «home»'s own measurement was thrown away because the route moved to \
+            another tunnel — it was taken while «home» held the route and is \
+            still «home»'s figure, with its age under it
+            """)
+        XCTAssertNil(tunnels.first(where: { $0.name == "work" })?.speed, """
+            «work» is drawing a figure measured on «home»: the run follows the \
+            route and the reading belongs to whoever held it
+            """)
+    }
+
+    /// And a tunnel that goes takes its figure with it, so the next tunnel
+    /// raised under the same name never inherits one.
+    func test_a_tunnel_that_goes_takes_its_figure_with_it() async throws {
+        let (runner, interfaces) = bothUp(routed: "utun7")
+        let news = EngineNews<VPNEngine.StatePayload>()
+        let speed = FakeSpeed()
+        speed.answer = VPNSpeedReading(down: 240, up: 40, at: at)
+        let engine = makeEngine(runner, news: news, interfaces: interfaces, speed: speed)
+        engine.refresh()
+        let landed = expectation(description: "the reading reached the page")
+        let watcher = watchState(news,
+                                 until: { $0.tunnels.contains { $0.speed != nil } },
+                                 then: landed)
+        engine.measureSpeed("home")
+        await fulfillment(of: [landed], timeout: 5)
+        watcher.cancel()
+
+        // **Each step is waited for.** `refresh()` returns before the work
+        // starts, so changing the runner's answers straight afterwards would race
+        // the refresh meant to see the old ones.
+        runner.listOutput = list("Connected", "Disconnected")
+        let gone = await refreshed(engine, on: news) { state in
+            !state.tunnels.contains { $0.name == "home" }
+        }
+        XCTAssertTrue(gone, "precondition: «home» never went away, so nothing was forgotten")
+
+        runner.listOutput = list("Connected", "Connected")
+        let back = await refreshed(engine, on: news) { state in
+            state.tunnels.contains { $0.name == "home" }
+        }
+        XCTAssertTrue(back, "precondition: «home» never came back, so nothing was inherited")
+        let home = await lastState(on: news)?.tunnels.first { $0.name == "home" }
+        XCTAssertNotNil(home, "precondition: «home» never came back, so nothing was inherited")
+        XCTAssertNil(home?.speed, """
+            the tunnel that came up is drawing the figure of the one that went — \
+            macOS raises the next one on a new utunN, and its throughput is not \
+            its predecessor's
+            """)
+    }
+}

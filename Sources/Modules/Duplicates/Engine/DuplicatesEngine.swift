@@ -4,84 +4,160 @@ import HelmRuntime
 
 /// The duplicate finder, as a module of its own.
 ///
-/// It began inside Disk, sharing that module's scan and its basket, because
-/// the folder it searched was whatever the ring was showing. That coupling was
-/// the feature's whole shape: you could not look for duplicates anywhere you
-/// had not first drawn a ring. Standing on its own, it takes a folder
-/// directly — which is what someone looking for duplicates actually wants —
-/// and Disk goes back to answering one question.
+/// It takes a folder directly, which is what someone looking for duplicates
+/// wants, rather than whatever Disk's ring is showing.
 public final class DuplicatesEngine: ModuleEngine, BackgroundScanning, @unchecked Sendable {
     /// This module's id, and the only place it is written down.
     ///
     /// It reaches disk in shapes nothing would flag if they disagreed: the
     /// `module.duplicates.*` keys of a store, the directory `ScanJournal` names after
     /// it, and the removal attributed to it in the log. `DuplicatesDescriptor.id`
-    /// is built from this rather than repeating it, the direction the
-    /// descriptors already carry their command enums, so the two spellings are
+    /// is built from this rather than repeating it, so the two spellings are
     /// one. **The string itself never changes** — it names folders and stored
     /// settings that are already on people's machines.
     public static let moduleID = "duplicates"
 
-    private let localTransport: LocalTransport
-    public let transport: EngineTransport
     private let finderBox = FinderBox()
     /// Where the person last pointed the search. Held here, not only in the view
-    /// model, because a background scan has no view model behind it — nobody is
-    /// looking at the page when the timer comes round.
+    /// model, because a background scan names no folder (`backgroundScan()` takes
+    /// none): the timer's run reads the folder that was stored and sealed, with
+    /// nobody at the page.
     ///
-    /// Optional so every existing caller and test keeps its zero-argument
-    /// initializer; without a store there is simply no background scan.
+    /// Optional: without a store there is no background scan.
     private let store: NamespacedStore?
 
     /// - Parameter settings: how a stored setting is judged to be Helm's own.
     ///   Injectable for the same reason every other port here is: the production
     ///   answer is the login keychain, and a test must not write to the user's.
-    public init(transport: LocalTransport = LocalTransport(),
-                store: NamespacedStore? = nil,
-                settings: SettingGuard = DuplicatesSettings.guardOfFolder) {
-        self.localTransport = transport
-        self.transport = transport
+    /// - Parameter trashing: the move itself, `HelmTrash.moveToTrash` in the app,
+    ///   the parameter `HelmTrash.remove` already takes and for the same reason.
+    ///   No default: a construction that forgot it would move whatever it was
+    ///   handed into the Trash of whoever runs it. The freed figure is clone
+    ///   family arithmetic, provable only on a real `clonefile` pair, so its
+    ///   test must run without moving anybody's file to the Trash.
+    public convenience init(store: NamespacedStore? = nil,
+                            settings: SettingGuard = DuplicatesSettings.guardOfScanSettings,
+                            trashing: @escaping @Sendable (URL) throws -> Void) {
+        // One fresh `Batch` per removal: the factory runs at the top of every
+        // `trash` call, so the survivor memo lives exactly as long as the press
+        // that made it.
+        self.init(store: store, settings: settings,
+                  trashing: trashing, verifying: {
+                      let batch = DuplicateVerification.Batch()
+                      return { batch.verify(remove: $0, keep: $1) }
+                  })
+    }
+
+    /// One pair's verdict, as `trash` asks for it.
+    typealias PairCheck = @Sendable (_ remove: String, _ keep: String)
+        -> DuplicateVerification.Verdict
+
+    /// - Parameter verifying: builds the pair check one removal uses — a port
+    ///   for the same reason `trashing` is one, and internal because the only
+    ///   caller that names it is a test: verification reads real minutes off a
+    ///   real disk, and a check that answers on the spot is over before Stop
+    ///   can be pressed, so the tests about "while it runs" need one that can
+    ///   be mid-read.
+    ///
+    /// - Parameter scanning: builds the scanner for a search, told whether nobody
+    ///   is watching it. Internal for the same reason: the unattended walk stops at
+    ///   `~/Library` of *the home it is given*, and a test can only plant a Library
+    ///   in a scratch home if it can name that home.
+    init(store: NamespacedStore? = nil,
+         settings: SettingGuard = DuplicatesSettings.guardOfScanSettings,
+         trashing: @escaping @Sendable (URL) throws -> Void,
+         verifying: @escaping @Sendable () -> PairCheck,
+         scanning: @escaping @Sendable (_ unattended: Bool) -> DuplicateScanner
+            = { DuplicateScanner(unattended: $0) }) {
+        self.scanning = scanning
         self.store = store
         self.settings = settings
-        wireTransport()
+        self.trashing = trashing
+        self.verifying = verifying
     }
 
     private let settings: SettingGuard
+    private let trashing: @Sendable (URL) throws -> Void
+    private let verifying: @Sendable () -> PairCheck
+    private let scanning: @Sendable (_ unattended: Bool) -> DuplicateScanner
+    /// The stop flag of the removal in flight, so `stopRemoval` can reach it.
+    private let removalBox = InFlightBox<RemovalStop>()
 
     public func activate() {}
-    public func deactivate() { finderBox.current?.cancel() }
+    public func deactivate() {
+        cancel()
+        // The verification stops the same way: nothing has moved yet at that
+        // point, and an engine going away must not leave a loop reading files.
+        stopRemoval()
+    }
+
+    /// Stops the search in flight; its `find` answers nil.
+    public func cancel() { finderBox.current?.cancel() }
+
+    /// Stops the removal in flight, between files of the verification. Its own entry, never
+    /// `cancel`: that one reaches the search, and a person stopping a removal
+    /// must not silently kill a search they started after it.
+    public func stopRemoval() { removalBox.current?.stop() }
 
     /// The one place a search is started.
     ///
-    /// Synchronous work on the module's own queue; nil when cancelled, because
+    /// Synchronous work run through `offTheCooperativePool`; nil when cancelled, because
     /// a partial answer to "what is duplicated" is a wrong answer rather than a
     /// smaller right one.
     ///
-    /// **Written twice until now** — once for the page and once for the timer —
-    /// differing only in whether progress is reported and whether digests are
-    /// carried over. What the two copies shared was the box dance, and that is
-    /// the part that must not drift: `FinderBox`'s own comment records what a
-    /// slot cleared by the wrong search cost, which was a Stop button that
-    /// reached nothing and a `deactivate()` that left the hashing running.
-    private func run(under path: String, cache: HashCache?,
+    /// **One place for both callers**, the page and the timer, which differ
+    /// only in whether progress is reported and whether digests are carried
+    /// over. The box handling is the part that must not drift (`FinderBox`).
+    ///
+    /// **What it could not look at travels with what it found.** The two counts
+    /// are read off the scanner the moment its walk returns, here, where the
+    /// instance that did the walking is still in hand — a hole nobody is told
+    /// about reads as a clean folder.
+    ///
+    /// **`unattended` has no default here**, and that is the point of naming it:
+    /// the two callers below differ in exactly this, and a parameter one of them
+    /// could forget would let the timer's walk reach `~/Library`.
+    private func run(under path: String, by rule: KeepRule, cache: HashCache?,
+                     unattended: Bool,
                      onProgress: (@Sendable (DuplicateProgress) -> Void)?)
-    async -> [DuplicateGroup]? {
+    async -> DuplicateFindings? {
         // A new search supersedes any still running.
         finderBox.current?.cancel()
-        let finder = DuplicateScanner()
+        let finder = scanning(unattended)
         let slot = finderBox.start(finder)
         defer { slot.finish() }
         return await offTheCooperativePool {
-            finder.find(under: path, cache: cache, onProgress: onProgress)
+            guard let groups = finder.find(under: path, by: rule, cache: cache,
+                                           onProgress: onProgress) else { return nil }
+            return DuplicateFindings(
+                groups: groups,
+                // One number, because one sentence: a directory the walk was
+                // refused and a file whose digest failed are both "this scan did
+                // not compare that", and the person can do the same thing about
+                // either.
+                unreadable: finder.unreadablePaths + finder.unreadableFiles,
+                librariesSkipped: finder.librariesSkipped)
         }
     }
 
     /// The search a person is watching: no cache — they have already accepted
-    /// the wait — and every tick of progress crosses the transport.
-    public func find(under path: String) async -> [DuplicateGroup]? {
-        await run(under: path, cache: nil, onProgress: { progress in
-            self.localTransport.emit(DuplicatesEvent.progress, encoding: progress)
-        })
+    /// the wait — and every tick of progress goes to `progress`.
+    ///
+    /// The policy is the caller's, because the person at the open page may be
+    /// looking at one they have just changed and not yet stored. No default: a
+    /// search that quietly kept `standard` would follow one rule while the page
+    /// explains another.
+    public func find(under path: String, keeping policy: KeepPolicy,
+                     progress: (@Sendable (DuplicateProgress) -> Void)?)
+    async -> DuplicateFindings? {
+        await run(under: path, by: KeepRule(policy), cache: nil,
+                  unattended: false, onProgress: progress)
+    }
+
+    /// The policy the module was left set to, judged against its seal. The
+    /// reading is `DuplicatesSettings.keepPolicy`, which the page shares.
+    func storedKeepPolicy() -> KeepPolicy {
+        DuplicatesSettings.keepPolicy(in: store, guardedBy: settings)
     }
 
     /// Beside the journal, and private for the same reason: the keys name
@@ -91,21 +167,32 @@ public final class DuplicatesEngine: ModuleEngine, BackgroundScanning, @unchecke
             .appendingPathComponent("hashes.json")
     }
 
+    /// The digests the last background scan left. Nil when there is no file
+    /// yet, when it cannot be read, or when it does not decode; the caller
+    /// starts from an empty map in every case.
     static func loadCache() -> HashCache? {
         guard let data = try? Data(contentsOf: cacheURL()) else { return nil }
         return try? JSONDecoder().decode(HashCache.self, from: data)
     }
 
+    /// A refusal here costs the whole prize of the sweep that just ran.
+    ///
+    /// The digests are what makes the *next* sweep quick, so a cache that never
+    /// lands means every run hashes everything again. Nothing about the report
+    /// is wrong, which is why it would never be noticed: the module is simply
+    /// always as slow as its first run. Said out loud so the log answers that.
     static func saveCache(_ cache: HashCache) {
-        let url = cacheURL()
-        PrivateFile.directory(at: url.deletingLastPathComponent())
-        PrivateFile.write(cache, to: url)
+        if !PrivateFile.writeMakingTheFolder(cache, at: cacheURL()) {
+            HelmLog.shared.warn(moduleID, "the digest cache could not be saved — the next sweep "
+                                + "re-reads every file this one already read")
+        }
     }
 
     /// The same search the page runs, started by the timer instead of a person.
     ///
-    /// **Nil rather than an empty report** whenever it cannot answer honestly: a
-    /// refused root, or a walk that was cancelled. An empty report means "we
+    /// **Nil rather than an empty report** whenever it cannot answer honestly:
+    /// no folder stored, a stored folder whose seal is broken, a refused root,
+    /// or a walk that was cancelled. An empty report means "we
     /// looked and there was nothing", and a coordinator that could not tell the
     /// two apart would record «проверено, чисто» about a folder nobody read.
     ///
@@ -115,31 +202,22 @@ public final class DuplicatesEngine: ModuleEngine, BackgroundScanning, @unchecke
     /// the gate that exists for precisely this difference.
     public func backgroundScan() async -> ScanReport? {
         // The walk uses what the gate returned, never what was stored. Judging
-        // one spelling and walking another is how `$HOME/link/.` got past a
-        // check that had already approved a different path.
-        guard let stored = store?.string("folder", default: ""), !stored.isEmpty else {
+        // one spelling and walking another would let `$HOME/link/.` past a
+        // check that had approved a different path.
+        //
+        // The seal says whether Helm is the one who stored the root; `ScanRoot`
+        // below bounds where it may point.
+        let stored: String
+        switch DuplicatesSettings.stored(DuplicatesSettings.folderKey, in: store, guardedBy: settings) {
+        case .unset:
             HelmLog.shared.info("scan", "duplicates: no folder chosen yet")
             return nil
-        }
-        // **The stored root is not evidence of anything on its own.** It is a
-        // plain string in a plist any process running as this user can rewrite,
-        // and here it decides how far a reader reaches with nobody at the desk.
-        // `ScanRoot` below bounds where it may point; this says whether Helm is
-        // the one who put it there.
-        let mac = store?.string(SettingGuard.macKey(for: "folder"), default: "")
-        switch settings.verdict(payload: Data(stored.utf8), mac: mac) {
-        case .sealed:
-            break
-        case .adopt:
-            // Chosen before sealing existed, on an installation that has never
-            // sealed anything. Accepted once and sealed, the same trust-on-first
-            // -use Autopilot's rules take.
-            store?.set(settings.seal(Data(stored.utf8)) ?? "",
-                       for: SettingGuard.macKey(for: "folder"))
-        case .broken:
+        case .notHelmsOwn:
             HelmLog.shared.warn("scan", "duplicates: the stored folder is not Helm's own; "
                                 + "choose it again to scan in the background")
             return nil
+        case .mine(let folder):
+            stored = folder
         }
         guard let root = ScanRoot.resolve(stored) else {
             HelmLog.shared.warn("scan", "duplicates: stored root refused")
@@ -148,20 +226,40 @@ public final class DuplicatesEngine: ModuleEngine, BackgroundScanning, @unchecke
         // The cache from the last background scan, filled by this one. An
         // interactive search passes none: a person watching a progress bar has
         // already accepted the wait, and the pay-off is on the run nobody sees.
-        // No progress: nobody is watching, so every tick would cross the
-        // transport to a view model that may not exist.
+        // No progress: nobody is watching.
         let cache = Self.loadCache() ?? HashCache()
-        guard let groups = await run(under: root, cache: cache, onProgress: nil) else { return nil }
+        // Unattended, which is not only "no progress to report": the walk stops
+        // at the subtrees of the home a reader nobody is watching has no
+        // business in (Architecture/Duplicates.md § Duplicates).
+        guard let found = await run(under: root, by: KeepRule(storedKeepPolicy()),
+                                    cache: cache, unattended: true,
+                                    onProgress: nil) else { return nil }
+        let groups = found.groups
         // Compacted on the way out, never on the way in: a scan cut short would
         // otherwise replace the settled segment with a fresh one holding only
         // the files it reached before it stopped.
         Self.saveCache(cache.compactedIfStale())
         // Every copy but the survivor: that is what acting on the finding would
-        // remove. The bytes come from `wasted` rather than from adding the sizes
-        // up, because on APFS a clone shares its blocks and removing it returns
-        // nothing — the same arithmetic the page shows.
-        let items = groups.flatMap { group in
-            group.copies.dropFirst().map { ScanItem(path: $0.path, bytes: $0.bytes) }
+        // remove. The report's bytes come from `wasted` rather than from adding
+        // the sizes up, because on APFS a clone shares its blocks and removing it
+        // returns nothing. Not the page's fold (`DuplicateBasket.wasted`): that
+        // one counts a clone family once over all the groups and leaves out what
+        // `UserFileScope` refuses, while this sums group by group and lists
+        // every extra.
+        //
+        // **Each item carries what removing its copy adds**, the same rule
+        // (`CloneShare.reclaimable`) taken one extra further each time, so a
+        // figure summed from the items (`ScanChange.appearedBytes`, the
+        // notification's) is the group's `wasted` and a clone is not counted in
+        // full.
+        let items = groups.flatMap { group -> [ScanItem] in
+            var freed = 0
+            return group.copies.dropFirst().enumerated().map { index, copy in
+                let upTo = Set(group.copies.dropFirst().prefix(index + 1).map(\.path))
+                let total = DuplicateGroup.reclaimable(marking: upTo, in: [group])
+                defer { freed = total }
+                return ScanItem(path: copy.path, bytes: total - freed)
+            }
         }
         return ScanReport(bytes: groups.reduce(0) { $0 + $1.wasted },
                           count: items.count, items: items)
@@ -169,106 +267,235 @@ public final class DuplicatesEngine: ModuleEngine, BackgroundScanning, @unchecke
 
     /// The engine has the last word on deletion, as everywhere else in Helm:
     /// the view model builds the list, and this decides what may go.
-    /// Refusals come back in `failed`, never dropped.
+    /// Refusals come back in `refused`, never dropped.
     ///
-    /// **There was a `trash(_ paths: [String])` beside this**, and it was worse
-    /// than dead. Nothing called it — the transport sends plans, the view model
-    /// builds plans, and its three remaining callers in the tests were passing
-    /// `[DuplicatePlan]` and resolving to this overload. What it was, was a
-    /// public entrance that deleted on the strength of the scan alone: the
-    /// comment on `.trash` below says a caller sending bare paths must get
-    /// nothing removed rather than something removed unchecked, and this method
-    /// was exactly the bare-paths caller's way in.
+    /// Plans, not paths: the engine cannot verify a pair it was never told
+    /// about, so there is no entrance that removes on the strength of the scan
+    /// alone.
     ///
-    /// **Every pair is read again here**, immediately before anything moves.
-    /// The offer on screen is always older than the press that acts on it —
-    /// minutes when a person ran the search, a day when the timer did, longer
-    /// still once a cached digest stands in for a file. A pair that stopped
-    /// matching is refused with `changedSinceScan` and nothing is attempted;
-    /// `DuplicateVerification` says why it can stop matching.
+    /// **Every pair is read again here**, immediately before anything moves. A
+    /// pair that stopped matching is refused with `changedSinceScan` and nothing
+    /// is attempted; `DuplicateVerification` says why it can stop matching.
     ///
     /// The scope gate still runs, and first: what may be deleted at all is a
     /// different question from whether this particular deletion still makes
     /// sense, and the engine has the last word on both.
-    public func trash(_ plans: [DuplicatePlan]) async -> DuplicateRemoval {
-        await offTheCooperativePool {
+    ///
+    /// - Parameter staying: every copy the caller is keeping, for the clone
+    ///   accounting below — the survivors *and* the extras left unticked, which
+    ///   hold their families exactly as survivors do. It defaults to nothing so
+    ///   that a caller with no screen behind it stays as it was, and the default
+    ///   is the direction that **over-reports**: a batch that names nothing gets
+    ///   its families charged in full. Only a caller that can see the whole list
+    ///   can fill it.
+    /// - Parameter progress: how far the re-reading has got, one `.verified`
+    ///   tick per pair, then `.moving` once when the Trash has the batch.
+    public func trash(_ plans: [DuplicatePlan],
+                      staying: [String] = [],
+                      progress: (@Sendable (RemovalTick) -> Void)? = nil)
+    async -> DuplicateRemoval {
+        let trashing = self.trashing
+        let verify = verifying()
+        // The flag lives in the box so `stopRemoval` can reach it, and is this
+        // call's own: a stop pressed with nothing running must not cancel the
+        // removal after it.
+        let stop = RemovalStop()
+        let slot = removalBox.start(stop)
+        defer { slot.finish() }
+        return await offTheCooperativePool {
+            // The batch against itself, before the batch against the disk
+            // (`KeptCopies` says why the gates below cannot see it).
+            let (honoured, contradicted) = KeptCopies.partition(plans)
             var byPath: [String: DuplicatePlan] = [:]
-            for plan in plans { byPath[plan.remove] = plan }
+            for plan in honoured { byPath[plan.remove] = plan }
             let (inScope, outOfScope) = UserFileScope.partition(Array(byPath.keys))
 
             var allowed: [String] = []
             var stale: [String] = []
-            for path in inScope {
-                guard let plan = byPath[path] else { continue }
-                switch DuplicateVerification.verify(remove: path, keep: plan.keep) {
-                case .identical: allowed.append(path)
-                case .changed, .unreadable: stale.append(path)
+            // Apart from `stale`, because the verdicts are two facts
+            // (`refusals` says which).
+            var unreadable: [String] = []
+            // Its own phase, beside the `duplicates.trash` one `HelmTrash.remove`
+            // opens below: the re-reading is where the minutes go, and a spike
+            // in the memory trail needs an operation named against it.
+            let stopped = HelmActivity.phase("duplicates.verify") { () -> Bool in
+                // Before the phase ends, as `HelmTrash` takes it: the line names
+                // what else runs beside the label it excludes.
+                defer { HelmLog.shared.memory("duplicates.verify") }
+                for path in inScope {
+                    // Between files, never mid-read: a pair that began its
+                    // verification finishes it, so a verdict is never partial.
+                    if stop.isStopped { return true }
+                    guard let plan = byPath[path] else { continue }
+                    switch verify(path, plan.keep) {
+                    case .identical: allowed.append(path)
+                    case .changed: stale.append(path)
+                    case .unreadable: unreadable.append(path)
+                    }
+                    // Every tick is a pair verified from disk, the removed side
+                    // hashed in full unless its inode or size has already
+                    // answered, so the ticks are already paced by the disk — no
+                    // throttle needed where the search needs one per 128 KB
+                    // prefix.
+                    progress?(.verified(DuplicateProgress(
+                        candidates: inScope.count,
+                        hashed: allowed.count + stale.count + unreadable.count)))
                 }
+                return stop.isStopped
             }
-            if !stale.isEmpty {
-                HelmLog.shared.info("duplicates",
-                                    "refused \(stale.count) — changed since the scan")
+            let refusedBeforeAnythingMoved = Self.refusals(stale: stale,
+                                                            unreadable: unreadable,
+                                                            contradicted: contradicted)
+            if stopped {
+                // A named outcome, not silence — and nothing moves from here:
+                // the verified remainder was about to be trashed, and Stop
+                // means stop. What was already known stays reported; a refusal
+                // is never silently discarded, stopped or not.
+                HelmLog.shared.info(Self.moduleID,
+                                    "removal stopped — verified "
+                                    + "\(allowed.count + stale.count + unreadable.count)"
+                                    + " of \(inScope.count), nothing moved")
+                return DuplicateRemoval(
+                    removed: [],
+                    refused: outOfScope.map {
+                        HelmTrash.Refusal(path: $0, reason: .outOfScope)
+                    } + refusedBeforeAnythingMoved,
+                    freedBytes: 0, cancelled: true)
             }
+            // Every copy that stays, named for the batch's clone accounting: a
+            // marked copy that shares its blocks with a copy that is not going
+            // gives the disk nothing back, and in this module the survivor is
+            // never in the batch.
+            //
+            // **Not merely the survivors.** `DuplicateGroup.reclaimable`, which
+            // is what the bar above the press promises, counts a family as held
+            // by *any* copy that is not marked; a clone the person left unticked
+            // holds its family exactly as a survivor does, and seeded from the
+            // plans alone the banner would charge its twin in full. `staying`
+            // is that fact, and it comes from the page because nothing here can
+            // work it out: `HelmTrash`'s own doc says there is no reverse lookup
+            // from a clone family to its members.
+            //
+            // And what this batch refused stays too — an out-of-scope path, a
+            // pair that stopped matching, one that could not be read, one the
+            // batch contradicted itself over. Those the engine does know, so it
+            // adds them itself rather than trusting the caller to have.
+            let staysBehind = Set(staying + honoured.map(\.keep)
+                                  + outOfScope + stale + unreadable + contradicted)
+            // From here a stop is too late: the Trash has the batch.
+            progress?(.moving)
             let result = HelmTrash.remove(allowed: allowed, outOfScope: outOfScope,
-                                          module: Self.moduleID)
-            // A new value rather than a mutation: `Result` is immutable on
+                                          sharedWith: Array(staysBehind),
+                                          module: Self.moduleID, trashing: trashing)
+            // A new value rather than a mutation: the reply is immutable on
             // purpose, so a refusal cannot be quietly dropped from one after the
             // fact. The stale ones join the scope refusals, and none of them is
             // ever silently discarded — the house rule this module answers to.
-            return HelmTrash.Result(
+            return DuplicateRemoval(
                 removed: result.removed,
-                refused: result.refused + stale.map {
-                    HelmTrash.Refusal(path: $0, reason: .changedSinceScan)
-                },
+                refused: result.refused + refusedBeforeAnythingMoved,
                 freedBytes: result.freedBytes)
         }
     }
 
-
-    // MARK: - Transport
-
-    private func wireTransport() {
-        localTransport.setHandler { [weak self] command in
-            guard let self else { return Data() }
-            // A name this engine does not know is a refusal here, once, rather
-            // than a `default` at the bottom of a switch nobody re-reads.
-            guard let name = DuplicatesCommand(rawValue: command.name) else { return Data() }
-            switch name {
-            case .find:
-                guard let payload = EngineReply.decode(DuplicateSearchRequest.self, from: command)
-                else { return Data() }
-                return EngineReply.encode(await self.find(under: payload.path), for: command)
-            case .backgroundScan:
-                return EngineReply.encode(await self.backgroundScan(), for: command)
-            case .cancel:
-                self.finderBox.current?.cancel()
-                return Data()
-            case .trash:
-                // Plans, not paths. The old shape cannot be verified — the
-                // engine would be trusting the very reading it is meant to
-                // re-check — so there is no fallback to it: a caller sending
-                // bare paths gets nothing removed rather than something removed
-                // unchecked.
-                guard let plans = EngineReply.decode([DuplicatePlan].self, from: command)
-                else { return Data() }
-                return EngineReply.encode(await self.trash(plans), for: command)
-            }
+    /// Everything Helm itself turned away before a file could move, said once
+    /// for both ways out of `trash`: a reply that dropped these on either path
+    /// would be a refusal silently discarded.
+    ///
+    /// The three are apart because they are three facts. A pair that stopped
+    /// matching *moved on*; a pair that could not be read is wherever it was — a
+    /// permission withdrawn, a volume gone, or the survivor unreadable — and
+    /// folded together, the person would be told «this is not where Helm found
+    /// it» about a file that is exactly there, with the actionable half hidden.
+    ///
+    /// A contradiction — a plan taking a copy the same batch is keeping — wears
+    /// `changedSinceScan`, the closest true thing an existing reason says:
+    /// nothing was attempted, the pair the plan named cannot be honoured, and
+    /// the step its sentence ends on, «search again», is what puts the list
+    /// right. It is not the sentence this deserves; a reason of its own is a
+    /// `TrashFailure.Reason` case and eight translations, and both live outside
+    /// this module.
+    ///
+    /// It is the one refusal here that is logged as a **warning**: nothing on
+    /// the page can build such a batch, so a run that reaches it is a defect
+    /// above the model or a payload no screen produced. Counts, never names.
+    private static func refusals(stale: [String], unreadable: [String],
+                                 contradicted: [String]) -> [HelmTrash.Refusal] {
+        if !stale.isEmpty {
+            HelmLog.shared.info(moduleID, "refused \(stale.count) — changed since the scan")
         }
+        if !unreadable.isEmpty {
+            HelmLog.shared.info(moduleID, "refused \(unreadable.count) — could not be read")
+        }
+        if !contradicted.isEmpty {
+            HelmLog.shared.warn(moduleID, "refused \(contradicted.count) — "
+                                + "the batch was keeping the copy it asked to take")
+        }
+        return stale.map { HelmTrash.Refusal(path: $0, reason: .changedSinceScan) }
+            + unreadable.map { HelmTrash.Refusal(path: $0, reason: .unreadable) }
+            + contradicted.map { HelmTrash.Refusal(path: $0, reason: .changedSinceScan) }
     }
 }
 
-/// What the trash command answers with — the same value `DiskRemoval` names,
-/// and for the same reason. Its doc comment used to point at `DiskRemoval` for
-/// the explanation of a field, which is a type citing its own duplicate.
-public typealias DuplicateRemoval = HelmTrash.Result
+/// What a search answers with: the groups, and what the walk could not look at.
+///
+/// The scanner counts the directories it was refused, the files whose digest
+/// it could not take and the application libraries it declined to enter;
+/// without them the page would draw «Every large file under this folder is one
+/// of a kind» over a tree refused at every door. `DuplicatesEmpty` is the rule
+/// that reads these.
+///
+/// The counts and not the paths: whose folder was in the way is nobody's
+/// business but the reader's, and a count is what the sentence needs.
+public struct DuplicateFindings: Equatable, Sendable {
+    public let groups: [DuplicateGroup]
+    /// Directories the walk was refused, plus files whose digest could not be
+    /// taken.
+    public let unreadable: Int
+    /// Application libraries stepped over rather than opened.
+    public let librariesSkipped: Int
+
+    public init(groups: [DuplicateGroup], unreadable: Int = 0, librariesSkipped: Int = 0) {
+        self.groups = groups
+        self.unreadable = unreadable
+        self.librariesSkipped = librariesSkipped
+    }
+
+}
+
+/// What `trash` answers with: everything `HelmTrash.Result` says,
+/// plus whether the person stopped it first.
+///
+/// A stopped removal is a fourth outcome — not a success, not a refusal, not
+/// silence — and folded to zeroes it would draw nothing at all, which reads as
+/// «press it again». `cancelled` rides beside the counts rather than replacing
+/// them, so the refusals found before the stop are still reported.
+public struct DuplicateRemoval: Equatable, Sendable {
+    public let removed: [String]
+    public let refused: [HelmTrash.Refusal]
+    public let freedBytes: Int
+    /// The person pressed Stop and the engine obeyed between files of the
+    /// verification, before anything moved: `removed` is empty and `freedBytes`
+    /// 0. Once the first file is handed to the Trash there is no stop, and a
+    /// Stop pressed then is a removal that ran to the end.
+    public let cancelled: Bool
+
+    public init(removed: [String], refused: [HelmTrash.Refusal],
+                freedBytes: Int, cancelled: Bool = false) {
+        self.removed = removed
+        self.refused = refused
+        self.freedBytes = freedBytes
+        self.cancelled = cancelled
+    }
+
+}
 
 /// One removal, with the copy it duplicates named beside it.
 ///
-/// The old command took bare paths, which is all the engine needed while it
-/// trusted the search that produced them. It cannot verify a pair it was never
+/// A bare path cannot be verified: the engine cannot check a pair it was never
 /// told about, so the survivor travels with the file — the view model has both,
 /// since a `DuplicateGroup` is exactly that pairing.
-public struct DuplicatePlan: Codable, Equatable, Sendable {
+public struct DuplicatePlan: Equatable, Sendable {
     /// The copy going to the Trash.
     public let remove: String
     /// The copy that stays, and the thing `remove` has to still be identical to.
@@ -280,39 +507,54 @@ public struct DuplicatePlan: Codable, Equatable, Sendable {
     }
 }
 
-/// Serial box around the in-flight search, so cancel can reach it.
+/// Serial box around an in-flight job, so cancel can reach it.
 ///
-/// A search leaving clears the slot it was given and no other. It used to clear
-/// the box outright: a superseded search returning — cancelled, and after its
-/// replacement had already started — emptied the box behind the search that had
-/// taken its place, and from then on Stop reached nothing and `deactivate()`
-/// left the hashing running.
-final class FinderBox: @unchecked Sendable {
+/// A job leaving clears the slot it was given and no other. A superseded
+/// search returns after its replacement has started; clearing the box outright
+/// would empty it behind the new search, so Stop would reach nothing and
+/// `deactivate()` would leave the hashing running. The removal's stop flag
+/// needs the same shape, which is why the box is generic.
+final class InFlightBox<Job: AnyObject>: @unchecked Sendable {
     /// A serial queue rather than a lock: the callers are async, and an NSLock
     /// cannot be taken across a suspension point.
-    private let queue = DispatchQueue(label: "helm.duplicates.finder")
-    private var finder: DuplicateScanner?
+    private let queue = DispatchQueue(label: "helm.duplicates.inflight")
+    private var job: Job?
     private var token = 0
 
     /// The right to clear one slot, spent once.
     struct Slot {
         fileprivate let token: Int
-        fileprivate let box: FinderBox
+        fileprivate let box: InFlightBox
         func finish() { box.finish(token) }
     }
 
-    var current: DuplicateScanner? { queue.sync { finder } }
+    var current: Job? { queue.sync { job } }
 
-    func start(_ value: DuplicateScanner) -> Slot {
+    func start(_ value: Job) -> Slot {
         let mine = queue.sync { () -> Int in
             token += 1
-            finder = value
+            job = value
             return token
         }
         return Slot(token: mine, box: self)
     }
 
     private func finish(_ owner: Int) {
-        queue.sync { if owner == token { finder = nil } }
+        queue.sync { if owner == token { job = nil } }
     }
+}
+
+/// The slot the running search sits in.
+typealias FinderBox = InFlightBox<DuplicateScanner>
+
+/// The one thing a running removal can be told: stop. Checked between files of
+/// the verification — a file mid-verification finishes its read, and once the
+/// Trash has the batch nothing reads it — and never carried over to the
+/// next removal: each `trash` call starts a flag of its own in the box.
+final class RemovalStop: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+
+    func stop() { lock.lock(); stopped = true; lock.unlock() }
+    var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
 }

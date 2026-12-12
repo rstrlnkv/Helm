@@ -1,39 +1,40 @@
 import XCTest
-import HelmContract
-import HelmRuntime
-import HelmUI
+import HelmTestSupport
 import Module_Leftovers_Engine
 @testable import Module_Leftovers_UI
 
 /// Pressing "Move to Trash" twice must not send the batch twice.
 ///
-/// The Scan button is `.disabled(lvm.scanning)` and nothing else here is gated:
-/// the two removal buttons go dark only when the selection is empty, and the
-/// selection is not emptied until the rescan that *follows* the removal has
-/// come back. Between the press and that moment the button is live and the
-/// paths are still in `selected`.
+/// The two removal buttons go dark only when the selection is empty, and the
+/// selection is not emptied until the rescan that *follows* the removal has come
+/// back, so between the press and that moment the button is live and the paths
+/// are still in `selected`.
 ///
-/// What the second press costs is not a second deletion — the files are already
-/// in the Trash — it is a **wrong report about the first**. `HelmTrash` answers
-/// a path that is no longer there with a refusal and a reason, so the second
-/// round returns `removed: []` and a failure per file, and this view model
-/// overwrites `failures`, `removedCount` and `banner` with it. The person is
-/// told nothing moved and shown a list of everything that did, in the one place
-/// this module ever names a refusal.
+/// What a second press would cost is not a second deletion — the files are
+/// already in the Trash — but a **wrong report about the first**: `HelmTrash`
+/// answers a path no longer there with a refusal, so the second round returns
+/// `removed: []` and a failure per file, and would overwrite `failures`,
+/// `removedCount` and `banner`.
 ///
-/// Homebrew has had a gate for exactly this since its own pass, and the note on
-/// that test applies here word for word: **a fake that answers synchronously
-/// releases the gate before the call it is gating returns**, so a test built on
-/// one passes whether or not the gate exists. The transport below does not
-/// answer until it is told to.
+/// **A fake that answers synchronously releases the gate before the call it is
+/// gating returns**, so a test built on one passes whether or not the gate
+/// exists. The fake below does not answer until it is told to.
 @MainActor
 final class OneRemovalAtATimeTests: XCTestCase {
 
     /// Answers `scan` at once and holds `trash` open until released, so a
     /// second press really does arrive while the first is still in flight.
-    private final class HeldTransport: EngineTransport, @unchecked Sendable {
-        var events: AsyncStream<EngineEvent> { AsyncStream { _ in } }
+    private final class HeldWork: LeftoversWork, @unchecked Sendable {
         private(set) var trashRequests = 0
+        /// Counted for the same reason as the two below, and one more: the rescan
+        /// `trash` makes *itself* is a scan too, so a guard that refused every scan
+        /// while a removal runs would leave the list claiming what the removal has
+        /// just taken away. A fake that cannot count these cannot tell the guard
+        /// from the breakage.
+        private(set) var scanRequests = 0
+        /// The other request a control on this page makes, counted for the same
+        /// reason: «Turn off» must not run during a removal.
+        private(set) var setDisabledRequests = 0
         private let released = AsyncStream<Void>.makeStream()
         let items: [StaleItem]
 
@@ -41,20 +42,21 @@ final class OneRemovalAtATimeTests: XCTestCase {
 
         func release() { released.continuation.finish() }
 
-        func send(_ command: EngineCommand) async throws -> Data {
-            switch command.name {
-            case LeftoversCommand.scan.rawValue:
-                return (try? JSONEncoder().encode(items)) ?? Data()
-            case LeftoversCommand.trash.rawValue:
-                trashRequests += 1
-                // Hangs until `release()`. A `return` here would clear the flag
-                // before the caller resumed, and the gate would be untested.
-                for await _ in released.stream {}
-                return (try? JSONEncoder().encode(
-                    LeftoversRemoval(removed: [], refused: [], freedBytes: 0))) ?? Data()
-            default:
-                return Data()
-            }
+        func scan() async -> [StaleItem] {
+            scanRequests += 1
+            return items
+        }
+
+        func trash(_ paths: [String]) async -> LeftoversRemoval {
+            trashRequests += 1
+            // Hangs until `release()`. A `return` here would clear the flag
+            // before the caller resumed, and the gate would be untested.
+            for await _ in released.stream {}
+            return LeftoversRemoval(removed: [], refused: [], freedBytes: 0)
+        }
+
+        func setDisabled(_ request: LeftoversToggle) async {
+            setDisabledRequests += 1
         }
     }
 
@@ -64,46 +66,138 @@ final class OneRemovalAtATimeTests: XCTestCase {
     }
 
     func testASecondPressWhileTheFirstIsStillRunningIsRefused() async throws {
-        let transport = HeldTransport(items: [item("/tmp/one.plist"), item("/tmp/two.plist")])
-        let model = LeftoversViewModel(vm: ModuleViewModel(transport: transport))
+        let work = HeldWork(items: [item("/tmp/one.plist"), item("/tmp/two.plist")])
+        let model = LeftoversViewModel(work: work)
         await model.scan()
         model.selected = Set(model.selectablePaths)
         XCTAssertFalse(model.selected.isEmpty, "precondition: something is ticked")
 
         let first = Task { await model.removeSelected() }
-        // Let the first reach the transport and suspend inside it.
-        for _ in 0..<50 where transport.trashRequests == 0 { await Task.yield() }
-        XCTAssertEqual(transport.trashRequests, 1, "precondition: the first removal is in flight")
+        // Let the first reach the fake and suspend inside it.
+        await waitUntil("the removal reaches the fake") { work.trashRequests == 1 }
+        XCTAssertEqual(work.trashRequests, 1, "precondition: the first removal is in flight")
 
         // The second press is a task as well: without the gate it reaches the
-        // held transport and stays there, so awaiting it here would hang the
+        // held fake and stays there, so awaiting it here would hang the
         // test rather than fail it.
-        let second = Task { await model.removeSelected() }
-        for _ in 0..<50 { await Task.yield() }
+        var done = false
+        let second = Task { await model.removeSelected(); done = true }
+        await waitUntil("the refused second press completes") { done }
 
-        XCTAssertEqual(transport.trashRequests, 1,
+        XCTAssertEqual(work.trashRequests, 1,
                        "the batch was sent twice. The second round finds every path already "
                        + "in the Trash, so it comes back with a refusal for each one and "
                        + "overwrites the report of the removal that worked")
 
-        transport.release()
+        work.release()
         _ = await (first.value, second.value)
     }
 
         /// And the flag has to say so, or the page cannot dim the button.
     func testTheModelSaysItIsBusyWhileARemovalRuns() async throws {
-        let transport = HeldTransport(items: [item("/tmp/one.plist")])
-        let model = LeftoversViewModel(vm: ModuleViewModel(transport: transport))
+        let work = HeldWork(items: [item("/tmp/one.plist")])
+        let model = LeftoversViewModel(work: work)
         await model.scan()
         model.selected = Set(model.selectablePaths)
 
         let running = Task { await model.removeSelected() }
-        for _ in 0..<50 where transport.trashRequests == 0 { await Task.yield() }
+        await waitUntil("the removal reaches the fake") { work.trashRequests == 1 }
 
         XCTAssertTrue(model.busy, "nothing on the page can tell that a removal is running")
 
-        transport.release()
+        work.release()
         await running.value
         XCTAssertFalse(model.busy, "the flag outlived the work it describes")
+    }
+
+    // MARK: - The other three controls
+
+    /// **«Turn off» does not run during a removal**: it asks launchd to switch a
+    /// job off and then **rescans**, so a press during a removal would land a fresh
+    /// `items` on top of the list the removal is about to report on.
+    func testTurningARowOffWhileARemovalRunsIsRefused() async throws {
+        let one = item("/tmp/one.plist")
+        let work = HeldWork(items: [one])
+        let model = LeftoversViewModel(work: work)
+        await model.scan()
+        model.selected = Set(model.selectablePaths)
+
+        let removal = Task { await model.removeSelected() }
+        await waitUntil("the removal reaches the fake") { work.trashRequests == 1 }
+        XCTAssertEqual(work.trashRequests, 1, "precondition: the removal is in flight")
+
+        var done = false
+        let press = Task { await model.setDisabled(true, item: one); done = true }
+        await waitUntil("the refused switch press completes") { done }
+
+        XCTAssertEqual(work.setDisabledRequests, 0,
+                       "launchd was asked to switch a job off in the middle of a removal, and "
+                       + "the rescan that follows lands on top of the removal's own report")
+
+        work.release()
+        _ = await (removal.value, press.value)
+    }
+
+    /// **Scan is refused during a removal** for the reason «Turn off» is: it
+    /// rescans.
+    ///
+    /// **And the guard cannot be «no scanning while busy»**: `trash` holds `busy`
+    /// across the rescan it makes *itself*, so such a guard would leave the list
+    /// showing the rows the removal had just taken, under a report saying they
+    /// are gone. So the second half of this test is a control: the rescan still
+    /// arrives.
+    func testAScanStartedByHandWhileARemovalRunsIsRefused() async throws {
+        let one = item("/tmp/one.plist")
+        let work = HeldWork(items: [one])
+        let model = LeftoversViewModel(work: work)
+        await model.scan()
+        model.selected = Set(model.selectablePaths)
+        let before = work.scanRequests
+        XCTAssertEqual(before, 1, "precondition: the first scan reached the engine's place")
+
+        let removal = Task { await model.removeSelected() }
+        await waitUntil("the removal reaches the fake") { work.trashRequests == 1 }
+        XCTAssertEqual(work.trashRequests, 1, "precondition: the removal is in flight")
+
+        var done = false
+        let press = Task { await model.scan(); done = true }
+        await waitUntil("the refused scan press completes") { done }
+
+        XCTAssertEqual(work.scanRequests, before,
+                       "the toolbar's Scan started a scan in the middle of a removal, and its "
+                       + "fresh list lands on top of the one the removal is about to report on")
+
+        work.release()
+        _ = await (removal.value, press.value)
+
+        XCTAssertEqual(work.scanRequests, before + 1,
+                       "the rescan a removal makes for itself was refused with the rest — the "
+                       + "list still shows the rows that have just gone to the Trash")
+    }
+
+    /// And the row's own delete: `.disabled(busy)` on a bar does not cover a menu
+    /// inside a row.
+    func testTheRowsOwnDeleteWhileARemovalRunsIsRefused() async throws {
+        let one = item("/tmp/one.plist")
+        let two = item("/tmp/two.plist")
+        let work = HeldWork(items: [one, two])
+        let model = LeftoversViewModel(work: work)
+        await model.scan()
+        model.selected = [one.path]
+
+        let removal = Task { await model.removeSelected() }
+        await waitUntil("the removal reaches the fake") { work.trashRequests == 1 }
+        XCTAssertEqual(work.trashRequests, 1, "precondition: the removal is in flight")
+
+        var done = false
+        let fromTheMenu = Task { await model.remove(two); done = true }
+        await waitUntil("the refused delete from the menu completes") { done }
+
+        XCTAssertEqual(work.trashRequests, 1,
+                       "a second batch went out from the row's menu while the first was still "
+                       + "running, and its answer overwrites the report of the first")
+
+        work.release()
+        _ = await (removal.value, fromTheMenu.value)
     }
 }

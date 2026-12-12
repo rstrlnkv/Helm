@@ -18,4 +18,26 @@ public struct Exceptions: Equatable, Sendable {
         guard !key.isEmpty else { return false }
         return words.contains(key)
     }
+
+    /// The stored list with one more word in it, or `nil` when it is already
+    /// there.
+    ///
+    /// Three buttons say «Never this word» (the settings page's field, the
+    /// lists window's field, the panel tile's button), and all write through
+    /// this, so a word lands in one spelling and one sorted place.
+    ///
+    /// Kept as typed, because a person searching this list is searching for
+    /// what they wrote. The
+    /// comparison is still case-insensitive: `contains` lowercases, so a list
+    /// holding `Ghbdtn` beside `ghbdtn` would be two rows the module reads as
+    /// one.
+    ///
+    /// `nil` rather than the unchanged array, so a caller can tell «added» from
+    /// «already there» — the engine is told to re-read on the first and left
+    /// alone on the second.
+    public static func adding(_ word: String, to stored: [String]) -> [String]? {
+        let cleaned = word.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, !Exceptions(words: stored).contains(cleaned) else { return nil }
+        return (stored + [cleaned]).sorted()
+    }
 }

@@ -2,88 +2,134 @@
 // Copyright (C) 2026 Helm
 
 import SwiftUI
+import AppKit
 
-/// The ten palette colours as a grid of swatches. One of these, no local
-/// variants: it was a private method inside `KeepAwakeSettingsPage` until VPN
-/// needed the same control, and CLAUDE.md's list of things written twice
-/// before they moved exists to stop the second copy.
+/// `PaletteColor.offered` and a colour of your own, as one compact control, and
+/// no local variants (Architecture/TestsAndMeasurement.md § Why the commands are run).
 ///
-/// **Buttons, not tap gestures.** A view whose only interaction is
-/// `onTapGesture` never enters the key-view loop, so with Full Keyboard Access
-/// on, Tab skipped every swatch and the colour could not be chosen without a
-/// mouse — VoiceOver worked, which is what hid it. Ten `KeyViewProxy` views
-/// appear under the hosting view for the button form and none for the gesture
-/// form; `.buttonStyle(.plain)` leaves the drawing exactly as it was.
+/// **A pop-up, not a row of swatches.** A settings card is a list of rows with
+/// a control at the end of each, and two palettes in one card would be two
+/// rainbows of different widths. The control is a 12 pt dot
+/// (`PaletteColor.swatchImage`, `swatchImage(of:)`) with the palette behind
+/// it, as in Calendar and Reminders. A pop-up is also one keyboard stop that
+/// opens a list Full Keyboard Access already knows how to walk.
+///
+/// **A `Picker`, not a `Menu`**, because a `Menu` whose label is a bare
+/// `Circle` photographs as nothing, offscreen and in a real window: AppKit
+/// draws it outside the layer `cacheDisplay` reads. A control nobody can
+/// photograph is a control nobody has seen.
 public struct HelmPaletteSwatches: View {
-    /// `.grid` is the original 5×2 field, kept as the default so Keep Awake's
-    /// two call sites change nothing. `.row` is a single line of ten, smaller,
-    /// for a place that only has one row's worth of space beside a label.
-    public enum Layout { case grid, row }
-
+    private let name: String
     private let selection: String
-    private let layout: Layout
     private let pick: (String) -> Void
 
-    public init(selection: String, layout: Layout = .grid, pick: @escaping (String) -> Void) {
+    /// - Parameter name: what this colour is *for*, in the caller's words.
+    ///   Hidden on screen, where the row beside it says so, and read aloud: a
+    ///   picker with no name is «pop up button» and nothing else.
+    public init(_ name: String, selection: String, pick: @escaping (String) -> Void) {
+        self.name = name
         self.selection = selection
-        self.layout = layout
         self.pick = pick
     }
 
+    /// Which item the menu has selected: one of `PaletteColor.offered`, or the free choice.
+    private enum Choice: Hashable { case palette(PaletteColor), custom }
+
+    /// Kept alive by the view, because `NSColorPanel` holds its target
+    /// weakly: a bridge created inside the action would be gone before the
+    /// first colour came back.
+    @State private var bridge = ColorPanelBridge()
+
     public var body: some View {
-        switch layout {
-        case .grid:
-            // 5 columns × 2 rows for the 10 palette colours.
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 24, maximum: 44)), count: 5),
-                      spacing: 12) {
-                ForEach(PaletteColor.allCases, id: \.rawValue) { palette in
-                    swatch(palette, diameter: 24, checkmarkSize: 11)
+        // A `Picker`, not a `Menu`: the reason is on the type's doc comment.
+        Picker(name, selection: choice) {
+            ForEach(PaletteColor.offered, id: \.rawValue) { palette in
+                Label {
+                    Text(palette.label)
+                } icon: {
+                    // An image, not a tinted symbol: an `NSMenuItem` drops the
+                    // tint and the list came out as words. See
+                    // `PaletteColor.swatchImage`.
+                    Image(nsImage: palette.swatchImage)
                 }
+                .tag(Choice.palette(palette))
             }
-            .padding(.vertical, 4)
-        case .row:
-            HStack(spacing: 8) {
-                ForEach(PaletteColor.allCases, id: \.rawValue) { palette in
-                    swatch(palette, diameter: 20, checkmarkSize: 9)
-                }
+            Divider()
+            // Calendar's own last item (see `HelmA11y.otherColour`). Its swatch
+            // is the colour in use when that is a custom one, so the menu shows
+            // what was chosen.
+            Label {
+                Text(HelmA11y.otherColour)
+            } icon: {
+                Image(nsImage: PaletteTint.custom(selection).map(PaletteColor.swatchImage(of:))
+                      ?? PaletteColor.white.swatchImage)
             }
-            .padding(.vertical, 4)
+            .tag(Choice.custom)
         }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .fixedSize()
+        .accessibilityValue(currentLabel)
     }
 
-    /// One swatch button, shared by both layouts so they cannot drift apart —
-    /// button semantics, help, accessibility traits and the selection ring are
-    /// identical; only the size changes.
-    private func swatch(_ palette: PaletteColor, diameter: CGFloat, checkmarkSize: CGFloat) -> some View {
-        let selected = selection == palette.rawValue
-        return Button { pick(palette.rawValue) } label: {
-            Circle()
-                .fill(palette.color)
-                .frame(width: diameter, height: diameter)
-                .overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
-                .overlay {
-                    if selected {
-                        // Dark on the three light swatches, white on
-                        // the rest — a white check on yellow is not a
-                        // check anyone can see.
-                        Image(systemName: "checkmark")
-                            .font(.system(size: checkmarkSize, weight: .bold))
-                            .foregroundStyle(palette == .white || palette == .yellow
-                                             || palette == .mint ? .black : .white)
-                    }
-                }
-                .overlay {
-                    if selected {
-                        Circle().strokeBorder(Color.accentColor, lineWidth: 2).padding(-3)
-                    }
-                }
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .help(palette.label)
-        // The button carries its own trait and its own action; only
-        // "which one is chosen" has to be said here.
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
-        .accessibilityLabel(palette.label)
+    /// The selection, in both directions. Choosing «Other colour…» does not itself
+    /// change the colour — it opens the panel, and the colour changes when one
+    /// is picked there. A person who opens it and closes it again has changed
+    /// nothing, which is what the same menu does in Calendar.
+    private var choice: Binding<Choice> {
+        Binding(get: {
+            if let palette = PaletteColor(rawValue: selection) { return .palette(palette) }
+            return .custom
+        }, set: { new in
+            switch new {
+            case .palette(let palette): pick(palette.rawValue)
+            case .custom: openColourPanel()
+            }
+        })
     }
+
+    /// **The system panel itself, not a popover with a colour well**: a
+    /// `ColorPicker` is a well that opens this panel, so it would add a click.
+    /// Calendar opens the panel. Continuous, so the menu-bar icon follows the
+    /// wheel while somebody drags it.
+    private func openColourPanel() {
+        let panel = NSColorPanel.shared
+        bridge.onPick = { pick(PaletteTint.token(for: Color(nsColor: $0))) }
+        panel.setTarget(bridge)
+        panel.setAction(#selector(ColorPanelBridge.colourChanged(_:)))
+        panel.showsAlpha = false
+        panel.isContinuous = true
+        // Opens on the colour in use rather than on whatever the panel was left
+        // showing — which, shared app-wide as it is, could be anything.
+        panel.color = PaletteTint.custom(selection) ?? NSColor(current.color)
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    /// Read aloud: the palette's name, or the word for a colour that has none.
+    private var currentLabel: String {
+        PaletteColor(rawValue: selection)?.label ?? HelmA11y.otherColour
+    }
+
+    /// The palette colour currently chosen, falling back to the first rather
+    /// than drawing nothing: a picker whose selection matches no tag draws
+    /// blank, and a control with no label is a hit target nobody can find.
+    private var current: PaletteColor {
+        PaletteColor(rawValue: selection) ?? PaletteColor.allCases[0]
+    }
+}
+
+/// `NSColorPanel`'s target, which it holds **weakly**: the panel wants an
+/// object and a selector, and one created inside the action is gone before the
+/// first colour comes back. Held by whoever opens the panel: the swatch row's
+/// `@State`, or the Screenshots editor's `EditorColourPanel`.
+public final class ColorPanelBridge: NSObject {
+    public var onPick: (NSColor) -> Void = { _ in }
+
+    public override init() { super.init() }
+
+    /// `@MainActor` on the method, not the class: AppKit sends an action on the
+    /// main thread, and the class's `init` has to stay nonisolated for the
+    /// `@State` default above to build.
+    @MainActor
+    @objc public func colourChanged(_ sender: NSColorPanel) { onPick(sender.color) }
 }

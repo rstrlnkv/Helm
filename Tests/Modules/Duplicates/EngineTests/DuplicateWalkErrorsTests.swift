@@ -5,20 +5,12 @@ import HelmTestSupport
 
 /// What the walk does when the filesystem says no.
 ///
-/// The walk used the error-handler-less `enumerator` overload, and the report
-/// against it said such an enumerator stops at the first error. Measured on
-/// this OS it does not: an unreadable directory is walked past and the rest of
-/// the tree still arrives. What it does do is walk past it *silently* — a whole
-/// subtree missing from "what is duplicated", with the log printing a plausible
-/// `walked N files` and no hint that the answer has a hole in it.
+/// Both halves are pinned: the walk carries on past an unreadable directory,
+/// and what it could not read is counted rather than swallowed — a subtree
+/// skipped in silence leaves a plausible `walked N files` with a hole in it.
 ///
-/// So both halves are pinned here: that the walk carries on (now by a handler
-/// that says so, rather than by a default that could change under us), and that
-/// what it could not read is counted rather than swallowed.
-///
-/// The existing fixtures chmod individual *files*, which the walk reads past
-/// without the enumerator ever failing; only an unreadable *directory* reaches
-/// this path.
+/// Only an unreadable *directory* reaches this path; a chmod'ed *file* is read
+/// past without a directory being refused.
 final class DuplicateWalkErrorsTests: XCTestCase {
     private var root: URL!
 
@@ -28,11 +20,10 @@ final class DuplicateWalkErrorsTests: XCTestCase {
 
     /// Unreadable now, readable again before anything tries to delete it.
     ///
-    /// The restore is a teardown block rather than a `tearDown`, and that is
-    /// the whole of it: teardown blocks run *before* `tearDown`, so the scratch
-    /// directory's own removal reached a folder still at 0o000 and left it in
-    /// `$TMPDIR` for ever. Registered here, later than the directory's, it runs
-    /// first — blocks are unwound in reverse.
+    /// The restore is a teardown block rather than a `tearDown`: teardown blocks
+    /// run *before* `tearDown` and are unwound in reverse, so this one, registered
+    /// after the scratch directory's, runs before that removal reaches a folder
+    /// still at 0o000.
     private func wall(in directory: URL) throws -> URL {
         let url = directory.appendingPathComponent("wall")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -46,10 +37,9 @@ final class DuplicateWalkErrorsTests: XCTestCase {
     }
 
     /// One copy of the pair per branch, and an unreadable directory in *both*
-    /// branches. The enumerator is depth-first, so whichever branch it walks
-    /// first it meets that branch's unreadable directory before it reaches the
-    /// other copy: the pair can only be found by a walk that carries on past
-    /// the error. Which branch comes first is a filesystem detail, and this
+    /// branches. A walk that gave up at the first unreadable directory could
+    /// lose the other copy: the pair can only be found by a walk that carries on
+    /// past the error. Which branch is read first is not promised, and this
     /// does not depend on it.
     private func twoBranchesEachBehindAnUnreadableDirectory() throws {
         for (branch, byte) in [("one", UInt8(7)), ("two", UInt8(7))] {
@@ -62,7 +52,7 @@ final class DuplicateWalkErrorsTests: XCTestCase {
     func testAnUnreadableDirectoryDoesNotEndTheWalk() throws {
         try twoBranchesEachBehindAnUnreadableDirectory()
 
-        let groups = try XCTUnwrap(DuplicateScanner().find(under: root.path))
+        let groups = try XCTUnwrap(DuplicateScanner().find(under: root.path, by: KeepRule(.standard)))
 
         XCTAssertEqual(groups.count, 1, "the walk ended at the first unreadable directory")
         XCTAssertEqual(Set(groups[0].paths.map { ($0 as NSString).lastPathComponent }),
@@ -77,7 +67,7 @@ final class DuplicateWalkErrorsTests: XCTestCase {
         try twoBranchesEachBehindAnUnreadableDirectory()
 
         let scanner = DuplicateScanner()
-        _ = scanner.find(under: root.path)
+        _ = scanner.find(under: root.path, by: KeepRule(.standard))
 
         XCTAssertEqual(scanner.unreadablePaths, 2)
     }
@@ -88,7 +78,7 @@ final class DuplicateWalkErrorsTests: XCTestCase {
         try Data(repeating: 3, count: 1_200_000)
             .write(to: root.appendingPathComponent("a.bin"))
         let scanner = DuplicateScanner()
-        _ = scanner.find(under: root.path)
+        _ = scanner.find(under: root.path, by: KeepRule(.standard))
         XCTAssertEqual(scanner.unreadablePaths, 0)
     }
 }

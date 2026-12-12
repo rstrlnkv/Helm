@@ -1,79 +1,241 @@
+import Foundation
 import HelmRuntime
 import HelmUI
+import Module_Duplicates_Engine
 
 /// Every user-visible string in the duplicate finder, in eight languages.
 enum DupStr {
-    static var chooseFolder: String { L("Choose folder") }
-    static var chooseAnother: String { L("Choose another folder") }
-    static var search: String { L("Search now") }
-    static var searchAgain: String { L("Search again") }
-    static var startHint: String { L("Pick a folder and Helm will read what is in it, comparing content rather than names.") }
-    static var needsAccess: String { L("Without Full Disk Access Helm cannot read every folder, and a short list of duplicates looks exactly like a folder that has none.") }
-    static var stop: String { L("Stop scan") }
-    /// "Basket" appears nowhere on screen in any language — the bar above these
-    /// controls is headed "To remove". Disk dropped the metaphor for the same
-    /// reason; these are the last four that kept it.
-    static var basketContents: String { L("Show what is marked for removal") }
-    /// `HelmBasket` in HelmUI: Disk draws the same bar and had the same two
-    /// lines assembled inside its view. Fixing it here and copying the fix
-    /// there is what this pass exists to undo.
-    static func basketLine(_ count: Int, _ size: String) -> String {
-        HelmBasket.line(count: count, size: size)
-    }
-    static func basketItem(_ name: String, _ size: String) -> String {
-        HelmBasket.item(name: name, size: size)
-    }
-    static var moveToTrash: String { L("Move to Trash") }
-    static var systemItem: String { L("System") }
-    static var reveal: String { L("Show in Finder") }
-    static var quickLook: String { L("Quick Look") }
-    /// What happened, not what people hope happened: the copies went to the
-    /// Trash, which is on the same volume, so nothing is freed until the Trash
-    /// is emptied. Word for word `DiskStrings.movedToTrash` — four modules say
-    /// this sentence now and they must say it the same way.
-    static func movedToTrash(_ size: String) -> String {
-        L("Moved to the Trash — \(size)", [.ru: "Перемещено в Корзину — \(size)", .es: "Trasladado a la papelera: \(size)", .fr: "Placé dans la corbeille — \(size)", .de: "In den Papierkorb gelegt – \(size)", .ja: "ゴミ箱に入れました — \(size)", .zh: "已移到废纸篓 — \(size)", .pt: "Movido para o Lixo — \(size)"])
-    }
+    static var chooseFolder: String { L(.chooseFolder) }
+    static var chooseAnother: String { L(.chooseAnotherFolder) }
+    static var search: String { L(.searchNow) }
+    static var searchAgain: String { L(.searchAgain) }
+    static var startHint: String { L(.pickAFolder) }
+    /// The start screen with a folder already chosen: the toolbar shows it, so
+    /// the sentence does not ask for one again.
+    static var startHintWithFolder: String { L(.helmWillReadThisFolder) }
+    static var needsAccess: String { L(.withoutFullDiskAccess) }
+    static var systemFile: String { L(.systemFile) }
+    static var quickLook: String { L(.quickLook) }
     static func confirmTrash(_ count: Int, _ size: String) -> String {
         // The size stays — how much is going is worth knowing — but the promise
         // that it will be freed does not: the Trash is on the same volume.
         HelmConfirm.trash(Plural.files(count, language: AppLanguage.current.rawValue), size)
     }
-    static var moduleName: String { L("Duplicates") }
-    static var summary: String { L("Files that exist more than once") }
-    static var searching: String { L("Reading files…") }
-    static func progressLine(_ done: Int, _ total: Int) -> String { L("\(done) of \(total) checks done", [.ru: "Проверок сделано: \(done) из \(total)", .es: "\(done) de \(total) comprobaciones hechas", .fr: "\(done) vérifications sur \(total)", .de: "\(done) von \(total) Prüfungen erledigt", .ja: "\(total) 件中 \(done) 件を確認済み", .zh: "已完成 \(done) / \(total) 项检查", .pt: "\(done) de \(total) verificações feitas"]) }
-    static var none: String { L("No duplicates here. Every large file under this folder is one of a kind.") }
-    static var floorNote: String { L("Files from 1 MB. Hard links are one file and are never offered.") }
-    /// The size of the extra copies, not a promise about free space.
-    /// `DuplicateGroup.wasted` sums the allocated size of every copy after the
-    /// first — and an APFS clone, which is what Finder's Duplicate makes, shares
-    /// its blocks with the original: measured here, a file and its clone each
-    /// report 20 MB while the pair occupies 20 MB. So for clones the figure is
-    /// exactly double what deleting returns, and the copies go to the Trash on
-    /// the same volume anyway. Say what was measured.
-    /// Now that `wasted` counts what the disk actually gives back — clones
-    /// share their blocks, so a cloned copy returns nothing — the figure can
-    /// say so. It still names the Trash: the copies land there first, and the
-    /// space arrives when it is emptied, which is the rule Disk already keeps.
-    /// Takes the language, as `Quoted` and `HelmConfirm.trash` do: this is the
-    /// widest thing the toolbar can carry, and the width test that holds
-    /// `DuplicatesLayout.barWithCount` has to ask it about German from a suite
-    /// running in English.
+    static var moduleName: String { L(.duplicates) }
+    static var summary: String { L(.filesThatExistMoreThanOnce) }
+    /// Takes the language, as `none` below does and for the same reason:
+    /// `busyLine` chooses between this and `progressLine`, and a choice checked
+    /// only in the suite's own language is checked in one language eight times.
+    static func searching(language: AppLanguage = AppLanguage.current) -> String {
+        L(.readingFiles, language: language)
+    }
+    /// The one sentence a busy screen draws, in two places: the tick when there
+    /// is one, the plain «reading» when there is not. True of a search and of a
+    /// removal's verification alike, since both read files in full.
+
+    static func busyLine(_ progress: DuplicateProgress?,
+                         language: AppLanguage = AppLanguage.current) -> String {
+        guard let progress, progress.candidates > 0 else {
+            return searching(language: language)
+        }
+        return progressLine(progress.hashed, progress.candidates, language: language)
+    }
+    /// The button beside a running removal. Not `stop` — that key says «Stop
+    /// scan», and this press must not read as one about the search.
+    static var stopRemoval: String { L(.stopRemoval) }
+    /// The named outcome of a stopped removal: it stopped while the pairs were
+    /// being read again, so nothing went.
+    static func removalStopped(language: AppLanguage = AppLanguage.current) -> String {
+        L(.removalStopped, language: language)
+    }
+    /// The named outcome of a stopped search, drawn as the start screen's
+    /// message. It covers the engine giving up as well as the person pressing
+    /// Stop: either way the folder was not read to the end, which is the half
+    /// the person acts on.
+    static func searchStopped(language: AppLanguage = AppLanguage.current) -> String {
+        L(.searchStopped, language: language)
+    }
+    /// Both counts go through `Count` — the candidate total runs over every
+    /// large file under the folder, which is six digits on a real library.
+    static func progressLine(_ done: Int, _ total: Int,
+                             language: AppLanguage = AppLanguage.current) -> String {
+        let (a, b) = (Count(done, language: language), Count(total, language: language))
+        return L(.progressLine(a, b), language: language)
+    }
+    /// Takes the language, as `found` does: the suite runs in this machine's
+    /// language, and this sentence is compared against its two neighbours
+    /// below, so a comparison where only one side moves could not fail.
+    static func none(language: AppLanguage = AppLanguage.current) -> String {
+        L(.noDuplicatesHere, language: language)
+    }
+    /// The message over an empty result, one per reason there is no list.
+    ///
+    /// The message, not a note under «No duplicates here»: a headline with a
+    /// footnote invites trust in the headline, which is the claim a refused walk
+    /// cannot back. `LfStr.emptyMessage` makes the same choice.
+    ///
+    /// Exhaustive, with no `default`, so a fourth reason cannot draw as the
+    /// all-clear.
+    static func emptyMessage(_ nothing: DuplicatesEmpty.Reason,
+                             language: AppLanguage = AppLanguage.current) -> String {
+        switch nothing {
+        case .nothingFound: return none(language: language)
+        case .notEverythingRead(let count): return couldNotRead(count, language: language)
+        case .librariesNotOpened: return librariesNotOpened(language: language)
+        }
+    }
+    static func couldNotRead(_ n: Int, language: AppLanguage = AppLanguage.current) -> String {
+        let items = Plural.items(n, language: language.rawValue)
+        return L(.couldNotRead(items), language: language)
+    }
+    /// No count in the sentence: it says that libraries were passed by, not how
+    /// many.
+    static func librariesNotOpened(language: AppLanguage = AppLanguage.current) -> String {
+        L(.librariesNotOpened, language: language)
+    }
+    static var floorNote: String { L(.filesFromOneMB) }
+    /// What the extra copies give back, not a promise about free space. An APFS
+    /// clone (what Finder's Duplicate makes) shares its blocks with the
+    /// original, so `wasted` counts what the disk actually returns. It names the
+    /// Trash: the copies land there first, on the same volume, and the space
+    /// arrives when it is emptied, as in Disk. Built from `onceEmptied` below,
+    /// so the total line and the group headers say one sentence from one table.
     static func found(_ groups: Int, _ wasted: String,
-                      language: AppLanguage = AppLanguage.current) -> String { L("Groups: \(groups) · \(wasted) once the Trash is emptied", [.ru: "Групп: \(groups) · \(wasted) после очистки Корзины", .es: "Grupos: \(groups) · \(wasted) al vaciar la papelera", .fr: "Groupes : \(groups) · \(wasted) après avoir vidé la corbeille", .de: "Gruppen: \(groups) · \(wasted) nach dem Leeren des Papierkorbs", .ja: "\(groups) グループ・ゴミ箱を空にすると \(wasted)", .zh: "\(groups) 组 · 清倒废纸篓后 \(wasted)", .pt: "Grupos: \(groups) · \(wasted) ao esvaziar o Lixo"], language: language) }
-    static var keepWhy: String { L("The copy that was there first. Helm never offers every copy of a file.") }
-    static var keep: String { L("stays") }
-    /// One key used to label two different actions: a group button meaning
-    /// "mark this group's extras" and a row checkbox meaning "mark this copy".
-    /// One English key means one thing.
-    static var markRow: String { L("Mark for removal") }
-    static var markGroupExtras: String { L("Mark the extra copies") }
+                      language: AppLanguage = AppLanguage.current) -> String {
+        let n = Count(groups, language: language)
+        let tail = onceEmptied(wasted, language: language)
+        return L(.found(n, tail), language: language)
+    }
+    /// «\(size) once the Trash is emptied», the tail of `found` above, on its
+    /// own for the group headers: each group says what removing its extras
+    /// returns in the same words as the page's total.
+    static func onceEmptied(_ size: String,
+                            language: AppLanguage = AppLanguage.current) -> String {
+        L(.onceEmptied(size), language: language)
+    }
+    static var keep: String { L(.stays) }
+    /// The badge on a row whose survivor the person chose. Two words in a pill,
+    /// beside «stays» rather than instead of it — which of the two a group shows
+    /// is the whole difference the badge exists to draw.
+    static var yourChoice: String { L(.yourChoice) }
+    /// The row's own way in, on the icon at its left, in its context menu and in
+    /// its accessibility actions — one name for one act, three places.
+    static var keepThisCopy: String { L(.keepThisCopy) }
+    /// And the way back, in the header of a group that has been chosen.
+    static var restoreRecommendation: String { L(.restoreTheRecommendation) }
+
+    /// Why this group's first copy is the one that stays: what actually decided
+    /// it, in every group's header. Exhaustive, with no `default`: a rung added
+    /// to `KeepReason` is a build error here, not a header naming the wrong rung.
+    static func keptBecause(_ grounds: KeepGrounds,
+                            language: AppLanguage = AppLanguage.current) -> String {
+        switch grounds {
+        // Not «by place», which is the policy's name: what the person sees is a
+        // folder, and the tier is the thing being explained rather than a word
+        // to reuse.
+        case .rung(.place): return L(.keptByFolder, language: language)
+        // Said as the absence it is, never as «arrived first»: nothing on this
+        // Mac knows when the kept copy arrived, which is why it stays.
+        case .rung(.undated): return L(.keptNoDateRecorded, language: language)
+        case .rung(.date): return L(.keptArrivedFirst, language: language)
+        // Said as the fact it is. «By depth» is the rule's word for it and means
+        // nothing on a screen; the shorter path is what somebody can look at.
+        case .rung(.depth): return L(.keptTheShorterPath, language: language)
+        // A coin toss, and it has to look like one: two copies alike in every
+        // way the rule can see were separated by the alphabet. «By name» would
+        // sell the tie-break as a criterion.
+        case .rung(.name): return L(.keptFirstAlphabetically, language: language)
+        case .byHand: return L(.keptYourChoice, language: language)
+        }
+    }
+    /// Two keys, because a group button means "mark this group's extras" and a
+    /// row checkbox means "mark this copy".
+    /// One English text means one thing.
+    static var markRow: String { L(.markForRemoval) }
+    static var markGroupExtras: String { L(.markTheExtraCopies) }
     /// Not "Select all", which invites exactly the reading this module
     /// refuses. A control that lies about its effect on files is the failure
     /// this page is most exposed to.
-    static var basketAllExtras: String { L("Mark every extra copy") }
-    static var clearBasket: String { L("Clear selection") }
-    static var cancel: String { L("Cancel") }
-    static var close: String { L("Close") }
+    static var basketAllExtras: String { L(.markEveryExtraCopy) }
+    /// **Not «Clear selection».** That key is Leftovers' and the Uninstaller's,
+    /// where a checkbox is a selection; here a copy is *marked* for removal, and
+    /// the module says «Mark…» everywhere else. Its own key pairs «Снять
+    /// отметки» with the three «Отметить…» buttons. One English text, one meaning.
+    static var clearBasket: String { L(.clearTheMarks) }
+
+    // MARK: - What an extra copy is
+
+    /// The label in front of the policy popup. Half a sentence, and the popup
+    /// finishes it — a question with a title and a control under it takes four
+    /// lines to say what one line says here.
+    static var extraCopyIs: String { L(.anExtraCopyIs) }
+
+    /// One policy, as the popup says it — the second half of the sentence above.
+    ///
+    /// Exhaustive over `KeepPolicy` with no `default`: a third belief would
+    /// otherwise draw as an empty row in the popup that decides what Helm offers
+    /// to delete.
+    static func policyName(_ policy: KeepPolicy,
+                           language: AppLanguage = AppLanguage.current) -> String {
+        switch policy {
+        case .byPlace: return theOneInTransit(language: language)
+        case .byDate: return L(.theOneThatArrivedLater, language: language)
+        }
+    }
+
+    /// «the one in “Downloads” or “Desktop”», with the folders named the way
+    /// this Mac names them.
+    ///
+    /// macOS spells its own folders, and that is not a translation Helm makes:
+    /// Finder says «Загрузки»,「デスクトップ」and, in Portuguese, `Mesa`; a
+    /// translation of Helm's own would give one folder two names on one screen.
+    /// The paths come from `TransitFolders.named`, so the sentence cannot
+    /// describe a tier the rule does not have.
+    ///
+    /// Quoted, because they are names: unquoted, a nominative folder name in a
+    /// Russian preposition reads «в Загрузки». `Quoted` is the house's marks per
+    /// language, French's unbreakable spaces and all. The names go in, already
+    /// quoted, as arguments of the catalog's `theOneInTransit`, so the word
+    /// order around them is the catalog's.
+    private static func theOneInTransit(language: AppLanguage) -> String {
+        let folders = TransitFolders.named.map { path in
+            SystemFolderNames.display(path: path, home: NSHomeDirectory(),
+                                      language: language.rawValue)
+                ?? (path as NSString).lastPathComponent
+        }
+        // A Mac that cannot say where its own Downloads folder is answers the
+        // English word, which is what the path's last component would have said.
+        let (downloads, desktop) = (folders.first ?? "Downloads",
+                                    folders.dropFirst().first ?? "Desktop")
+        let (dl, dk) = (Quoted(downloads, language: language), Quoted(desktop, language: language))
+        return L(.theOneInTransit(dl, dk), language: language)
+    }
+
+    // MARK: - What the last press did to the marks
+
+    /// Marks taken off copies that have just become the ones that stay.
+    ///
+    /// Label-then-count, the shape `ApStr.historyProblems` records: «Снято
+    /// отметок: 2» makes the number a count rather than the subject of a verb,
+    /// and the agreement question every Slavic and Romance language would
+    /// otherwise ask disappears. No noun after the colon for the same reason —
+    /// what was unmarked is on the screen the sentence is under. The count goes
+    /// through `Count`, as every count in this file does.
+    static func unmarkedSurvivors(_ count: Int,
+                                  language: AppLanguage = AppLanguage.current) -> String {
+        L(.unmarkedSurvivors(Count(count, language: language)), language: language)
+    }
+
+    /// Copies «Mark every extra copy» passed over: paths outside what Helm may
+    /// remove at all.
+    ///
+    /// Says what Helm may not do rather than what the file is — «System file» is
+    /// the tooltip of a row's disabled checkbox, and this is a sentence about a press. The count carries
+    /// its noun through `Plural`, because after the colon it is still a counted
+    /// noun in six of the eight languages.
+    static func skippedNotRemovable(_ count: Int,
+                                    language: AppLanguage = AppLanguage.current) -> String {
+        let files = Plural.files(count, language: language.rawValue)
+        return L(.skippedNotRemovable(files), language: language)
+    }
 }

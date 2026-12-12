@@ -1,5 +1,4 @@
 import SwiftUI
-import HelmRuntime
 import HelmUI
 import Module_Disk_Engine
 
@@ -9,8 +8,7 @@ struct DiskResultView: View {
     @ObservedObject var dvm: DiskViewModel
     @Binding var hovered: String?
     /// The row the keyboard is on. A `List` with no selection has no focusable
-    /// rows at all: arrow keys did nothing, and the only way into a folder was
-    /// a double-click.
+    /// rows, so the arrow keys would do nothing.
     @State private var selection: String?
 
     var body: some View {
@@ -19,50 +17,42 @@ struct DiskResultView: View {
             VStack(spacing: 0) {
                 BreadcrumbBar(dvm: dvm, layout: width)
                 Divider()
-                content(width)
+                content()
             }
         }
     }
 
-    @ViewBuilder private func content(_ layout: DiskLayout) -> some View {
-        if layout.showsRing {
-            HStack(spacing: 0) {
-                // The ring swaps with a zoom that mirrors the navigation:
-                // The ring is never replaced: clicking a wedge widens it until
-                // it is the whole circle and only then drills, and coming back
-                // runs the same transform backwards. A cross-fade between two
-                // rings said "something changed"; this says "you are inside
-                // this one".
-                ZStack {
-                    RingView(segments: dvm.segments,
-                             focusName: dvm.focus.map(dvm.displayName(for:)) ?? "",
-                             focusBytes: dvm.focus?.bytes ?? 0,
-                             growing: dvm.live,
-                             hovered: $hovered,
-                             // No animation here: the ring has already opened
-                             // the wedge by the time this runs, and the drill is
-                             // what lands underneath it.
-                             onSelect: { segment in dvm.drill(into: segment.path) },
-                             onBack: { dvm.back() },
-                             canGoBack: dvm.focusPath.count > 1,
-                             displayName: { segment in
-                                 DiskViewModel.folderName(for: segment.path) ?? segment.name
-                             },
-                             foldingBackFrom: dvm.foldingBackFrom,
-                             foldingBackLevels: dvm.foldingBackLevels,
-                             onFoldConsumed: { dvm.foldingBackFrom = nil },
-                             targetLayout: { dvm.ringLayout(forFocusAt: $0) })
-                }
-                .frame(minWidth: 300, idealWidth: 360, maxWidth: 380)
-                .aspectRatio(1, contentMode: .fit)
-                .padding(14)
-                Divider()
-                childList
+    @ViewBuilder private func content() -> some View {
+        HStack(spacing: 0) {
+            // The ring is never replaced: clicking a wedge widens it until
+            // it is the whole circle and only then drills, and coming back
+            // runs the same transform backwards, so it says "you are inside this one".
+            ZStack {
+                RingView(segments: dvm.segments,
+                         focusName: dvm.focus.map(dvm.displayName(for:)) ?? "",
+                         focusBytes: dvm.focus?.bytes ?? 0,
+                         growing: dvm.live,
+                         hovered: $hovered,
+                         // No animation here: the ring has already opened
+                         // the wedge by the time this runs, and the drill is
+                         // what lands underneath it.
+                         onSelect: { segment in dvm.drill(into: segment.path) },
+                         onBack: { dvm.back() },
+                         canGoBack: dvm.focusPath.count > 1,
+                         displayName: { segment in
+                             DiskViewModel.folderName(for: segment.path) ?? segment.name
+                         },
+                         foldingBackFrom: dvm.foldingBackFrom,
+                         foldingBackLevels: dvm.foldingBackLevels,
+                         onFoldConsumed: { dvm.foldingBackFrom = nil },
+                         targetLayout: { dvm.ringLayout(forFocusAt: $0) })
             }
-        } else {
-            // Below the width where both fit, the ring is what goes. The list
-            // carries every fact the ring does and needs less room to do it;
-            // a 300 pt ring beside a squeezed list serves neither.
+            // The ring column: the 300 pt frame `DiskLayout` measured it with (its
+            // table's ring-column row), 380 the ceiling a wide pane may stretch it to.
+            .frame(minWidth: 300, idealWidth: 360, maxWidth: 380)
+            .aspectRatio(1, contentMode: .fit)
+            .padding(HelmSpace.s5)
+            Divider()
             childList
         }
     }
@@ -70,8 +60,7 @@ struct DiskResultView: View {
     // MARK: - List
 
     @ViewBuilder private var childList: some View {
-        // A folder with nothing in it drew nothing at all: no ring, no rows,
-        // no sentence. An empty screen is a question the app should answer.
+        // An empty folder gets a sentence, not a blank screen.
         if dvm.focus?.children.isEmpty ?? true {
             HelmEmptyState(message: DkStr.emptyFolder)
         } else {
@@ -79,39 +68,42 @@ struct DiskResultView: View {
         }
     }
 
-    /// Every visible child refuses removal — true at a volume root, where the
-    /// caption would otherwise repeat down the whole column.
-    private var allRowsAreSystem: Bool {
-        let children = dvm.focus?.children ?? []
-        return !children.isEmpty && children.allSatisfy { !UserFileScope.isRemovable($0.path) }
+    /// Which rows the basket will take, asked **once for the list** and asked of
+    /// the view model, which is where that rule lives. It costs several syscalls
+    /// a path (`standardizingPath`, a `fileExists` walk up the parent chain,
+    /// `resolvingSymlinksInPath`) and the body runs on every hover frame, so one
+    /// pass answers each row's caption and «are they all system items».
+    ///
+    /// Keyed by `id` and not by `path`: the folded bucket's path is the path a
+    /// real file named `…` would have, and the two are one key.
+    private func removableRows(_ children: [DiskEntry]) -> Set<String> {
+        Set(children.lazy.filter(dvm.canBasket).map(\.id))
     }
 
     private var populatedChildList: some View {
-        // Answered once for the list, not once per row. Inside the `ForEach` it
-        // re-scanned every child for each child — at the 200-child cap that is
-        // 40 000 `isRemovable` calls per body evaluation, each one a
-        // `standardizingPath` and several prefix tests. `UserFileScope` already
-        // carries the note that it runs per row on every frame; it was priced
-        // for one pass, not n.
-        let everySystem = allRowsAreSystem
+        let children = dvm.focus?.children ?? []
+        let removable = removableRows(children)
+        // True at a volume root, where the caption would otherwise repeat down
+        // the whole column.
+        let everySystem = !children.isEmpty && removable.isEmpty
         return List(selection: $selection) {
-            ForEach(dvm.focus?.children ?? []) { child in
+            ForEach(children) { child in
                 ChildRow(everyRowIsSystem: everySystem,
+                         removable: removable.contains(child.id),
                          child: child,
                          title: dvm.displayName(for: child),
                          fraction: fraction(of: child),
                          hovered: $hovered,
                          basketed: dvm.isBasketed(child),
+                         removing: dvm.busy,
                          onToggleBasket: { dvm.toggleBasket(child) },
                          onDrill: { drill(into: child) })
                     .tag(child.path)
             }
         }
         .listStyle(.inset)
-        // Return goes in, ⌘↑ comes back out — the pair macOS uses in Finder,
-        // and the keyboard equivalent of the double-click and the ring's
-        // centre. The buttons are hidden because the bar already carries Back
-        // and the list has no room for two more controls; a zero-size button
+        // Return goes in, ⌘↑ comes back out, as in Finder. The buttons are
+        // hidden because the bar already carries Back; a zero-size button
         // still owns its shortcut.
         .overlay {
             VStack(spacing: 0) {
@@ -164,43 +156,47 @@ private struct BreadcrumbBar: View {
     @State private var showingAdvice = false
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: HelmSpace.s4) {
             Button {
                 withAnimation(HelmMotion.emphasis) { dvm.back() }
             } label: {
                 Image(systemName: "chevron.backward")
             }
             .disabled(dvm.focusPath.count <= 1)
-            .help(DkStr.back)
-            .accessibilityLabel(DkStr.back)
+            .help(HelmWord.back)
+            .accessibilityLabel(HelmWord.back)
 
             // `fixedSize` on the group, not on each crumb: a `frame(maxWidth:)`
-            // is a range, and in an HStack with room to spare every crumb took
-            // its whole maximum — 140 pt for a name eight characters long. The
-            // bar came out as four names evenly spread across the window with
-            // gaps between them, which reads as a layout fault rather than as
-            // a path. Asking the group for its ideal width makes each maximum
-            // behave as the ceiling it was meant to be.
-            HStack(spacing: 8) { crumbs }
+            // is a range, and in an HStack with room to spare every crumb takes
+            // its whole maximum. Asking the group for its ideal width makes each
+            // maximum a ceiling.
+            HStack(spacing: HelmSpace.s4) { crumbs }
                 .fixedSize()
 
-            Spacer(minLength: 12)
+            Spacer(minLength: HelmSpace.s5)
 
-            if dvm.live {
-                HStack(spacing: 6) {
+            // **Either walk**, not only the volume's: drilling past the depth the
+            // scan reached starts a real walk of that folder, which needs the
+            // spinner and a Stop. The file count belongs to the volume walk: a
+            // folder measurement passes no sink (`measureAndDrill`), so nothing
+            // of it reaches `tick`.
+            if dvm.walking {
+                HStack(spacing: HelmSpace.s3) {
                     ProgressView().controlSize(.small)
                     if let tick = dvm.tick, layout.showsScanStatement {
                         Text(DkStr.liveCount(tick.files))
-                            .font(.system(size: 11, design: .monospaced))
+                            .helmFigure()
                             .foregroundStyle(HelmText.quiet)
                     }
-                    Button(DkStr.stop) { dvm.cancel() }
+                    Button(HelmWord.stopScan) { dvm.cancel() }
                         .controlSize(.small)
                 }
-            } else if layout.showsScanStatement {
-                // Between the path and the controls: it is what fills the gap
-                // on a wide window, and the first thing to go on a narrow one.
+            } else {
+                // Between the path and the controls, filling the gap on a wide
+                // window. Which sentence, and whether the width drops it, is
+                // `DiskLayout.statement`: two of the three are warnings.
                 scanStatement
+                    .font(HelmText.rowDetail).foregroundStyle(HelmText.faint).lineLimit(1)
             }
 
             if let advice = dvm.result?.advice, !advice.isEmpty, !dvm.live {
@@ -218,40 +214,48 @@ private struct BreadcrumbBar: View {
                 }
             }
 
-            HStack(spacing: 8) {
-                Button(DkStr.scanAgain) { Task { await dvm.rescan() } }
-                    .disabled(dvm.live)
-                // The way out. "Scan again" measures the same place forever, so
-                // a scan of the wrong thing — or of a folder that was only ever
-                // meant to be looked at once — had no exit at all: the module
-                // reopened on it at every launch.
+            HStack(spacing: HelmSpace.s4) {
+                Button(HelmWord.scanAgain) { Task { await dvm.rescan() } }
+                    .disabled(dvm.walking || dvm.busy)
+                // The way out: "Scan again" measures the same place, and the
+                // module reopens on the last scan at every launch.
                 Button(DkStr.chooseAnother) { dvm.newScan() }
+                    .disabled(dvm.busy)
             }
             .controlSize(.small)
         }
-        .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 10)
+        .helmPageStrip()
     }
 
-    /// What the ring is showing: a stopped walk, a fresh measurement, or a memory
-    /// of one.
+    /// What the ring is showing: a stopped walk, a memory of a measurement, or a
+    /// fresh one.
     ///
-    /// Stopped comes first because it is the only one of the three that makes the
-    /// sizes beside it untrue as totals, and the line is the only place on the
-    /// screen that says so.
+    /// The choice is `DiskLayout.statement`, exhaustively with no `default`, so a
+    /// fourth sentence is a build error here rather than a line that never draws.
     @ViewBuilder private var scanStatement: some View {
-        if dvm.stopped, let result = dvm.result {
-            Text(DkStr.stopped)
-                .font(.caption).foregroundStyle(HelmText.faint).lineLimit(1)
-                .help(DkStr.stoppedHint(result.filesScanned))
-                .accessibilityHint(DkStr.stoppedHint(result.filesScanned))
-        } else if dvm.restored, let savedAt = dvm.completedAt {
-            // A restored tree is a memory, not a measurement: say when.
-            Text(DkStr.measured(HelmDates.relative(savedAt)))
-                .font(.caption).foregroundStyle(HelmText.faint).lineLimit(1)
-        } else if let result = dvm.result {
-            Text(DkStr.scannedIn(result.filesScanned,
-                                 Decimal(result.seconds)))
-                .font(.caption).foregroundStyle(HelmText.faint).lineLimit(1)
+        switch layout.statement(stopped: dvm.stopped, restored: dvm.restored,
+                                hasResult: dvm.result != nil) {
+        case .stopped:
+            if let result = dvm.result {
+                Text(DkStr.stopped)
+                    // The count and the consequence, here because the `Text` that
+                    // carries them is not drawn below 800 pt of pane.
+                    .help(DkStr.stoppedHint(result.filesScanned))
+                    .accessibilityHint(DkStr.stoppedHint(result.filesScanned))
+            }
+        case .measured:
+            // A restored tree is a memory, not a measurement: say when, and say
+            // nothing for a stamp with no age to word.
+            if let savedAt = dvm.completedAt, let age = HelmDates.age(savedAt) {
+                Text(DkStr.measured(age))
+            }
+        case .scanned:
+            if let result = dvm.result {
+                Text(DkStr.scannedIn(result.filesScanned,
+                                     Fractional(result.seconds)))
+            }
+        case .none:
+            EmptyView()
         }
     }
 
@@ -289,8 +293,9 @@ private struct BreadcrumbBar: View {
         if isLast {
             // The current folder is a fact, not a control.
             Text(dvm.displayName(for: entry))
-                .font(.callout.weight(.semibold))
+                .font(HelmText.sectionHeading)
                 .lineLimit(1).truncationMode(.middle)
+                // A ceiling for a long name, not a width held for a short one.
                 .frame(maxWidth: 150, alignment: .leading)
         } else {
             Button {
@@ -299,8 +304,7 @@ private struct BreadcrumbBar: View {
                 Text(dvm.displayName(for: entry))
                     .lineLimit(1).truncationMode(.middle)
                     // A ceiling, not a reservation: `frame(maxWidth:)` alone
-                    // took the full 140 pt and centred a short name inside it,
-                    // so "iMazing" sat in the middle of a gap.
+                    // would centre a short name in the full 140 pt.
                     .fixedSize(horizontal: true, vertical: false)
                     .frame(maxWidth: 120, alignment: .leading)
             }
@@ -311,8 +315,47 @@ private struct BreadcrumbBar: View {
 
     private var chevron: some View {
         Image(systemName: "chevron.compact.right")
-            .font(.system(size: 11))
+            .font(HelmText.rowDetail)
             .foregroundStyle(HelmText.separator)
+    }
+}
+
+// MARK: - The one way into the basket
+
+/// The `+` on a row, and the same `+` on a Recommendations row: one control for
+/// the two doors into the basket, so what is true of it holds at both.
+///
+/// **Dim, because the model refuses.** Architecture/Removal.md § One removal at a time:
+/// the basket is what the reply in flight is about, so `DiskViewModel.toggleBasket`
+/// declines while `busy`, and a live button over a refusal is a press that does nothing.
+///
+/// **`.disabled` alone leaves this one drawn as it was**: SwiftUI dims a control
+/// through the foreground style it would choose, and this label chooses its own.
+/// So the tint answers to the same flag the press does, at the 0.4 AppKit gives
+/// a disabled template image. The button toggles, so its name toggles too.
+private struct BasketButton: View {
+    /// The row this button belongs to, as the row draws it, so each button is
+    /// read aloud with its object (`HelmBasket.mark`).
+    let name: String
+    let basketed: Bool
+    let removing: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        // Named once: the `Image` draws it and the swap is told what it drew,
+        // and a pair spelled twice is a pair that can drift.
+        let symbol = basketed ? "checkmark.circle.fill" : "plus.circle"
+        return Button(action: toggle) {
+            Image(systemName: symbol)
+                .helmSymbolSwap(symbol)
+                .foregroundStyle(basketed ? Color.accentColor : .secondary)
+                .opacity(removing ? 0.4 : 1)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(DkStr.basketAction(name: name, basketed: basketed))
+        .accessibilityAddTraits(basketed ? .isSelected : [])
+        .disabled(removing)
+        .help(DkStr.basketAction(name: name, basketed: basketed))
     }
 }
 
@@ -321,102 +364,116 @@ private struct BreadcrumbBar: View {
 /// A row mirrors its wedge: same swatch, and a background bar whose width is
 /// the item's share of the focused folder — the list reads as a bar chart.
 private struct ChildRow: View {
-    @Environment(\.colorScheme) private var colorScheme
-    /// True when every visible row would carry the same caption — at a volume
-    /// root, all ten of them. Homebrew already wrote this lesson down: "46 of 47
-    /// rows were 'formula', and a label with one value is an ornament."
+    @Environment(\.helmAccessibility) private var accessibility
+    /// True when every visible row would carry the same caption, as at a volume
+    /// root: a label with one value is an ornament.
     var everyRowIsSystem = false
+    /// Whether the basket will take this row — answered by the list, in one pass
+    /// over its children, rather than by the row asking the filesystem from
+    /// inside its own body on every hover frame.
+    let removable: Bool
     let child: DiskEntry
     let title: String
     let fraction: Double
     @Binding var hovered: String?
     let basketed: Bool
+    /// A removal is running, so the basket this button edits is the batch that
+    /// is already on its way to the engine.
+    let removing: Bool
     let onToggleBasket: () -> Void
     let onDrill: () -> Void
 
-    private var removable: Bool { UserFileScope.isRemovable(child.path) }
+    /// What the row draws, and therefore what its button is named after: the
+    /// flag rather than the name for a folded bucket, so a person's own file
+    /// called "…" is not taken for it. One spelling, so the two cannot name
+    /// different things on one row.
+    private var drawnName: String { child.isFolded ? DkStr.otherItems : title }
+
     private var isHovered: Bool { hovered == child.path }
 
+    private var increased: Bool { accessibility.increasedContrast }
 
     private func reveal() { HelmReveal.inFinder(child.path) }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: HelmSpace.s4) {
             Circle()
-                .fill(child.isDirectory ? DiskPalette.base(for: child.path)
-                                        : Color.secondary.opacity(0.5))
+                .fill(child.isDirectory ? DiskPalette.base(for: child.path, increased: increased)
+                                        : DiskPalette.fileDot)
+                // The colour key of the row; the ring's tooltip draws a 7 pt one.
                 .frame(width: 8, height: 8)
-            VStack(alignment: .leading, spacing: 1) {
-                // The flag, not the name: a person's own file called "…" was
-                // labelled "Other items" and given the bucket's size.
-                Text(child.isFolded ? DkStr.otherItems : title)
+            VStack(alignment: .leading, spacing: HelmSpace.s1) {
+                // The flag, not the name: a person's own file may be called "…".
+                Text(drawnName)
                     .lineLimit(1).truncationMode(.middle)
                 if child.noAccess {
-                    // The token, not `.orange`: the system colour is tuned for
-                    // a dark background and measures 2.31:1 on a light window,
-                    // which is ten-point body text nobody can read.
-                    Text(DkStr.noAccess).font(.caption2).foregroundStyle(HelmSignal.warning)
+                    // The token, not `.orange`: the system colour is tuned for a
+                    // dark background and is unreadable as small text on a light one.
+                    Text(DkStr.noAccess).font(HelmText.smallPrint).foregroundStyle(HelmSignal.warning)
                 } else if !removable, !everyRowIsSystem {
-                    Text(DkStr.systemItem).font(.caption2).foregroundStyle(HelmText.faint)
+                    Text(DkStr.systemItem).font(HelmText.smallPrint).foregroundStyle(HelmText.faint)
                 }
             }
             .accessibilityElement(children: .combine)
             Spacer()
             Text(Bytes(child.bytes))
-                .font(.system(size: 11, design: .monospaced))
+                .helmFigure()
                 .foregroundStyle(HelmText.quiet)
-            if removable {
-                Button(action: onToggleBasket) {
-                    Image(systemName: basketed ? "checkmark.circle.fill" : "plus.circle")
-                        .foregroundStyle(basketed ? Color.accentColor : .secondary)
+            // What the double-click does, as a control: in for a folder, Finder
+            // for a file. A Button serves the mouse, VoiceOver and Full Keyboard
+            // Access, and shows that the row leads somewhere.
+            //
+            // Nothing for the folded bucket: "…" stands for the children that
+            // were dropped and has no path of its own to open or show.
+            //
+            // A fixed slot, so the basket button beside it sits in the same
+            // place whichever of the three a row is.
+            Group {
+                if child.isFolded {
+                    EmptyView()
+                } else if child.isDirectory {
+                    Button(action: onDrill) {
+                        Image(systemName: "chevron.forward")
+                    }
+                    .help(DkStr.openFolder)
+                    .accessibilityLabel(DkStr.openFolder)
+                } else {
+                    Button(action: reveal) {
+                        Image(systemName: "doc.text.magnifyingglass")
+                    }
+                    .help(HelmA11y.showInFinder)
+                    .accessibilityLabel(HelmA11y.showInFinder)
                 }
-                .buttonStyle(.borderless)
-                // The button toggles, so its name has to. It read "Add" in both
-                // states — on a basketed row that is the opposite of what
-                // pressing it does.
-                .help(DkStr.basketAction(basketed: basketed))
-                .accessibilityLabel(DkStr.basketAction(basketed: basketed))
-                .accessibilityAddTraits(basketed ? .isSelected : [])
+            }
+            .buttonStyle(.borderless)
+            .helmQuietDetail()
+            .frame(width: 13)
+            if removable {
+                BasketButton(name: drawnName, basketed: basketed, removing: removing,
+                             toggle: onToggleBasket)
             }
         }
-        .padding(.vertical, 3)
-        .padding(.horizontal, 6)
+        .padding(.vertical, HelmSpace.s1)
+        .padding(.horizontal, HelmSpace.s3)
         .background(
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
                     if isHovered {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(DiskPalette.base(for: child.path)
-                                .opacity(colorScheme == .light ? 0.38 : 0.16))
+                        RoundedRectangle(cornerRadius: HelmRadius.ctl, style: .continuous)
+                            .fill(DiskPalette.rowHover(for: child.path, increased: increased))
                     }
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        // Heavier in light. `DiskPalette` is eight fixed HSB
-                        // constants with no idea what it is drawn on, and one
-                        // opacity does not carry the same weight on both: at
-                        // 0.10 the largest bar measures about 1.10:1 over a
-                        // white list against 1.17:1 over the dark one, and the
-                        // smaller bars simply are not there. Same trick
-                        // `HelmMetricStrip.legible` uses for the same reason.
-                        .fill(DiskPalette.base(for: child.path)
-                            .opacity(colorScheme == .light ? 0.28 : 0.10))
+                    RoundedRectangle(cornerRadius: HelmRadius.ctl, style: .continuous)
+                        .fill(DiskPalette.rowBar(for: child.path, hovered: isHovered, increased: increased))
                         .frame(width: max(proxy.size.width * fraction, 2))
                 }
             }
         )
         .contentShape(Rectangle())
         .onHover { inside in hovered = inside ? child.path : nil }
-        // The primary gesture on the primary surface did nothing at all on a
-        // file — no drill, no feedback, only a grey dot to have noticed
-        // beforehand. A file's equivalent of "open" is Finder.
+        // A file's equivalent of "open" is Finder. A shortcut for the mouse
+        // only: the row's own Button, Return on the selected row and the menu
+        // below do the same.
         .onTapGesture(count: 2) { child.isDirectory ? onDrill() : reveal() }
-        // Double-click is invisible and mouse-only; this is the same drill
-        // where VoiceOver can reach it. Offered only where it does something:
-        // an action that silently fails is worse than one that is absent.
-        .accessibilityActions {
-            if child.isDirectory {
-                Button(DkStr.openFolder) { onDrill() }
-            }
-        }
         .contextMenu {
             if child.isDirectory {
                 Button(DkStr.openFolder) { onDrill() }
@@ -438,57 +495,54 @@ private struct AdviceList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(DkStr.advice)
-                .font(.headline)
-                .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 8)
+                .font(HelmText.sectionHeading)
+                // A heading over the advice rows: the rotor lands on the list
+                // rather than on the first thing in it.
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, HelmSpace.s5).padding(.top, HelmSpace.s5).padding(.bottom, HelmSpace.s4)
             Divider()
             ScrollView {
-                VStack(spacing: 2) {
+                VStack(spacing: HelmSpace.s1) {
                     ForEach(advice) { item in
                         row(item)
                     }
                 }
-                .padding(8)
+                .padding(HelmSpace.s4)
             }
+            // The tallest the list grows before it scrolls.
             .frame(maxHeight: 320)
         }
+        // The popover's width.
         .frame(width: 380)
     }
 
     private func row(_ item: DiskAdvice) -> some View {
         let entry = dvm.entry(for: item)
         let basketed = dvm.isBasketed(entry)
-        return HStack(spacing: 10) {
+        return HStack(spacing: HelmSpace.s5) {
             Image(systemName: icon(item.kind))
                 .foregroundStyle(HelmText.quiet)
-                .frame(width: 18)
-            VStack(alignment: .leading, spacing: 1) {
+                // The icon column of an advice row.
+                .frame(width: HelmLayout.symbolColumn)
+            VStack(alignment: .leading, spacing: HelmSpace.s1) {
                 Text(item.name).lineLimit(1).truncationMode(.middle)
                 Text(DkStr.adviceReason(item))
-                    .font(.caption2)
+                    .font(HelmText.smallPrint)
                     .foregroundStyle(HelmText.quiet)
             }
             Spacer()
             Text(Bytes(item.bytes))
-                .font(.system(size: 11, design: .monospaced))
+                .helmFigure()
                 .foregroundStyle(HelmText.quiet)
-            Button {
-                dvm.toggleBasket(entry)
-            } label: {
-                Image(systemName: basketed ? "checkmark.circle.fill" : "plus.circle")
-                    .foregroundStyle(basketed ? Color.accentColor : .secondary)
-            }
-            .buttonStyle(.borderless)
-            .help(DkStr.basketAction(basketed: basketed))
-            .accessibilityLabel(DkStr.basketAction(basketed: basketed))
-            .accessibilityAddTraits(basketed ? .isSelected : [])
+            BasketButton(name: item.name, basketed: basketed,
+                         removing: dvm.busy) { dvm.toggleBasket(entry) }
         }
-        .padding(.vertical, 5).padding(.horizontal, 8)
+        .padding(.vertical, HelmSpace.s2).padding(.horizontal, HelmSpace.s4)
         .contextMenu {
             Button(HelmA11y.showInFinder) { reveal(item) }
         }
-        // A right-click is a mouse. Without this the popover offered no way at
-        // all to look at what it is asking you to delete — the same drill
-        // `ChildRow` already runs for the same reason.
+        // A right-click is a mouse: the popover's way to look at what it asks
+        // you to delete, the same drill `ChildRow` runs.
         .accessibilityActions {
             Button(HelmA11y.showInFinder) { reveal(item) }
         }

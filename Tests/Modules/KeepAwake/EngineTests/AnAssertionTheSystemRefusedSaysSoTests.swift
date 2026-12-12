@@ -1,0 +1,128 @@
+import Foundation
+import XCTest
+import HelmRuntime
+@testable import Module_KeepAwake_Engine
+
+/// «A `pmset` refusal that is not a success», on the IOKit side.
+///
+/// `IOPMAssertionCreateWithName` returns an `IOReturn`, and the port passes the
+/// answer on: otherwise a refused assertion would leave the engine setting
+/// `isActive`, writing «holding sleep» to the log and lighting the menu bar for
+/// a Mac that goes to sleep on schedule.
+///
+/// The port answers, the engine reads the answer, and the trail and the payload
+/// carry it. The hero and the panel tile draw the
+/// payload's flag as a notice (`KeepAwakeNotice.assertionRefused`).
+final class AnAssertionTheSystemRefusedSaysSoTests: XCTestCase {
+
+    private var store: NamespacedStore!
+    private var assertions: FakeAssertions!
+
+    override func setUp() {
+        super.setUp()
+        store = NamespacedStore(namespace: "keep-awake", backing: InMemoryKeyValueStore())
+        assertions = FakeAssertions()
+        tailTheLog()
+    }
+
+    override func tearDown() {
+        store = nil
+        assertions = nil
+        super.tearDown()
+    }
+
+    private func engine() -> KeepAwakeEngine {
+        fakeEngine(store: store, assertions: assertions)
+    }
+
+    /// IOKit said no. The one place that can account for a Mac that slept
+    /// through a session has to name it.
+    func testAnAssertionTheSystemRefusedReachesTheTrail() {
+        assertions.succeeds = false
+
+        engine().startSession(minutes: 0)
+
+        XCTAssertEqual(assertions.preventCount, 1,
+                       "precondition: the assertion was asked for at all — an absence proves "
+                       + "nothing when the subject never happened")
+        XCTAssertEqual(lines(containing: "could not").count, 1,
+                       "macOS refused to hold the Mac awake and the module wrote «holding "
+                       + "sleep» over it; the log is the only account of a Mac that slept "
+                       + "through a session it was asked to sit out")
+        XCTAssertEqual(entries(containing: "could not").map(\.level), [.warn],
+                       "the refusal is a warning: warn is what reaches a bug report, info does not")
+    }
+
+    /// The control, so the line above cannot be satisfied by a module that
+    /// complains about every session.
+    func testAnOrdinarySessionComplainsAboutNothing() {
+        engine().startSession(minutes: 0)
+
+        XCTAssertTrue(assertions.held, "precondition: the assertion really was taken")
+        XCTAssertEqual(lines(containing: "could not").count, 0)
+        XCTAssertEqual(lines(containing: "holding sleep").count, 1,
+                       "…and the ordinary line is still written")
+    }
+
+    /// The payload is what the screen reads: a refusal reaches it, and the
+    /// next assertion the system grants takes it away again.
+    func testARefusedAssertionIsInThePayloadUntilALaterOneSucceeds() async {
+        assertions.succeeds = false
+        let engine = engine()
+
+        engine.startSession(minutes: 0)
+        XCTAssertEqual(assertions.preventCount, 1, "precondition: the assertion was asked for")
+        var latest = await engine.stream().first { _ in true }
+        XCTAssertEqual(latest?.assertionRefused, true)
+
+        assertions.succeeds = true
+        engine.settingsChanged()
+        XCTAssertEqual(assertions.preventCount, 2, "precondition: it was asked for again")
+        latest = await engine.stream().first { _ in true }
+        XCTAssertEqual(latest?.assertionRefused, false)
+    }
+
+    /// Stopping the session that was refused takes the refusal with it: the
+    /// next payload is about a Mac that is no longer being asked to stay awake.
+    func testStoppingARefusedSessionTakesTheRefusalAwayFromThePayload() async {
+        assertions.succeeds = false
+        let engine = engine()
+        engine.startSession(minutes: 0)
+        var latest = await engine.stream().first { _ in true }
+        XCTAssertEqual(latest?.assertionRefused, true, "precondition: the refusal was published")
+
+        engine.stopSession()
+        latest = await engine.stream().first { _ in true }
+        XCTAssertEqual(latest?.isActive, false, "precondition: the session ended")
+        XCTAssertEqual(latest?.assertionRefused, false)
+    }
+
+    /// The battery guard ends a session by its own road, not through the branch
+    /// that `stopSession` reaches, and it takes the refusal with it too.
+    func testTheBatteryGuardStoppingARefusedSessionTakesTheRefusalAway() async {
+        assertions.succeeds = false
+        let power = FakePower()
+        let engine = fakeEngine(store: store, assertions: assertions, power: power)
+        engine.activate()
+        engine.startSession(minutes: 0)
+        var latest = await engine.stream().first { _ in true }
+        XCTAssertEqual(latest?.assertionRefused, true, "precondition: the refusal was published")
+
+        power.snap = (onBattery: true, percent: 5)
+        power.says(.battery)
+        power.fire()
+        latest = await engine.stream().first { _ in true }
+        XCTAssertEqual(latest?.batteryStopped, true, "precondition: the guard stopped it")
+        XCTAssertEqual(latest?.isActive, false, "precondition: the session ended")
+        XCTAssertEqual(latest?.assertionRefused, false)
+    }
+
+    private func entries(containing text: String) -> [LogEntry] {
+        HelmLog.shared.recentEntries()
+            .filter { $0.category == KeepAwakeEngine.moduleID && $0.message.contains(text) }
+    }
+
+    private func lines(containing text: String) -> [String] {
+        entries(containing: text).map(\.message)
+    }
+}

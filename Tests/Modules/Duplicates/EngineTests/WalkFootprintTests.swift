@@ -1,76 +1,120 @@
 import Foundation
 import HelmRuntime
+import HelmTestSupport
 import XCTest
 @testable import Module_Duplicates_Engine
 
-/// What the *walk* costs, as opposed to the hashing.
+/// What the *walk* costs, as opposed to the hashing — and the rule it pins:
+/// the cost follows the files kept, never the tree walked.
 ///
-/// **This one is the answer to a suspicion, and the answer was no.**
-/// `HashingFootprintTests` beside it guards the read loop, and `DiskScanner`'s
-/// walk carries an `autoreleasepool` under a comment calling the duplicate
-/// finder's read loop «the same defect, one framework call further out»
-/// (ARCHITECTURE.md § Memory: «at 1.5 M entries that was most of what looked
-/// like the cost of the tree»). This walk has no pool, asks Foundation for five
-/// resource values per entry, `lstat`s twice and calls `getattrlist` for every
-/// candidate — so it reads exactly like the next place to find that defect.
-///
-/// Measured instead of assumed, over this machine's real home directory:
-///
-///     walked 365 615 entries in 16,14 s, kept 12 667 files:
-///     footprint grew 8,5 MB (24 bytes/entry)
-///
-/// 8,5 MB across 12 667 kept `FileFacts` is about 670 bytes for each file the
-/// walk keeps, and the entries it merely looked at cost nothing that survives
-/// the loop. A pool here would have been added on the strength of the story
-/// rather than of a reading. What the bound below pins is that this stays true:
-/// the cost must follow the files kept, never the tree walked.
-///
-/// Over the real home directory, like `ScanFootprintTests` does: a synthetic
-/// tree big enough to show this costs more to build than the walk being
-/// measured. Read-only — the walk opens nothing and writes nothing.
-///
-///     HELM_BENCH=1 swift test --filter WalkFootprintTests
+/// **Against a tree this file builds, not against the owner's home directory:**
+/// a threshold loose enough to survive two different Macs is loose enough to
+/// survive the bug. The reading has to be a difference between two runs of the
+/// same code over the same tree.
 final class WalkFootprintTests: XCTestCase {
 
-    /// The progress callback is `@Sendable`, so the count it reports cannot be
-    /// a captured `var` — the same box `ScanFootprintTests` uses next door.
-    private final class SeenBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value = 0
-        func record(_ n: Int) { lock.lock(); value = n; lock.unlock() }
-        var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+    /// Small files below the size floor, so the walk looks at every one and
+    /// keeps none — what is measured is the looking. Spread over directories
+    /// because a real tree is not a single folder of ten thousand names, and
+    /// the walk's per-directory work is part of the loop being measured.
+    private static let directories = 16
+    private static let filesPerDirectory = 500
+    private static var looked: Int { directories * filesPerDirectory + directories + kept }
+    /// Above the floor and identical, so the walk's answer is not empty and the
+    /// subject assertion below has something to hold.
+    private static let kept = 2
+
+    private func tree(in root: URL) throws {
+        for directory in 0..<Self.directories {
+            for index in 0..<Self.filesPerDirectory {
+                try write("d\(directory)/f\(index).bin", in: root, bytes: 4)
+            }
+        }
+        try write("kept-a.bin", in: root, bytes: 1_200_000, filler: 9)
+        try write("kept-b.bin", in: root, bytes: 1_200_000, filler: 9)
     }
 
     func testTheWalkCostsItsTreeAndNotEverythingItLookedAt() throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["HELM_BENCH"] == "1")
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let root = scratchDirectory("dup-walk-footprint")
+        try tree(in: root)
 
-        let scanner = DuplicateScanner()
-        let box = SeenBox()
-        let before = try XCTUnwrap(MemoryFootprint.current())
-        let started = Date()
-        // The walk alone: `find` would hash whatever it nominates, and the
-        // hashing is the other test's subject.
-        let files = scanner.walk(home, onProgress: { progress in box.record(progress.hashed) })
-        let after = try XCTUnwrap(MemoryFootprint.current())
+        // The first walk pays for whatever Foundation warms up once — the
+        // allocator keeps its tools out — so the reading that answers the
+        // question is the second.
+        _ = DuplicateScanner().walk(root.path, onProgress: nil)
 
-        let grew = after - before
-        let seen = box.count
-        let perEntry = seen > 0 ? Double(grew) / Double(seen) : 0
-        print(String(format: "walked %d entries in %.2f s, kept %d files: "
-                     + "footprint grew %.1f MB (%.0f bytes/entry)",
-                     seen, Date().timeIntervalSince(started), files.count,
-                     Double(grew) / 1_048_576, perEntry))
+        // The allocator's books, not `phys_footprint`: a walk of this size
+        // retaining every entry grows `size_in_use` and leaves the footprint flat.
+        let before = AllocatorBooks.allocatedBytes()
+        let files = DuplicateScanner().walk(root.path, onProgress: nil)
+        let after = AllocatorBooks.allocatedBytes()
 
-        try XCTSkipIf(seen < 10_000, "only \(seen) entries here; nothing to measure")
-        // 24 bytes/entry measured. The bound is an order of magnitude above it
-        // — a real home varies machine to machine — and two orders below what
-        // a walk that kept what it read would show: every entry carries a URL,
-        // a `URLResourceValues` and two `stat` buffers through the loop, which
-        // is hundreds of bytes apiece over 365k entries.
-        XCTAssertLessThan(perEntry, 200,
-                          "the walk is scaling with what it looked at rather than with the "
-                          + "files it kept — an autoreleasepool inside the enumerator loop "
-                          + "is what fixed the same shape in DiskScanner")
+        // The subject first: the walk really read the fixture. The denominator
+        // below is the fixture's own count, because the progress channel is
+        // throttled to a tick every BulkWalk.progressInterval and a walk this size finishes inside
+        // one — a denominator read from it would divide by nearly nothing.
+        XCTAssertEqual(files.count, Self.kept,
+                       "the walk kept \(files.count) of \(Self.kept) fixture files, so this "
+                       + "is measuring something other than it was written for")
+
+        let perEntry = Double(after - before) / Double(Self.looked)
+        print(String(format: "walked %d entries, kept %d: footprint grew %.1f MB "
+                     + "(%.0f bytes/entry)",
+                     Self.looked, files.count, Double(after - before) / 1_048_576, perEntry))
+
+        // **The threshold sits between two readings of this fixture**: the walk
+        // as it is grows a few bytes an entry, and the walk with its size floor
+        // deleted — every entry's `FileFacts` retained, the smallest way it can
+        // start scaling with the tree — grows a few hundred.
+        XCTAssertLessThan(perEntry, 100, """
+            the walk is scaling with what it looked at rather than with the files it \
+            kept — every entry is carrying something out of the loop. The loop is \
+            `BulkWalk.walk`'s now; look at what the scanner's size floor lets past it \
+            and at this file's own filter.
+            """)
+    }
+
+    /// **The measured exception, held.** `Architecture/ModulePattern.md` says a
+    /// `resourceValues(forKeys:)` loop takes no pool, because `URLResourceValues`
+    /// bridges to small value types rather than to a retained buffer. This is
+    /// that reading: the same tree, a `FileManager` enumeration, no
+    /// `autoreleasepool`, the allocator's books on the second run. If the
+    /// per-entry growth ever reaches the retained-values reading (hundreds of
+    /// bytes per entry) the exception is false and the rule needs rewriting,
+    /// not this ceiling.
+    func testAResourceValuesLoopWithNoPoolCostsItsTreeAndNothingMore() throws {
+        let root = scratchDirectory("dup-walk-resource-values")
+        try tree(in: root)
+
+        func enumerate() -> Int {
+            var seen = 0
+            let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
+            let entries = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys)
+            while let url = entries?.nextObject() as? URL {
+                guard let values = try? url.resourceValues(forKeys: Set(keys)) else { continue }
+                if values.isRegularFile == true, (values.fileSize ?? 0) > 0 { seen += 1 }
+            }
+            return seen
+        }
+
+        _ = enumerate()
+        let before = AllocatorBooks.allocatedBytes()
+        let seen = enumerate()
+        let after = AllocatorBooks.allocatedBytes()
+
+        // The subject first: the loop really read every file of the fixture.
+        XCTAssertEqual(seen, Self.directories * Self.filesPerDirectory + Self.kept,
+                       "the enumeration read \(seen) files, so this is not measuring the loop")
+
+        let perEntry = Double(after - before) / Double(Self.looked)
+        print(String(format: "resourceValues loop, %d entries: allocator grew %.1f MB (%.0f bytes/entry)",
+                     Self.looked, Double(after - before) / 1_048_576, perEntry))
+        // Alone the loop grows a few bytes an entry; keeping every
+        // `URLResourceValues` it read grows hundreds. 100 is the first case's
+        // ceiling, so the two loops are held to one figure.
+        XCTAssertLessThan(perEntry, 100, """
+            a resourceValues loop with no pool grew \(after - before) bytes over \(Self.looked) \
+            entries (\(perEntry) bytes/entry) — the rule that says it needs none is no longer true.
+            """)
     }
 }

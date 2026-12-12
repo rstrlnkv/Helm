@@ -13,6 +13,8 @@ struct RingView: View {
     /// True while the scan is still feeding the ring.
     let growing: Bool
     @Binding var hovered: String?
+    /// The arc itself under the pointer, for the tooltip → `tooltipSegment`.
+    @State private var hoveredArc: RingSegment?
     var onSelect: (RingSegment) -> Void
     var onBack: () -> Void
     /// False at the scan root, where the middle of the ring leads nowhere —
@@ -32,6 +34,7 @@ struct RingView: View {
     /// will exist rather than towards a transform of the ones that do.
     var targetLayout: (String) -> [RingSegment]
 
+    @Environment(\.helmAccessibility) private var accessibility
     @State private var hoverPoint: CGPoint?
     /// The wedge currently opening (or closing), and how far along it is.
     /// Non-nil only while the animation runs; hit-testing is suspended then, so
@@ -39,38 +42,35 @@ struct RingView: View {
     @State private var pivot: RingSegment?
     @State private var unfold: Double = 0
     /// The layout the ring is coming *from*. The drill lands before the
-    /// animation starts, so `segments` is already the destination and this is
-    /// the snapshot being left behind — which makes the last frame of the
-    /// animation the layout itself, not a transform that has to agree with it.
+    /// animation starts, so `segments` is already the destination and the last
+    /// frame of the animation is the layout itself.
     @State private var leaving: [RingSegment] = []
 
     private let geometry = RingGeometry(innerRadius: 0.34, thickness: 0.155, gap: 0.012)
 
     /// How many levels the ring shows. The layout carries one more — see
-    /// `DiskViewModel.recomputeSegments` and `RingUnfold.opacity(isSpare:)`:
+    /// `DiskViewModel.recomputeSegments`:
     /// the spare is what the new outermost ring slides in from during a drill,
     /// and it is drawn only while that is happening.
     static let visibleRings = 3
 
+    /// The folder's size in the middle of the ring: 19 pt, where the kit's
+    /// `HelmText.metricFont` is 16 pt.
+    private static let figureFont = Font.system(size: 19, weight: .medium).monospacedDigit()
+
     /// The elements the drawing implies, in the order the eye reads it: where
     /// you are, then what is in it.
     ///
-    /// Three things this has to get right, all of which it got wrong first:
-    /// the centre has to name the folder, or every "N% of this folder" below
-    /// it is a share of something never mentioned; the denominator must be the
-    /// used bytes, not the used bytes plus free space, or the spoken share
-    /// disagrees with the bar drawn beside it on the same row; and the names
-    /// must be the names on screen — the list and the tooltip both localize
-    /// macOS's own folders, so raw `name` said "Movies" while the screen said
-    /// «Фильмы».
+    /// The centre names the folder, so every "N% of this folder" below it has
+    /// a subject; the denominator is the used bytes without free space, so the
+    /// spoken share matches the bar on the same row; and the names are the
+    /// names on screen, macOS's own folders localized as the list does.
     @ViewBuilder private var ringElements: some View {
         let inner = segments.filter { $0.ring == 0 }
-        // The folder's own size, which is what the wedges are drawn against —
-        // not the sum of the wedges. `DiskEntry` keeps only the 200 largest
-        // children, so summing them omits whatever was folded away and
-        // renormalises the gap: a wedge drawn at 30% of the circle was
-        // announced at 60%, which is the same disagreement between the spoken
-        // share and the drawn one that excluding free space set out to end.
+        // The folder's own size, which is what the wedges are drawn against,
+        // not the sum of the wedges: `DiskEntry` keeps only the 200 largest
+        // children, and summing them would make the spoken share larger than
+        // the drawn one.
         let total = max(focusBytes, 1)
         VStack {
             // First, not last: a VoiceOver user walks this list in order, and
@@ -80,9 +80,8 @@ struct RingView: View {
                 .accessibilityLabel(centreLabel)
                 .accessibilityAddTraits(canGoBack ? [.isButton] : [])
                 .accessibilityAction { if canGoBack { onBack() } }
-            // `path` is empty for both free space and the folded bucket, so it
-            // cannot be the identity: two elements would collide and one would
-            // be dropped.
+            // `path` is empty for both free space and the `isOther` arc, so it
+            // cannot be the identity.
             ForEach(inner, id: \.startAngle) { segment in
                 Color.clear
                     .accessibilityElement()
@@ -103,7 +102,7 @@ struct RingView: View {
     }
 
     private func label(for segment: RingSegment, total: Int) -> String {
-        if segment.isFreeSpace { return "\(Bytes(segment.bytes)) \(DkStr.free)" }
+        if segment.isFreeSpace { return DkStr.freeAmount(segment.bytes) }
         let name = segment.isOther ? DkStr.otherItems : displayName(segment)
         let share = Int((Double(segment.bytes) / Double(total) * 100).rounded())
         return DkStr.ringShare(name, Bytes(segment.bytes), share)
@@ -132,9 +131,13 @@ struct RingView: View {
                 switch phase {
                 case .active(let point):
                     hoverPoint = point
-                    hovered = segment(at: point, center: center, side: side)?.path
+                    hoveredArc = segment(at: point, center: center, side: side)
+                    // The shared binding is keyed by path for the list; an arc with
+                    // none (free space, "other") names no row.
+                    hovered = hoveredArc.flatMap { $0.path.isEmpty ? nil : $0.path }
                 case .ended:
                     hoverPoint = nil
+                    hoveredArc = nil
                     hovered = nil
                 }
             }
@@ -147,20 +150,16 @@ struct RingView: View {
                 guard hit.isDirectory, !hit.isOther, !hit.isFreeSpace else { return }
                 open(hit)
             }
-            // A Canvas is one opaque rectangle to VoiceOver: the ring said
-            // nothing at all, and drilling in was a double-click with no
-            // keyboard equivalent. `accessibilityChildren` supplies the
-            // elements the drawing implies — one per wedge, each carrying its
-            // share and its way in.
+            // A Canvas is one opaque rectangle to VoiceOver.
+            // `accessibilityChildren` supplies one element per wedge, each
+            // carrying its share and its way in.
             .accessibilityElement(children: .contain)
             .accessibilityLabel(DkStr.ringMap)
             .accessibilityChildren { ringElements }
         }
-        // Not while a wedge is opening. This is here for the ring growing under
-        // a running scan, and during a drill it is a second animation on the
-        // same view with a different curve: measured off a recording, every
-        // move came out as two bursts with a pause between them, which is what
-        // "ragged" was. The morph animates the arcs itself.
+        // Not while a wedge is opening. This is for the ring growing under a
+        // running scan; during a drill it would be a second animation on the
+        // same view with another curve. The morph animates the arcs itself.
         .animation(pivot == nil ? HelmMotion.interface : nil, value: segments.count)
         // Arriving back at the parent: run the same transform backwards, so the
         // ring narrows into the wedge it came out of.
@@ -179,24 +178,13 @@ struct RingView: View {
         }
     }
 
-    /// Opens a wedge: it widens until it is the whole ring, and only then does
-    /// the drill land — so the ring the user ends up looking at is the one they
-    /// watched grow, rather than a different ring that faded in.
-    /// Opens a wedge: it widens until it is the whole ring while the layout
-    /// underneath moves to where it will be, and only then does the drill land.
-    /// The ring the user ends up looking at is the one they watched grow — and
-    /// now it is that one exactly, arc for arc, rather than a transform of the
-    /// old one that the new layout then replaced in a single frame.
     /// Opens a wedge.
     ///
     /// The drill lands *first*, so the ring is already showing the layout it
     /// will settle on, and the animation carries the previous layout out over
-    /// the top of it. The other order — transform the old arcs, then swap —
-    /// cannot be made seamless: folding into "other" is decided against the
-    /// parent's total in one layout and the folder's own total in the other, so
-    /// the last transformed frame held arcs the destination did not have, and
-    /// every boundary moved in the single frame between them. Measured before
-    /// and after: `last frame ring0` and `first frame ring0` in the log.
+    /// the top of it. Transforming the old arcs and then swapping cannot be
+    /// seamless: folding into "other" is decided against the parent's total in
+    /// one layout and the folder's own total in the other.
     private func open(_ hit: RingSegment) {
         leaving = segments
         pivot = hit
@@ -205,69 +193,71 @@ struct RingView: View {
         withAnimation(HelmMotion.ringMorph()) {
             unfold = 1
         } completion: {
-            // Only these two. Resetting `unfold` here as well let one frame
-            // render with the snapshot still in place and the progress already
-            // back at zero — the old geometry, for a sixtieth of a second, at
-            // the end of every move. It is `open` and the fold that put the
-            // progress back to zero before they animate, where nothing is
-            // drawn between the two writes.
+            // Only these two. Resetting `unfold` here too would render one frame
+            // of the old geometry at the end of every move; `open` and the fold
+            // reset the progress before they animate, where nothing is drawn
+            // between the two writes.
             pivot = nil
             leaving = []
         }
     }
 
-    /// The segment under the cursor; free space and the folded bucket get
-    /// their own labels so the tooltip never shows a bare "…".
+    /// The arc under the cursor, as the whole segment: free space and every
+    /// `isOther` arc (the sliver fold, the scan's folded bucket) have an empty path,
+    /// so a path cannot tell them apart. If a re-layout (the morph) replaces the arcs
+    /// the stored one is no longer in `segments` and the tooltip goes until the
+    /// pointer moves again; it never lands on another arc.
     private var tooltipSegment: RingSegment? {
-        guard let hovered else { return nil }
-        return segments.first { $0.path == hovered && !$0.path.isEmpty }
-            ?? segments.first { $0.isFreeSpace && hovered.isEmpty }
+        guard let hoveredArc, segments.contains(hoveredArc) else { return nil }
+        return hoveredArc
     }
 
     private func tooltip(for segment: RingSegment) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: HelmSpace.s3) {
+            // The tooltip's colour key, 7 pt; the list's dot is 8.
             Circle().fill(color(for: segment)).frame(width: 7, height: 7)
-            Text(segment.isOther ? DkStr.otherItems
-                                 : (DiskViewModel.folderName(for: segment.path) ?? segment.name))
-                .font(.caption)
-                .lineLimit(1)
-            Text(Bytes(segment.bytes))
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(HelmText.quiet)
+            if segment.isFreeSpace {
+                // «X free», the words the ring speaks for it: the wedge has no name.
+                Text(DkStr.freeAmount(segment.bytes))
+                    .font(HelmText.rowDetail)
+                    .lineLimit(1)
+            } else {
+                Text(segment.isOther ? DkStr.otherItems : displayName(segment))
+                    .font(HelmText.rowDetail)
+                    .lineLimit(1)
+                Text(Bytes(segment.bytes))
+                    .helmFigure()
+                    .foregroundStyle(HelmText.quiet)
+            }
         }
-        .padding(.horizontal, 9).padding(.vertical, 5)
+        .padding(.horizontal, HelmSpace.s4).padding(.vertical, HelmSpace.s2)
         .glassEffect(.regular, in: .capsule)
         .fixedSize()
     }
 
     private var centerLabel: some View {
-        VStack(spacing: 3) {
+        VStack(spacing: HelmSpace.s1) {
             Text(focusName)
-                .font(.caption)
-                .foregroundStyle(HelmText.quiet)
+                .helmQuietDetail()
                 .lineLimit(1).truncationMode(.middle)
             Text(Bytes(focusBytes))
-                .font(.system(size: 19, weight: .medium, design: .monospaced))
+                .font(RingView.figureFont)
                 .contentTransition(.numericText())
-                // The same curve **and the same length** as the arcs around it.
-                //
-                // `ringMorph()` alone is always one level, so a breadcrumb jump
-                // three levels back gave the arcs 0.82 s and this figure 0.50 —
-                // it stopped 320 ms early, which is the two-moves-for-one-event
-                // the note above says was fixed. The levels have to travel with
-                // it: `foldingBackFrom` is still set in the update where
+                // The same curve **and the same length** as the arcs around it:
+                // `ringMorph()` alone is one level, and a breadcrumb jump spans
+                // several. `foldingBackFrom` is still set in the update where
                 // `focusBytes` changes on the way out, and nil on a drill-in,
                 // which is exactly the distinction the arcs make.
                 .animation(HelmMotion.ringMorph(levels: foldingBackFrom != nil
                                                 ? foldingBackLevels : 1),
                            value: focusBytes)
             if growing {
-                Text(DkStr.scanning + "…")
-                    .font(.caption2)
+                Text(HelmWord.scanning)
+                    .font(HelmText.smallPrint)
                     .foregroundStyle(HelmText.faint)
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, HelmSpace.s4)
     }
 
     // MARK: - Geometry
@@ -283,32 +273,18 @@ struct RingView: View {
                                   angle: angle, radius: radius)
     }
 
-    /// Depth fades toward the rim, hover lifts; free space, folded slivers and
-    /// unreadable folders stay deliberately quiet so real data reads first.
+    /// Depth fades toward the rim, hover lifts; free space and folded slivers
+    /// stay deliberately quiet so real data reads first. An unreadable folder
+    /// has its colour here, and `DiskViewModel.node(from:)` carries the flag.
     private func color(for segment: RingSegment) -> Color {
-        if segment.isFreeSpace { return Color.primary.opacity(0.06) }
-        if segment.noAccess { return Color.orange.opacity(0.22) }
-        if segment.isOther { return Color.primary.opacity(0.10) }
+        if segment.isFreeSpace { return DiskPalette.freeSpace }
+        if segment.noAccess { return DiskPalette.noAccess }
+        if segment.isOther { return DiskPalette.otherItems }
 
-        let base = DiskPalette.base(for: segment.path)
-        let isHovered = hovered == segment.path
-        let recede = 1.0 - Double(segment.ring) * 0.14
-        return base.opacity(isHovered ? 1.0 : recede)
+        let increased = accessibility.increasedContrast
+        if hovered == segment.path { return DiskPalette.base(for: segment.path, increased: increased) }
+        return DiskPalette.wedge(for: segment.path, ring: segment.ring, increased: increased)
     }
-}
-
-/// One wedge of the sunburst, as a path. Free rather than a method: the ring
-/// and its animatable canvas both draw with it.
-func helmArcPath(center: CGPoint, side: CGFloat, inner: Double, outer: Double,
-                 start: Double, end: Double) -> Path {
-    let half = side / 2
-    var path = Path()
-    path.addArc(center: center, radius: half * outer,
-                startAngle: .radians(start), endAngle: .radians(end), clockwise: false)
-    path.addArc(center: center, radius: half * inner,
-                startAngle: .radians(end), endAngle: .radians(start), clockwise: true)
-    path.closeSubpath()
-    return path
 }
 
 /// The arcs themselves.
@@ -346,6 +322,19 @@ private struct RingCanvas: View, @MainActor Animatable {
         }
     }
 
+    /// One wedge of the sunburst, as a path.
+    private func helmArcPath(center: CGPoint, side: CGFloat, inner: Double, outer: Double,
+                             start: Double, end: Double) -> Path {
+        let half = side / 2
+        var path = Path()
+        path.addArc(center: center, radius: half * outer,
+                    startAngle: .radians(start), endAngle: .radians(end), clockwise: false)
+        path.addArc(center: center, radius: half * inner,
+                    startAngle: .radians(end), endAngle: .radians(start), clockwise: true)
+        path.closeSubpath()
+        return path
+    }
+
     private typealias Drawn = (segment: RingSegment, path: Path, opacity: Double)
 
     /// At rest the ring is its layout. While a wedge is opening it is two: the
@@ -355,10 +344,8 @@ private struct RingCanvas: View, @MainActor Animatable {
     /// frame that follows it.
     private func arcs() -> [Drawn] {
         // Not `progress > 0`: the drill lands before the animation's first tick,
-        // so at exactly zero this drew the destination for one frame and the
-        // animation then pulled it back to where it had come from. Measured off
-        // a recording, that single frame was the largest change in the whole
-        // move — a bigger jump than the animation it was introducing.
+        // so at exactly zero that would draw the destination for one frame
+        // before the animation pulls it back.
         guard let pivot, !leaving.isEmpty else {
             return segments.compactMap { segment in
                 guard segment.ring < RingView.visibleRings else { return nil }
@@ -417,7 +404,3 @@ private struct RingCanvas: View, @MainActor Animatable {
     }
 
 }
-
-
-
-
