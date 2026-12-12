@@ -49,9 +49,25 @@ public enum SystemExtensionCLI {
     /// **An empty list and a tool that failed are two facts.** Read as «nothing
     /// is loaded on this Mac», a tool that could not run would let a launch
     /// agent whose label is a live system extension be called a leftover.
-    static func listing() -> String? {
-        let result = HelmProcess.run("/usr/bin/systemextensionsctl", ["list"])
-        return result.status == 0 ? result.output : nil
+    static func listing(run: (String, [String], TimeInterval) -> HelmProcess.Result = {
+        HelmProcess.run($0, $1, timeout: $2)
+    }) -> String? {
+        let result = run("/usr/bin/systemextensionsctl", ["list"], 5)
+        if result.status == HelmProcess.timedOutStatus {
+            HelmLog.shared.warn("process", "systemextensionsctl list timed out")
+        }
+        guard result.status == 0 else { return nil }
+        // A damaged name can still be displayed. A damaged bundle ID
+        // could cause an installed host to be offered as a leftover.
+        for line in result.output.split(separator: "\n") where line.contains("\u{FFFD}") {
+            let columns = line.split(separator: "\t", omittingEmptySubsequences: false)
+            guard columns.count >= 4,
+                  columns[3].split(separator: " ").first?.contains("\u{FFFD}") == false else {
+                HelmLog.shared.warn("process", "systemextensionsctl list returned an unreadable identifier")
+                return nil
+            }
+        }
+        return result.output
     }
 
     // Every reader below can say that the tool did not answer: a caller deciding
