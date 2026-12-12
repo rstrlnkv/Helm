@@ -239,7 +239,7 @@ fi
 # standard rule 1 took the `-dev` suffix off dev builds, so a bare version can no
 # longer say it; AppBuild.isDev and make-dmg.sh read the key instead.
 # HELM_CHANNEL (exactly DEV, BETA or STABLE) wins; otherwise the branch decides:
-# beta is BETA, main is STABLE, any other named branch is DEV. A detached HEAD
+# beta is BETA, stable is STABLE, any other named branch is DEV. A detached HEAD
 # names nothing, so it refuses. Before the compile, like the build number.
 if [ -n "${HELM_CHANNEL+x}" ]; then
   CHANNEL="$HELM_CHANNEL"
@@ -251,7 +251,7 @@ else
   BRANCH="$(git -C "$REPO_ROOT" symbolic-ref --short -q HEAD 2>/dev/null || true)"
   case "$BRANCH" in
     beta) CHANNEL=BETA ;;
-    main) CHANNEL=STABLE ;;
+    stable) CHANNEL=STABLE ;;
     "")   echo "!! Channel: HEAD is detached, so no branch names the channel. Set HELM_CHANNEL to DEV, BETA or STABLE." >&2; exit 1 ;;
     *)    CHANNEL=DEV ;;
   esac
