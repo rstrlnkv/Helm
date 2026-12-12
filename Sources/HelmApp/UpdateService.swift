@@ -3,12 +3,7 @@ import Foundation
 import HelmRuntime
 import HelmAppStrings
 
-/// Checks the public GitHub repo's latest release and, if newer than the running
-/// build, offers a one-click silent update: it downloads the release `.zip`
-/// itself (self-downloaded → no quarantine, no Gatekeeper prompt), swaps the app
-/// bundle in place, and relaunches. Falls back to opening the release page when
-/// this build does not take published builds, when the release has no installable
-/// zip asset, and when it published no digest for that zip.
+/// Checks the subscribed feed. Only an explicit install action starts a download.
 @MainActor final class UpdateService: ObservableObject {
     static let shared = UpdateService()
 
@@ -18,6 +13,7 @@ import HelmAppStrings
         let zipURL: URL?        // installable asset for the in-app updater
         let downloadURL: URL?   // manual asset (.dmg) or page, for the fallback link
         let notes: String
+        var manifest: UpdateManifest?
     }
 
     enum InstallState: Equatable {
@@ -64,6 +60,7 @@ import HelmAppStrings
 
     /// What asks GitHub: one request, one answer. The app's is `URLSession`; a test
     /// passes a feed it can hold and release.
+    typealias Download = @Sendable (URLRequest) async throws -> (URL, URLResponse)
     typealias Feed = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
     /// The app's one instance is `shared`; a test passes its own notice port, store,
@@ -71,13 +68,22 @@ import HelmAppStrings
     init(notices: AutomationNoticePort = SystemAutomationNotice(area: UpdateService.logArea),
          store: NamespacedStore = AppSettings.store,
          feed: @escaping Feed = { try await URLSession.shared.data(for: $0) },
-         channelBacking: KeyValueStore = UserDefaults.standard) {
+         channelBacking: KeyValueStore = UserDefaults.standard,
+         installed: Installed? = nil,
+         handOver: @escaping Installer.Handover = Installer.replaceAndRelaunch,
+         download: @escaping Download = { try await URLSession.shared.download(for: $0) },
+         readPage: @escaping @Sendable (Data) throws -> [UpdateManifest] = UpdateService.readPublishedPage) {
+        self.installed = installed ?? Installed()
+        self.handOver = handOver
+        self.readPage = readPage
+        self.download = download
         self.notices = notices
         self.store = store
         self.feed = feed
         self.channelBacking = channelBacking
     }
 
+    private let download: Download
     private let feed: Feed
     /// Where the channel is kept: the bare `updateChannel` key, app-wide.
     private let channelBacking: KeyValueStore
@@ -119,14 +125,55 @@ import HelmAppStrings
         available = nil
     }
 
-    private let repo = "rstrlnkv/Helm"
-    private var currentVersion: String {
-        AppBuild.shortVersion ?? "0.0.0"
+    struct Installed {
+        var version = AppBuild.shortVersion ?? ""
+        var build = AppBuild.buildNumber.flatMap(Int.init)
+        var phase = AppBuild.phase
+        var takesPublishedBuilds = AppBuild.takesPublishedBuilds
+        var location = Bundle.main.bundleURL
+
+        func matchesDisk() -> Bool {
+            guard let info = PropertyListFile.infoPlist(ofBundleAt: location),
+                  let build, let version = info["CFBundleShortVersionString"] as? String else { return false }
+            return info["CFBundleIdentifier"] as? String == AppBuild.releaseIdentifier
+                && version == self.version && info["CFBundleVersion"] as? String == String(build)
+                && info["HelmChannel"] as? String == phase.rawValue.uppercased()
+        }
+
+        func allows(_ candidate: UpdateManifest, on channel: UpdateCheck.Channel) -> Bool {
+            candidate.eligible(over: version, build: build, phase: phase, feed: channel)
+        }
     }
 
-    /// The key the stamp is written and read under, in the three places that
-    /// touch it — here, `performCheck`, and the About page's "checked 2 hours
-    /// ago".
+    private let installed: Installed
+    private let handOver: Installer.Handover
+    var installedPhase: UpdateCheck.Channel { installed.phase }
+    private let readPage: @Sendable (Data) throws -> [UpdateManifest]
+    private var checks = LatestRequest()
+    private var subscriptions = LatestRequest()
+    private var rejected = Set<String>()
+    private let repo = UpdateManifest.repositoryName
+
+    nonisolated private static func readPublishedPage(_ data: Data) throws -> [UpdateManifest] {
+        guard let raw = Bundle.main.object(forInfoDictionaryKey: "HelmUpdatePublicKey") as? String,
+              let key = Data(base64Encoded: raw), key.count == 32 else {
+            throw URLError(.userAuthenticationRequired)
+        }
+        return try UpdateCheck.manifests(data, publicKey: key)
+    }
+
+    func later() {
+        _ = checks.take()
+        available = nil
+        note = nil
+        installState = .idle
+    }
+
+    private func stillSelected(_ release: Release, _ choice: UpdateCheck.Channel) -> Bool {
+        guard available == release, choice == channel, let manifest = release.manifest else { return false }
+        return installed.allows(manifest, on: choice)
+    }
+
     static let lastCheckKey = "lastUpdateCheck"
 
     /// Check at most once per day on launch (silent — only sets `available`).
@@ -184,17 +231,24 @@ import HelmAppStrings
 
     private var recheck: RepeatingTick?
 
-    /// One-click silent update: download the release zip, swap the bundle, relaunch.
+    private func reject(_ manifest: UpdateManifest, failure: InstallState = .failed) async {
+        rejected.insert(manifest.sha256)
+        available = nil
+        installState = failure
+        await performCheck(manual: true)
+    }
+
+    /// The button authorizes the displayed offer only.
     /// On success the app terminates (the swap script relaunches it), so this never
     /// returns normally in the happy path.
-    func downloadAndInstall() {
+    func downloadAndInstall(_ rel: Release) {
         // Retry after a failure must work: only an in-flight download/install blocks.
-        guard let rel = available, installState != .downloading, installState != .installing else { return }
+        guard rel == available, installState != .downloading, installState != .installing else { return }
         // `Installer.installZip` refuses this swap too, and must go on refusing:
         // it is the guard over the bundle actually downloaded. Asked here, it
         // costs nothing, spares a download and a hash, and gets its own words
         // rather than «install failed».
-        guard AppBuild.takesPublishedBuilds else {
+        guard installed.takesPublishedBuilds else {
             HelmLog.shared.warn("update", "this build is not \(AppBuild.releaseIdentifier) — manual install")
             decline(.cannotReplaceItself)
             NSWorkspace.shared.open(rel.pageURL)
@@ -208,58 +262,55 @@ import HelmAppStrings
             NSWorkspace.shared.open(rel.pageURL)
             return
         }
+        let choice = channel
+        let consent = subscriptions.take()
+        func authorized() -> Bool { subscriptions.isLatest(consent) && stillSelected(rel, choice) }
+        guard let manifest = rel.manifest, authorized() else { return }
+        installState = .downloading
         Task {
-            installState = .downloading
             do {
                 var req = URLRequest(url: zip)
                 req.setValue("Helm", forHTTPHeaderField: "User-Agent")
-                let (tmp, resp) = try await URLSession.shared.download(for: req)
+                let (tmp, resp) = try await download(req)
                 // `download` leaves the file in the temporary directory for the
                 // caller to remove, so every way out removes it (the installer
                 // has usually done so already; a second removal is harmless).
                 defer { try? FileManager.default.removeItem(at: tmp) }
                 let status = (resp as? HTTPURLResponse)?.statusCode
+                guard authorized() else { installState = .idle; return }
                 guard status == 200 else {
                     HelmLog.shared.warn("update", "download answered HTTP \(status.map(String.init) ?? "none") for \(zip.lastPathComponent)")
-                    installState = .failed
+                    if status == 404 { await reject(manifest) } else { installState = .failed }
                     return
                 }
-                // Nothing is swapped in silently without the digest the release
-                // published for this exact asset. No digest, or the wrong one,
-                // and the user gets the release page instead — the updater
-                // strips quarantine and the app is ad-hoc signed, so this check
-                // is the only thing that looks at what actually arrived.
-                let asset = zip.lastPathComponent
-                guard let expected = ReleaseDigest.parse(notes: rel.notes, asset: asset) else {
-                    HelmLog.shared.warn("update", "no published digest for \(asset) — manual install")
-                    // The browser opening on its own, with the row still saying
-                    // "update available", reads as the button having done
-                    // nothing. Say why before the window goes away.
-                    decline(.manualInstall)
-                    NSWorkspace.shared.open(rel.pageURL)
-                    return
-                }
-                // Measured whichever way the comparison goes: a mismatch does the
-                // same hashing a match does, and the hash loop is the one place in
-                // the updater that reads a whole file, a bulk read with its
-                // `autoreleasepool` inside the loop
-                // (Architecture/ModulePattern.md § Bulk reads). Labelled, so the
-                // memory trail can name it.
-                // Off the main actor: hashing a whole file is a blocking read.
+                let expected = manifest.sha256
                 let digestMatches = await HelmActivity.phase("update.digest") { @Sendable in
                     await offTheCooperativePool { ReleaseDigest.matches(fileAt: tmp, expected: expected) }
                 }
                 HelmLog.shared.memory("update.digest")
+                guard authorized() else { installState = .idle; return }
                 guard digestMatches else {
-                    HelmLog.shared.error("update", "digest mismatch for \(asset) — refusing to install")
-                    installState = .digestMismatch
+                    HelmLog.shared.error("update", "digest mismatch for \(manifest.asset)")
+                    await reject(manifest, failure: .digestMismatch)
                     return
                 }
                 installState = .installing
-                try await Installer.installZip(at: tmp, expectedVersion: rel.version)  // terminates on success
+                try await Installer.installZip(at: tmp, expectedVersion: manifest.tag,
+                                               installedID: AppBuild.releaseIdentifier,
+                                               installPath: installed.location.path, manifest: manifest) {
+                    app, destination, work, tag in
+                    guard authorized(), installed.matchesDisk() else { throw Installer.InstallError.notReplaceable }
+                    try handOver(app, destination, work, tag)
+                }
             } catch {
+                guard authorized() else { installState = .idle; return }
                 HelmLog.shared.failure("update", "install failed", error)
-                installState = .failed
+                switch error {
+                case Installer.InstallError.versionMismatch, Installer.InstallError.identityMismatch,
+                     Installer.InstallError.appNotFound, Installer.InstallError.unzipFailed:
+                    await reject(manifest)
+                default: installState = .failed
+                }
             }
         }
     }
@@ -277,6 +328,9 @@ import HelmAppStrings
     func setChannel(_ channel: UpdateCheck.Channel) {
         guard channel != self.channel else { return }
         self.channel = channel
+        _ = checks.take()
+        _ = subscriptions.take()
+        if installState != .downloading && installState != .installing { installState = .idle }
         available = nil
         aheadOfChannel = nil
         checkNow()
@@ -292,73 +346,82 @@ import HelmAppStrings
         defer { if manual, manualChecks.isLatest(token) { checking = false } }
 
         let channel = self.channel
-        var req = URLRequest(url: URL(string: channel.endpoint(repo: repo))!)
+        let requestID = checks.take()
+        func current() -> Bool { checks.isLatest(requestID) && channel == self.channel }
+        do {
+            var candidates: [UpdateManifest] = []
+            var newest: UpdateManifest?
+            var page = 1
+            while true {
+                let base = channel.endpoint(repo: repo)
+                let (data, http) = try await request(page == 1 ? base : "\(base)&page=\(page)")
+                guard current() else { return }
+                guard http.statusCode == 200 else { throw URLError(.badServerResponse) }
+                let parsed = await offTheCooperativePool { [readPage] in Result { try readPage(data) } }
+                guard current() else { return }
+                let records = try parsed.get()
+                for record in records where channel.includes(record.phase) {
+                    if newest.map({ record.newer(than: $0) }) ?? true { newest = record }
+                }
+                candidates += records.filter {
+                    installed.allows($0, on: channel) && !rejected.contains($0.sha256)
+                }
+                // Follow GitHub pagination without sending a request to an arbitrary Link URL.
+                guard http.value(forHTTPHeaderField: "Link")?.contains("rel=\"next\"") == true else { break }
+                page += 1
+            }
+            var selected: UpdateManifest?
+            for candidate in candidates.sorted(by: { $0.newer(than: $1) }) {
+                // target_commitish can be a moving branch. Resolve the actual tag.
+                let (data, response) = try await request("https://api.github.com/repos/\(repo)/commits/\(candidate.tag)")
+                guard current() else { return }
+                if response.statusCode == 404 { continue }
+                guard response.statusCode == 200 else { throw URLError(.badServerResponse) }
+                struct Commit: Decodable { let sha: String }
+                guard (try? JSONDecoder().decode(Commit.self, from: data))?.sha == candidate.commit else { continue }
+                selected = candidate
+                break
+            }
+            guard current() else { return }
+            store.set(Int(Date().timeIntervalSince1970), for: Self.lastCheckKey)
+            aheadOfChannel = nil
+            guard let m = selected, let pageURL = URL(string: m.page), let zip = URL(string: m.download) else {
+                available = nil
+                if let newest, installed.phase != .stable,
+                   newest.build < (installed.build ?? 0), newest.version != installed.version,
+                   UpdateVersion.precedes(newest.version, installed.version) {
+                    aheadOfChannel = newest.tag
+                    note = nil
+                } else if manual { note = .upToDate }
+                return
+            }
+            if installState == .failed || installState == .digestMismatch { installState = .idle }
+            available = Release(version: m.tag, pageURL: pageURL, zipURL: zip, downloadURL: pageURL,
+                                notes: "", manifest: m)
+            note = nil
+            tellSomebodyAboutIt(m.tag, startedByHand: manual)
+        } catch {
+            HelmLog.shared.failure("update", "check failed (\(channel.rawValue))", error)
+            if current() {
+                available = nil
+                aheadOfChannel = nil
+                if manual { note = .checkFailed }
+            }
+        }
+    }
+
+    private func request(_ address: String) async throws -> (Data, HTTPURLResponse) {
+        guard let url = URL(string: address) else { throw URLError(.badURL) }
+        var req = URLRequest(url: url)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("Helm", forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 15
-
-        do {
-            let (data, resp) = try await feed(req)
-            guard let http = resp as? HTTPURLResponse else {
-                HelmLog.shared.warn("update", "check got no HTTP answer (\(channel.rawValue))")
-                return
-            }
-            // The channel was switched while this was in flight: the answer is
-            // for the channel left, and `setChannel` has already dropped its offer.
-            guard channel == self.channel else {
-                HelmLog.shared.info("update", "dropped an answer for \(channel.rawValue) — the channel changed")
-                return
-            }
-            // What the response MEANS is decided by the unit-tested core.
-            // Beta reads a single release; dev reads the list of releases.
-            let build = AppBuild.buildNumber.flatMap { Int($0) }
-            let outcome = channel == .beta
-                ? UpdateCheck.evaluate(statusCode: http.statusCode, data: data,
-                                       currentVersion: currentVersion, currentBuild: build)
-                : UpdateCheck.evaluateList(statusCode: http.statusCode, data: data,
-                                           currentVersion: currentVersion, currentBuild: build,
-                                           channel: channel, packagedChannel: AppBuild.packagedChannel)
-            // An answer, of either kind, is what "last checked" means.
-            if case .error = outcome {} else {
-                store.set(Int(Date().timeIntervalSince1970), for: Self.lastCheckKey)
-            }
-            switch outcome {
-            case .upToDate:
-                HelmLog.shared.info("update", "up to date on \(channel.rawValue)")
-                available = nil
-                aheadOfChannel = nil
-                if manual { note = .upToDate }
-            case .ahead(let newest):
-                HelmLog.shared.info("update", "ahead of \(channel.rawValue) (newest \(newest))")
-                available = nil
-                aheadOfChannel = newest
-                // No note: `aheadOfChannel` is the fact.
-                note = nil
-            case .error:
-                HelmLog.shared.warn("update", "check failed (HTTP \(http.statusCode), \(channel.rawValue))")
-                if manual { note = .checkFailed }
-            case .available(let r):
-                HelmLog.shared.info("update", "available \(r.version) on \(channel.rawValue)")
-                guard let page = URL(string: r.pageURL) else {
-                    if manual { note = .checkFailed }
-                    return
-                }
-                aheadOfChannel = nil
-                available = Release(version: r.version,
-                                    pageURL: page,
-                                    zipURL: r.zipURL.flatMap(URL.init(string:)),
-                                    downloadURL: r.downloadURL.flatMap(URL.init(string:)),
-                                    notes: r.notes)
-                // No note either: the offer itself is what the card draws.
-                note = nil
-                // The card sits on the About page, in a window a menu-bar app
-                // never opens by itself, so the offer is also announced.
-                tellSomebodyAboutIt(r.version, startedByHand: manual)
-            }
-        } catch {
-            HelmLog.shared.failure("update", "check failed (\(channel.rawValue))", error)
-            if manual, channel == self.channel { note = .checkFailed }
+        let (data, response) = try await feed(req)
+        guard let http = response as? HTTPURLResponse else {
+            HelmLog.shared.warn("update", "check got no HTTP answer")
+            throw URLError(.badServerResponse)
         }
+        return (data, http)
     }
 
     /// Say out loud that there is a new build, for the person who is not in the

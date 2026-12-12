@@ -1120,49 +1120,49 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Helm ist noch in Entwicklung. Beta-Builds sind die stabileren von beiden."
+            "value": "Beta- und Stable-Versionen."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Helm is still in development. Beta builds are the steadier of the two."
+            "value": "Beta and Stable releases."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Helm sigue en desarrollo. Las compilaciones Beta son las más estables de las dos."
+            "value": "Versiones Beta y Stable."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Helm est encore en développement. Les versions Beta sont les plus stables des deux."
+            "value": "Versions Beta et Stable."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Helm はまだ開発中です。2 つのうち Beta のほうが安定しています。"
+            "value": "Beta と Stable。"
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "O Helm ainda está em desenvolvimento. As builds Beta são as mais estáveis das duas."
+            "value": "Versões Beta e Stable."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Helm еще в разработке. Из двух каналов Beta — устойчивее."
+            "value": "Бета-версии и стабильные выпуски."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "Helm 仍在开发中。两者之中 Beta 更稳定。"
+            "value": "接收 Beta 和 Stable 版本。"
           }
         }
       }
@@ -1226,49 +1226,155 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Frühe Builds mit neuen Funktionen — Ecken und Kanten möglich."
+            "value": "Dev, Beta und Stable. Frühe Builds können Fehler enthalten."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Early builds with new features — expect rough edges."
+            "value": "Dev, Beta and Stable. Early builds may have bugs."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Compilaciones tempranas con novedades: puede haber fallos."
+            "value": "Dev, Beta y Stable. Las versiones iniciales pueden tener errores."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Versions précoces avec des nouveautés — attendez-vous à des aspérités."
+            "value": "Dev, Beta et Stable. Les premières versions peuvent contenir des erreurs."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "新機能を含む早期ビルド。不具合があるかもしれません。"
+            "value": "Dev、Beta、Stable。初期ビルドには不具合がある場合があります。"
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "Builds iniciais com novidades — pode haver arestas."
+            "value": "Dev, Beta e Stable. As versões iniciais podem conter erros."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ранние сборки с новыми функциями — возможны шероховатости."
+            "value": "Dev, Beta и Stable. В ранних сборках возможны ошибки."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "包含新功能的早期版本，可能存在问题。"
+            "value": "接收 Dev、Beta 和 Stable 版本。早期版本可能存在问题。"
+          }
+        }
+      }
+    },
+    "channelStable": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stable"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stable"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stable"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stable"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stable"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stable"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stable"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stable"
+          }
+        }
+      }
+    },
+    "channelStableNote": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nur Stable-Versionen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stable releases only."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo versiones Stable."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Versions Stable uniquement."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stable のみ。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apenas versões Stable."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Только стабильные версии."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅接收 Stable 版本。"
           }
         }
       }
@@ -2328,6 +2434,59 @@
           "stringUnit": {
             "state": "translated",
             "value": "仅限 dev 版本，用于以这台 Mac 未设置的语言阅读应用。"
+          }
+        }
+      }
+    },
+    "keepUpdateChannel": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der gewählte Update-Kanal bleibt erhalten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your update channel will stay the same."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se conservará tu canal de actualizaciones."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Votre canal de mise à jour sera conservé."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したアップデートチャンネルは変わりません。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seu canal de atualização será mantido."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выбранный канал обновлений сохранится."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选更新频道将保持不变。"
           }
         }
       }

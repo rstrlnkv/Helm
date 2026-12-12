@@ -55,11 +55,18 @@ enum UpdateSwap {
     elif /bin/mv "$INSTALL" "$ASIDE"; then
       if /usr/bin/ditto "$NEW" "$INSTALL"; then
         /usr/bin/xattr -cr "$INSTALL" 2>/dev/null || true
-        /bin/rm -rf "$ASIDE"
-        # Only now: the payload and the note are what a failure is recovered from.
-        /bin/rm -rf "$WORK"
-        /bin/rm -f "$MARK"
-        STATUS=0; RELAUNCH=1
+        # The new process can read the note before open returns. Hide it for
+        # launch, but retain both the original and the note until open accepts.
+        PENDING="$MARK.pending.$$"
+        if /bin/mv "$MARK" "$PENDING" && /usr/bin/open "$INSTALL"; then
+          /bin/rm -rf "$ASIDE"
+          /bin/rm -rf "$WORK"
+          /bin/rm -f "$PENDING"
+          STATUS=0
+        else
+          if [ -f "$PENDING" ]; then /bin/mv "$PENDING" "$MARK"; fi
+          if /bin/rm -rf "$INSTALL" && restore_original; then RELAUNCH=1; fi
+        fi
       elif /bin/rm -rf "$INSTALL" && restore_original; then
         RELAUNCH=1
       fi
