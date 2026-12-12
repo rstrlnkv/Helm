@@ -92,3 +92,31 @@ extension UpdatePromotionTests {
         XCTAssertFalse(UpdateManifest.verify(Data([1]), signature: signature, publicKey: key))
     }
 }
+
+extension UpdatePromotionTests {
+    @MainActor
+    func testDistributionRevisionSurvivesRestartAndCannotRewritePayload() throws {
+        let disk = InMemoryKeyValueStore()
+        func store() -> NamespacedStore { NamespacedStore(namespace: "fixture", backing: disk) }
+        func decision(_ revision: Int, withdrawn: Bool = false, hash: String = "f",
+                      audience: [UpdateCheck.Channel] = [.stable, .beta, .dev]) -> UpdateManifest {
+            let m = release()
+            return UpdateManifest(schema: 2, repository: m.repository, commit: m.commit, tag: m.tag,
+                platform: m.platform, bundleID: m.bundleID, helperID: m.helperID,
+                signatureKind: m.signatureKind, version: m.version, phase: m.phase, build: m.build,
+                asset: m.asset, sha256: String(repeating: hash, count: 64),
+                distribution: .init(revision: revision, issued: 100, expires: 200,
+                                    withdrawn: withdrawn, audience: audience))
+        }
+        XCTAssertFalse(decision(1).current(in: store(), now: 99))
+        XCTAssertFalse(decision(1, audience: [.beta]).current(in: store(), now: 101))
+        XCTAssertTrue(decision(1).current(in: store(), now: 100))
+        XCTAssertTrue(decision(1).current(in: store(), now: 199))
+        XCTAssertFalse(decision(1).current(in: store(), now: 200))
+        XCTAssertFalse(decision(2, hash: "a").current(in: store(), now: 120))
+        XCTAssertFalse(decision(2, withdrawn: true).current(in: store(), now: 120))
+        XCTAssertFalse(decision(1).current(in: store(), now: 130))
+        XCTAssertFalse(decision(2).current(in: store(), now: 140))
+        XCTAssertTrue(decision(3).current(in: store(), now: 150))
+    }
+}
