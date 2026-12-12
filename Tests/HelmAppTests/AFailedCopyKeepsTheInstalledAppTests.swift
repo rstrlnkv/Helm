@@ -47,7 +47,7 @@ final class AFailedCopyKeepsTheInstalledAppTests: XCTestCase {
     override func tearDown() { UpdateHandoff.clear(); super.tearDown() }
 
     private func run(new: URL, install: URL, work: URL, in scratch: URL,
-                     denyRestore: Bool = false) throws -> Run {
+                     denyRestore: Bool = false, denyLaunch: Bool = false) throws -> Run {
         let text = UpdateSwap.script
         XCTAssertTrue(text.contains("/usr/bin/open \"$INSTALL\""),
                       "the script no longer relaunches through /usr/bin/open, so the "
@@ -61,6 +61,15 @@ final class AFailedCopyKeepsTheInstalledAppTests: XCTestCase {
         }
         """#
         var harness = recorder + "\n" + text.replacingOccurrences(of: "/usr/bin/open", with: "record_open")
+        if denyLaunch {
+            harness = harness.replacingOccurrences(of: #"printf '%s\n' "$@" >> "$0.opened""#, with: #"""
+                if [ "$(/bin/cat "$1/Contents/word")" = new ]; then
+                    echo "test: refused new launch" >&2
+                    return 1
+                fi
+                printf '%s\n' "$@" >> "$0.opened"
+                """#)
+        }
         if denyRestore {
             let movePort = #"""
             fixture_mv() {
@@ -127,6 +136,23 @@ final class AFailedCopyKeepsTheInstalledAppTests: XCTestCase {
                        + "the next launch reports a failure that did not happen")
         XCTAssertEqual(result.opened, install.path)
         XCTAssertEqual(result.openedWord, "new", "the replaced bundle was not in place at relaunch")
+    }
+
+    func testRejectedLaunchRestoresTheOriginalBeforeRetrying() throws {
+        let scratch = scratchDirectory("swap-launch-denied")
+        let install = scratch.appendingPathComponent("Applications/Helm.app")
+        let work = scratch.appendingPathComponent("work")
+        let new = work.appendingPathComponent("Helm.app")
+        try bundle(install, saying: "old")
+        try bundle(new, saying: "new")
+        XCTAssertTrue(UpdateHandoff.note(version: "v0.12.0"))
+        let result = try run(new: new, install: install, work: work, in: scratch, denyLaunch: true)
+        XCTAssertTrue(result.errors.contains("test: refused new launch"))
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertEqual(word(in: install), "old")
+        XCTAssertEqual(result.openedWord, "old")
+        XCTAssertEqual(word(in: new), "new")
+        XCTAssertEqual(UpdateHandoff.take(), "v0.12.0")
     }
 
     func testACopyThatFailsPutsTheOldBundleBackAndKeepsTheNoteAndThePayload() throws {
