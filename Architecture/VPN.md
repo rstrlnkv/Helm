@@ -14,6 +14,11 @@ all on a refusal or a Mac mid-boot (`AShortListPrunesNoNoticeBookTests`).
 
 `vpnAppRules` and `noticeBook` have one writer, the model (`VPNViewModel.saveRules`, `updateNoticeBook`); the page hands its copy of the rules to `saveRules` and assigns the notice book only from what the model returned. `automationNotice`, `dropNotice`, `automationSpin` and `spinTint.*` are read-only fallbacks with no writer.
 
+The picker checks the executable off the main thread. A change to a rule while
+that check runs takes priority and leaving the page cancels the pending change.
+The same strict static signature check runs when an app launches. This check
+omits bundle resources and leaves installation policy to the updater.
+
 A per-app rule is bound to a signature rather than to a bundle identifier
 (`Sources/HelmRuntime/CodeIdentity.swift` says what that buys), judged at launch
 only by `VPNRuleTrust.judge`. Its answer is a `VPNRuleTrust.Verdict` rather than a
