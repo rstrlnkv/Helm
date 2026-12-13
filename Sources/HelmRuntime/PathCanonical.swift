@@ -25,9 +25,72 @@ public enum PathCanonical {
     /// **Every** separator: a path joined onto a root that already ended in one
     /// carries two. The root keeps its own.
     public static func withoutTrailingSeparators(_ path: String) -> String {
-        var trimmed = path
-        while trimmed.count > 1, trimmed.hasSuffix("/") { trimmed.removeLast() }
-        return trimmed
+        let bytes = path.utf8
+        let trailing = bytes.reversed().prefix(while: { $0 == separator }).count
+        guard trailing > 0 else { return path }
+        return String(decoding: bytes.prefix(max(1, bytes.count - trailing)), as: UTF8.self)
+    }
+
+    private static let separator = UInt8(ascii: "/")
+    static func components(of path: String) -> [Substring] {
+        path.utf8.split(separator: separator).map { Substring($0) }
+    }
+
+    static func atOrBelow(_ parts: [Substring], _ prefix: [Substring]) -> Bool {
+        parts.count >= prefix.count && zip(parts, prefix).allSatisfy {
+            $0.compare($1, options: .caseInsensitive) == .orderedSame
+        }
+    }
+
+    // Reject special root namespaces before Foundation turns a file reference
+    // into a URL or collapses a later "..". A dot folder below a normal
+    // directory is still an ordinary name.
+    private static let specialRoots = [".file", ".vol", ".nofollow", ".resolve"]
+    static func safeSpelling(_ path: String) -> Bool {
+        guard path.utf8.first == separator, !path.utf8.contains(0),
+              path.utf8.count < Int(MAXPATHLEN) else { return false }
+        let parts = components(of: path)
+        guard let last = parts.last, last != ".", last != ".." else { return false }
+        var depth = 0
+        for part in parts where part != "." {
+            if part == ".." { depth = max(0, depth - 1); continue }
+            if depth == 0 && specialRoots.contains(where: {
+                part.compare($0, options: .caseInsensitive) == .orderedSame
+            }) { return false }
+            depth += 1
+        }
+        return depth > 1
+    }
+
+    static func physicalDirectory(_ path: String) -> String? {
+        guard let location = realpath(path, nil) else { return nil }
+        defer { free(location) }
+        guard let directory = String(validatingCString: location) else { return nil }
+        // Foundation shortens existing /private/var and /private/tmp
+        // directories. Use the same spelling for the parent of a missing
+        // file, the home root and the move. Never standardize the leaf.
+        return directory.hasPrefix("/private/")
+            ? URL(fileURLWithPath: directory, isDirectory: true).standardizedFileURL.path
+            : directory
+    }
+
+    /// Ask the filesystem for the parent *before* collapsing dot components.
+    /// The leaf stays a directory entry, even when it is a dangling symlink.
+    /// A preview may still ask about a missing path. It gets no file identity.
+    static func removalName(_ path: String) -> String? {
+        guard safeSpelling(path) else { return nil }
+        let bytes = withoutTrailingSeparators(path).utf8
+        guard let slash = bytes.lastIndex(of: separator) else { return nil }
+        let parent = String(decoding: bytes[..<slash], as: UTF8.self)
+        let leaf = String(decoding: bytes[bytes.index(after: slash)...], as: UTF8.self)
+        let name: String
+        if let directory = physicalDirectory(parent) {
+            name = (directory == "/" ? "" : directory) + "/" + leaf
+        } else {
+            guard errno == ENOENT else { return nil }
+            name = resolvingAncestors(path)
+        }
+        return safeSpelling(name) ? name : nil
     }
 
     /// A stable name for the directory a path's parent chain resolves to *now*.
@@ -196,8 +259,12 @@ public enum PathCanonical {
         var parent = standardized.deletingLastPathComponent()
         var missing: [String] = []
         while parent.path != "/", !FileManager.default.fileExists(atPath: parent.path) {
+            let above = parent.deletingLastPathComponent()
+            // An unresolvable file-reference URL can have an empty path
+            // whose parent is itself. Preserve this resolver's other callers.
+            guard above.path.utf8.count < parent.path.utf8.count else { return path }
             missing.append(parent.lastPathComponent)
-            parent = parent.deletingLastPathComponent()
+            parent = above
         }
         var resolved = parent.resolvingSymlinksInPath().standardizedFileURL
         for component in missing.reversed() { resolved.appendPathComponent(component) }

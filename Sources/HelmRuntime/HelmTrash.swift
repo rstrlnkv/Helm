@@ -80,13 +80,26 @@ public enum HelmTrash {
                                  approved: PathCanonical.AncestryIdentity?,
                                  ancestry: (String) -> PathCanonical.AncestryIdentity?,
                                  trashing: (URL) throws -> URL?) -> OneFile {
-        // Built before the recheck, which is the last thing before the move.
-        let url = URL(fileURLWithPath: path)
+        guard let target = UserFileScope.approve([path]).allowed.first else {
+            return .refused(Refusal(path: path, reason: .outOfScope), said: nil)
+        }
+        return removeOne(target, approved: approved, ancestry: ancestry, trashing: trashing)
+    }
+
+    package static func removeOne(_ target: RemovalTarget,
+                                  approved: PathCanonical.AncestryIdentity?,
+                                  ancestry: (String) -> PathCanonical.AncestryIdentity?,
+                                  trashing: (URL) throws -> URL?) -> OneFile {
+        let path = target.path
+        let url = URL(fileURLWithPath: target.name)
         guard ancestry(path) == approved else {
             return .refused(Refusal(path: path, reason: .changedSinceScan), said: nil)
         }
+        if let reason = mismatch(target) {
+            return .refused(Refusal(path: path, reason: reason), said: nil)
+        }
         do {
-            return .trashed(at: try moveChecked(path) { try trashing(url) })
+            return .trashed(at: try moveChecked(target.name, expecting: target.item) { try trashing(url) })
         } catch {
             return .refused(refusal(of: error, path: path, hasSystemExtension: false),
                             said: HelmFailure.describe(error))
@@ -114,14 +127,16 @@ public enum HelmTrash {
     /// entries classify them where they classify macOS's.
     private static let guardDomain = "HelmTrash.guard"
     private enum Guard: Int {
-        case unreadable = 1, stillInPlace
+        case unreadable = 1, stillInPlace, changed
 
         var error: NSError {
-            NSError(domain: HelmTrash.guardDomain, code: rawValue, userInfo: [
-                NSLocalizedDescriptionKey: self == .unreadable
-                    ? "the item could not be read at the moment of the move"
-                    : "reported moved, still in place",
-            ])
+            let message = switch self {
+            case .unreadable: "the item could not be read at the moment of the move"
+            case .stillInPlace: "reported moved, still in place"
+            case .changed: "the item changed before the move"
+            }
+            return NSError(domain: HelmTrash.guardDomain, code: rawValue,
+                           userInfo: [NSLocalizedDescriptionKey: message])
         }
     }
 
@@ -138,9 +153,11 @@ public enum HelmTrash {
     /// cannot be read after it is not believed: both `.unreadable`, a false
     /// refusal at worst. Nothing there before the move goes on to it, so macOS
     /// gives the reason it always did.
-    private static func moveChecked<T>(_ path: String, _ move: () throws -> T) throws -> T {
+    private static func moveChecked<T>(_ path: String, expecting expected: PathCanonical.FileIdentity?,
+                                       _ move: () throws -> T) throws -> T {
         let before = look(path)
         if before == .unreadable { throw Guard.unreadable.error }
+        if let expected, before != .item(expected) { throw Guard.changed.error }
         let result = try move()
         guard case .item = before else { return result }
         switch look(path) {
@@ -150,9 +167,33 @@ public enum HelmTrash {
         }
     }
 
+    private static func mismatch(_ target: RemovalTarget) -> TrashFailure.Reason? {
+        switch look(target.path) {
+        case .unreadable: return .unreadable
+        case .nothing: return .missing
+        case .item: return target.stillMatches() ? nil : .changedSinceScan
+        }
+    }
+
+    package static func remove(approved: [RemovalTarget],
+                               outOfScope: [String] = [],
+                               sharedWith: [String] = [],
+                               module: String,
+                               leaf: Redact.Leaf = .fileName,
+                               hasSystemExtension: (String) -> Bool = { _ in false },
+                               trashing: (URL) throws -> Void = HelmTrash.moveToTrash) -> Result {
+        let targets = Dictionary(approved.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        return batch(approved.map(\.path), targets: targets, outOfScope: outOfScope, sharedWith: sharedWith,
+                     module: module, leaf: leaf, hasSystemExtension: hasSystemExtension,
+                     ancestry: PathCanonical.ancestryIdentity(of:), trashing: trashing)
+    }
+
     /// What macOS's answer means for `path`; the one classification both entries use.
     private static func refusal(of error: Error, path: String, hasSystemExtension: Bool) -> Refusal {
         if (error as NSError).domain == guardDomain {
+            if (error as NSError).code == Guard.changed.rawValue {
+                return Refusal(path: path, reason: .changedSinceScan)
+            }
             return Refusal(path: path, reason: (error as NSError).code == Guard.unreadable.rawValue
                            ? .unreadable : .systemRefused)
         }
@@ -206,6 +247,16 @@ public enum HelmTrash {
                               },
                               trashing: (URL) throws -> Void = HelmTrash.moveToTrash)
         -> Result {
+        batch(allowed, targets: [:], outOfScope: outOfScope, sharedWith: sharedWith,
+              module: module, leaf: leaf, hasSystemExtension: hasSystemExtension,
+              ancestry: ancestry, trashing: trashing)
+    }
+
+    private static func batch(_ allowed: [String], targets: [String: RemovalTarget],
+                              outOfScope: [String], sharedWith: [String], module: String,
+                              leaf: Redact.Leaf, hasSystemExtension: (String) -> Bool,
+                              ancestry: (String) -> PathCanonical.AncestryIdentity?,
+                              trashing: (URL) throws -> Void) -> Result {
         // One phase for every deleting module, named per module, so a new one
         // cannot forget it. Scope form, so the interval closes on every way out.
         let phase = "\(module).trash"
@@ -217,6 +268,14 @@ public enum HelmTrash {
             var removed: [String] = []
             var refused = outOfScope.map { Refusal(path: $0, reason: .outOfScope) }
             var freed = 0
+
+            func refuse(_ path: String, _ reason: TrashFailure.Reason, parentChanged: Bool = false) {
+                refused.append(Refusal(path: path, reason: reason))
+                let label = Redact.path(path, leaf: leaf)
+                HelmLog.shared.warn(module, parentChanged
+                    ? "refused: ancestor changed since the gate: \(label)"
+                    : "trash refused \(label): \(reason.rawValue)")
+            }
 
             for path in outOfScope {
                 HelmLog.shared.warn(module,
@@ -245,15 +304,44 @@ public enum HelmTrash {
             let ordered = allowed
                 .map(PathCanonical.withoutTrailingSeparators)
                 .filter { seenPaths.insert($0).inserted }
+                .filter { path in
+                    guard PathCanonical.safeSpelling(path) else {
+                        refuse(path, .outOfScope)
+                        return false
+                    }
+                    return true
+                }
                 .sorted { $0.count < $1.count }
 
             // The reference read, taken before any walk weighs the batch: the walk is
             // the window an attacker widens, so it has to sit inside the brackets, not
             // straddle them.
+            let approvedItems = ordered.map(look)
             let approvedAncestry = ordered.map(ancestry)
+            var movedNames: [String: PathCanonical.FileIdentity] = [:]
 
             for (index, path) in ordered.enumerated() {
-                let url = URL(fileURLWithPath: path)
+                let target = targets[path]
+                let name = target?.name ?? path
+                if let moved = movedNames[name] {
+                    if target?.item == moved, look(path) == .nothing {
+                        removed.append(path)
+                    } else {
+                        refuse(path, .changedSinceScan)
+                    }
+                    continue
+                }
+                if let target, let reason = mismatch(target) {
+                    if reason == .missing, target.item != nil,
+                       removed.contains(where: { path.hasPrefix($0 + "/") }) {
+                        removed.append(path)
+                    } else {
+                        refuse(path, reason, parentChanged: reason == .changedSinceScan
+                               && ancestry(path) != approvedAncestry[index])
+                    }
+                    continue
+                }
+                let url = URL(fileURLWithPath: name)
                 // Weighed against a slate of this path's own, folded into the
                 // batch's ledger only where the path really goes. Weighing
                 // writes, and it happens before the recheck, which must stay
@@ -271,13 +359,34 @@ public enum HelmTrash {
                 // a redirection. A parent that appeared where the reference saw
                 // none, or moved to another object, differs from the reference.
                 if let now = ancestry(path), now != approvedAncestry[index] {
-                    refused.append(Refusal(path: path, reason: .changedSinceScan))
-                    HelmLog.shared.warn(module,
-                        "refused: ancestor changed since the gate: \(Redact.path(path, leaf: leaf))")
+                    refuse(path, .changedSinceScan, parentChanged: true)
+                    continue
+                }
+                if let target, let reason = mismatch(target) {
+                    refuse(path, reason)
+                    continue
+                }
+                if target == nil, case .item = approvedItems[index], look(path) == .nothing,
+                   removed.contains(where: { path.hasPrefix($0 + "/") }) {
+                    removed.append(path)
+                    continue
+                }
+                let expected: PathCanonical.FileIdentity?
+                switch approvedItems[index] {
+                case .item(let identity): expected = identity
+                case .nothing:
+                    guard look(path) == .nothing else {
+                        refuse(path, .changedSinceScan)
+                        continue
+                    }
+                    expected = nil
+                case .unreadable:
+                    refuse(path, .unreadable)
                     continue
                 }
                 do {
-                    try moveChecked(path) { try trashing(url) }
+                    try moveChecked(name, expecting: target?.item ?? expected) { try trashing(url) }
+                    movedNames[name] = target?.item
                     removed.append(path)
                     // The one place the batch's ledger grows: what it has charged
                     // is exactly what it has taken.
