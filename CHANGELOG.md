@@ -10,6 +10,26 @@ only once it has no known problems left.
 
 ## [Unreleased]
 
+### Changed
+
+- The About page shows a channel badge only for Beta and Dev builds. The update channel remains a separate choice.
+
+### Fixed
+
+- Finishing an unchanged screenshot still copies it, and sharing still opens the picker. Neither action rewrites the saved file.
+- The screenshot editor waits for text blurring to finish before sharing or saving and keeps your edits if delivery fails.
+- Helm rechecks files before moving them to the Trash, including duplicates replaced after comparison.
+- Background scans count only the space a folder gained and discard incomplete directory listings.
+- Keep Awake distinguishes a desktop UPS from a laptop battery and keeps a text countdown visible during VPN activity.
+- Commands that time out no longer keep waiting for a launch slot or a process that closed its output.
+- The updater can read download checksums in release notes with Windows line endings.
+
+### Security
+
+- VPN rules check the application signature before trusting its identity.
+
+## 0.12.0 — 2026-12-12
+
 ### Added
 
 - Launchpad can open from its own Dock icon.
