@@ -46,7 +46,8 @@ enum PanelRig {
                                      naming: { .english }, locations: ScreenshotsLocations(home: home, desktop: home))
         let controller = CaptureController(store: store, session: session,
                                            presentOverlay: { overlay in held.overlays += 1; held.overlay = overlay; return overlay.build() },
-                                           presentBar: { bar in held.bars += 1; presentBar(bar) }, tick: tick)
+                                           presentBar: { bar in held.bars += 1; presentBar(bar) },
+                                           toast: ShotToast(windowed: false), tick: tick)
         let rig = Rig(controller: controller, screen: screen, disk: disk, held: held, display: try XCTUnwrap(base.first?.id))
         test.addTeardownBlock { @MainActor in rig.controller.cancel() }
         return rig
