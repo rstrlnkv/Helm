@@ -10,6 +10,8 @@ only once it has no known problems left.
 
 ## [Unreleased]
 
+## 0.12.1 — 2026-12-13
+
 ### Changed
 
 - The About page shows a channel badge only for Beta and Dev builds. The update channel remains a separate choice.
