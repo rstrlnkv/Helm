@@ -7,7 +7,16 @@
 # § Signing and grants), but if one ever syncs it, a bundle copied back in
 # carries com.apple.FinderInfo, which invalidates the signature. Never package
 # a copy from build/.
-APP_DIR="${TMPDIR:-/tmp}/helm-package/Helm.app"
+OUTPUT_DIR="$REPO_ROOT/build"
+STAGE_DIR="${TMPDIR:-/tmp}/helm-package"
+if [[ -n ${HELM_RELEASE_REGISTER+x}${HELM_RELEASE_REQUEST+x} ]]; then
+  [[ ${HELM_RELEASE_REQUEST:-} =~ ^bid1-[1-9][0-9]*-[A-Za-z0-9._-]+$ && ${#HELM_RELEASE_REQUEST} -le 100 ]] || {
+    echo 'Expected the original release request.' >&2; exit 1; }
+  STAGE_DIR="$STAGE_DIR-$HELM_RELEASE_REQUEST"
+  python3 "$SCRIPT_DIR/release-stage.py" "$STAGE_DIR" "$HELM_RELEASE_REQUEST" || exit 1
+  OUTPUT_DIR="$STAGE_DIR"
+fi
+APP_DIR="$STAGE_DIR/Helm.app"
 [ -d "$APP_DIR" ] || { echo "signed Helm.app not found — run Scripts/package-app.sh first" >&2; exit 1; }
 codesign --verify --deep --strict "$APP_DIR" || {
   echo "the staged bundle does not verify — do not ship it" >&2; exit 1; }

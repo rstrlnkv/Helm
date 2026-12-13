@@ -17,7 +17,16 @@ bundle*, so the tree's copy and a shipped bundle's copy disagree by design.
 For distribution, set `HELM_RELEASE_REGISTER` to the authorized private Git remote and
 `HELM_RELEASE_REQUEST` to a new unique build request ID. Use a fresh checkout, a private
 temporary directory, the intended `HELM_CHANNEL` and `HELM_SIGN_IDENTITY=-`. Supplying
-both register inputs authorizes a reservation push. Never use release inputs for local tests.
+both register inputs initiates a reservation push. Use the issued `bid1-ITERATION-NONCE`
+request unchanged for the build and both packagers. Use one clean checkout per
+candidate with a private temporary directory. The reserved staging path is
+`$TMPDIR/helm-package-$HELM_RELEASE_REQUEST`. Both archives use the original
+`Helm-X.Y.Z.zip` and `Helm-X.Y.Z.dmg` filenames inside that directory.
+Keep the directory private until the downloads have been checked. The local
+`release.json` receipt binds the request, source, version, number, channel
+and signed tree. It detects staging mistakes and cannot authorize publication.
+Test this handoff with `python3 Scripts/test-release-stage.py`. Run `bash Scripts/test-dev-isolation.sh` to verify
+that the local Dev wrapper rejects inherited release inputs before packaging.
 The register branch `release-registry` contains `helm/reservations.jsonl` for `com.helm.app`.
 Start with a verified floor. Protect the branch from history changes and restrict writers.
 Reconcile all prior assignments before each run. The allocator consumes the larger of the
@@ -87,8 +96,8 @@ from `[Unreleased]`; only a stable release gets a new dated changelog section.
 `Scripts/package-app.sh` builds with
 `swift build -c release --product HelmApp --explicit-target-dependency-import-check error` and the same for
 `HelmLaunchpadHelper`, one line each (SwiftPM honours only the last of two `--product` flags;
-`ReleaseBuildsTheProductTests` and `TheBoundariesTheBuildCannotHoldTests` refuse such a line), assembles and signs in `$TMPDIR/helm-package`, and leaves a copy in `build/` for
-inspection. Only the signed copy under `$TMPDIR` is installed: it is the bundle the
+`ReleaseBuildsTheProductTests` and `TheBoundariesTheBuildCannotHoldTests` refuse such a line), assembles and signs in the request-specific stage described above.
+Local builds without a reservation use `$TMPDIR/helm-package` and leave a copy in `build/` for inspection. Only the signed copy under `$TMPDIR` is installed: it is the bundle the
 script signed and verified, while `.build/` holds an unsigned one with no usable
 identity at all. `Scripts/make-dmg.sh` and
 `Scripts/make-zip.sh` package that signed bundle and refuse one that does not verify

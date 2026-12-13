@@ -219,6 +219,9 @@ if [ "$IS_SHALLOW" != "false" ]; then
   echo "!! Build number: \`git rev-parse --is-shallow-repository\` did not answer exactly \"false\" for $REPO_ROOT. Refusing rather than trusting \`git rev-list --count HEAD\` against a history this could not confirm is complete." >&2
   exit 1
 fi
+if [[ -n ${HELM_RELEASE_REGISTER+x}${HELM_RELEASE_REQUEST+x} ]]; then
+  RELEASE_SOURCE="$(git --no-replace-objects rev-parse --verify HEAD)"
+fi
 BUILD_NO="$(git -C "$REPO_ROOT" "$GIT_DIR_ARG" --no-replace-objects -c core.commitGraph=false rev-list --count HEAD 2>"$GIT_ERR_FILE")" || {
   echo "!! Build number: \`git -C $REPO_ROOT rev-list --count HEAD\` failed for $REPO_ROOT. Refusing rather than shipping build 1 below whatever is already out. git said: $(cat "$GIT_ERR_FILE")" >&2
   exit 1
@@ -274,11 +277,23 @@ SHORT_VERSION="$(
   echo "!! Version: CFBundleShortVersionString in $APP_INFO_PLIST must be a string in MAJOR.MINOR.PATCH form, without leading zeros or suffixes." >&2
   exit 1
 }
+# Only release requests share a known path across the packaging commands.
+STAGE_DIR="${TMPDIR:-/tmp}/helm-package"
+if [[ ${HELM_LOCAL_DEV:-} == 1 ]]; then
+  [[ $CHANNEL == DEV && -z ${HELM_RELEASE_REGISTER+x}${HELM_RELEASE_REQUEST+x} ]] || {
+    echo 'Local Dev cannot consume release inputs.' >&2; exit 1; }
+  BUILD_DIR="$STAGE_DIR/work"
+fi
 # A distribution consumes a single reservation, even when compilation fails.
 if [ -n "${HELM_RELEASE_REGISTER+x}${HELM_RELEASE_REQUEST+x}" ]; then
   : "${HELM_RELEASE_REGISTER:?Missing release register}" "${HELM_RELEASE_REQUEST:?Missing release request}"
+  [[ $HELM_RELEASE_REQUEST =~ ^bid1-[1-9][0-9]*-[A-Za-z0-9._-]+$ && ${#HELM_RELEASE_REQUEST} -le 100 ]] || {
+    echo 'Invalid release request. Use the allocated request unchanged.' >&2; exit 1; }
+  STAGE_DIR="$STAGE_DIR-$HELM_RELEASE_REQUEST"
+  mkdir -m 700 "$STAGE_DIR" || { echo 'Release stage already exists or is inaccessible.' >&2; exit 1; }
+  BUILD_DIR="$STAGE_DIR/work"
   BUILD_NO="$(python3 "$SCRIPT_DIR/release-number.py" "$HELM_RELEASE_REGISTER" \
-    "$HELM_RELEASE_REQUEST" "$SHORT_VERSION" "$CHANNEL" "$BUILD_NO")"
+    "$HELM_RELEASE_REQUEST" "$SHORT_VERSION" "$CHANNEL" "$BUILD_NO" --expected-source "$RELEASE_SOURCE")"
   [[ "$BUILD_NO" =~ ^[1-9][0-9]*$ ]] || exit 1
   echo "==> Build number: $BUILD_NO"
 fi
@@ -291,7 +306,6 @@ fi
 # here succeeds or fails by luck — and an unsigned bundle has no cdhash for TCC
 # to hang Full Disk Access on, which is why the permission kept coming loose.
 # TMPDIR (/var/folders/…) is not synced, so the seal survives there.
-STAGE_DIR="${TMPDIR:-/tmp}/helm-package"
 APP_DIR="$STAGE_DIR/$APP_NAME"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
@@ -405,6 +419,12 @@ else
   SIGN_IDENTITY="$(bash "$SCRIPT_DIR/signing-identity.sh" --resolve)"
   echo "==> Signing with \"$SIGN_NAME\" ($SIGN_IDENTITY)"
 fi
+if [[ -n ${HELM_RELEASE_REQUEST:-} ]]; then
+  CURRENT_SOURCE=$(git --no-replace-objects rev-parse --verify HEAD)
+  CHANGES=$(git --no-replace-objects status --porcelain)
+  [[ $CURRENT_SOURCE == "$RELEASE_SOURCE" && -z $CHANGES ]] || {
+    echo 'Source changed after reservation. Refusing to sign.' >&2; exit 1; }
+fi
 xattr -cr "$APP_DIR"
 # The helper first, then the bundle that holds it.
 codesign --force --timestamp=none --sign "$SIGN_IDENTITY" "$HELPER_DIR"
@@ -413,7 +433,15 @@ codesign --force --deep --timestamp=none --sign "$SIGN_IDENTITY" "$APP_DIR"
 # reported success for months while producing a bundle codesign rejects.
 codesign --verify --deep --strict "$APP_DIR"
 echo "==> Signature verified"
+if [[ -n ${HELM_RELEASE_REQUEST:-} ]]; then
+  python3 "$SCRIPT_DIR/release-stage.py" "$STAGE_DIR" "$HELM_RELEASE_REQUEST" --seal "$RELEASE_SOURCE" "$BUILD_NO" "$SHORT_VERSION" "$CHANNEL"
+  echo "Reserved signed app: $APP_DIR"
+  exit 0
+fi
 
+if [[ ${HELM_LOCAL_DEV:-} == 1 ]]; then
+  exit 0
+fi
 # A copy in the repo for convenience only. It cannot be verified or installed
 # from — a file provider, if one syncs the checkout, re-stamps its root as it lands.
 ditto "$APP_DIR" "$BUILD_DIR/$APP_NAME"
