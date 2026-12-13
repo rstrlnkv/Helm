@@ -15,7 +15,7 @@ def git(*args, cwd=None):
     return subprocess.check_output(['git', *args], cwd=cwd, text=True).strip()
 
 
-def allocate(remote, request, version, channel, count):
+def allocate(remote, request, version, channel, count, expected_source=None):
     if not remote.startswith('https://') and not Path(remote).is_absolute():
         raise ValueError('Expected an HTTPS remote or an absolute fixture path')
     if not re.fullmatch(r'[A-Za-z0-9._-]{1,100}', request) or count < 1:
@@ -25,6 +25,8 @@ def allocate(remote, request, version, channel, count):
     if git('status', '--porcelain') or git('rev-parse', '--is-shallow-repository') != 'false':
         raise ValueError('A clean complete release checkout is required')
     source = git('rev-parse', 'HEAD')
+    if expected_source is not None and source != expected_source:
+        raise ValueError('Source changed before reservation')
     if int(git('--no-replace-objects', 'rev-list', '--count', 'HEAD')) != count:
         raise ValueError('Source history changed')
     for _ in range(5):
@@ -82,6 +84,7 @@ if __name__ == '__main__':
     parser.add_argument('version')
     parser.add_argument('channel', choices=['DEV', 'BETA', 'STABLE'])
     parser.add_argument('count', type=int)
+    parser.add_argument('--expected-source')
     args = parser.parse_args()
     try:
         print(allocate(**vars(args)))

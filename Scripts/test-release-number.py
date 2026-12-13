@@ -27,10 +27,11 @@ with tempfile.TemporaryDirectory() as work:
     git('commit', '-qm', 'Fixture')
     git('push', '-q', remote, 'release-registry')
 
-    def start(request, channel, count='1'):
-        return subprocess.Popen([sys.executable, str(script), remote, request, '0.12.0', channel, count],
+    def start(request, channel, count='1', *extra):
+        return subprocess.Popen([sys.executable, str(script), remote, request, '0.12.0', channel, count, *extra],
                                 stdout=subprocess.PIPE, text=True)
 
+    assert start('a', 'DEV', '1', '--expected-source', 'a' * 40).wait() != 0
     jobs = [start('a', 'DEV'), start('b', 'BETA')]
     numbers = sorted(int(job.communicate()[0]) for job in jobs)
     assert numbers == [2192, 2193] and all(job.returncode == 0 for job in jobs)

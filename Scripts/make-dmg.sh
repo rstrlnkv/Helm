@@ -2,22 +2,22 @@
 set -euo pipefail
 
 # Builds a distributable .dmg from the signed Helm.app that Scripts/package-app.sh
-# stages in $TMPDIR/helm-package. Run package-app.sh first.
+# stages under $TMPDIR. Run package-app.sh first.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
 source "$SCRIPT_DIR/staged-bundle.sh"
-DMG="$REPO_ROOT/build/Helm-$VERSION.dmg"
+DMG="$OUTPUT_DIR/Helm-$VERSION.dmg"
 echo "==> Channel: $(/usr/libexec/PlistBuddy -c 'Print :HelmChannel' "$APP_DIR/Contents/Info.plist" 2>/dev/null || echo 'none (bundle predates the key)')"
 # Outside the checkout, for the same reason package-app.sh signs there: a
 # bundle that passes through a provider-synced folder comes out carrying
 # com.apple.FinderInfo, and the dmg would ship a bundle codesign rejects.
-STAGE="${TMPDIR:-/tmp}/helm-dmg-stage"
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/helm-dmg-stage.XXXXXXXX")
 
 echo "==> Staging"
-rm -rf "$STAGE" "$DMG"
-mkdir -p "$STAGE"
+trap 'rm -rf -- "$STAGE"' EXIT
+rm -f -- "$DMG"
 # ditto, not cp -R: it carries the signature and adds nothing of its own.
 ditto "$APP_DIR" "$STAGE/Helm.app"
 # The seal must still be intact in what actually gets packed. dmgbuild adds the
@@ -51,7 +51,7 @@ swift "$SCRIPT_DIR/design/make-dmg-background.swift" \
 # Python, which Homebrew marks externally managed, and which is not this
 # project's to install into. build/ is git-ignored, so a fresh clone pays for
 # the environment once.
-TOOLS="$REPO_ROOT/build/dmg-tools"
+TOOLS="$OUTPUT_DIR/dmg-tools"
 # **The tool is asked to RUN, not to exist.** A venv records the absolute path of
 # its interpreter, so moving the repository leaves `bin/dmgbuild` executable and
 # broken at once: `[ -x ... ]` said yes, and the build died on
@@ -76,8 +76,10 @@ export HELM_APP="$STAGE/Helm.app"
 export HELM_BACKGROUND="$BACKGROUND"
 export HELM_VOLUME_ICON="$APP_DIR/Contents/Resources/Helm.icns"
 "$TOOLS/bin/dmgbuild" -s "$SCRIPT_DIR/dmg-settings.py" "Helm $VERSION" "$DMG" >/dev/null
-rm -rf "$STAGE"
 
+if [[ -n ${HELM_RELEASE_REQUEST:-} ]]; then
+  python3 "$SCRIPT_DIR/release-stage.py" "$STAGE_DIR" "$HELM_RELEASE_REQUEST"
+fi
 echo "==> Done"
 ls -lh "$DMG"
 echo "sha256 $(basename "$DMG") $(/usr/bin/shasum -a 256 "$DMG" | cut -d" " -f1)"

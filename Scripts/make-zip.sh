@@ -2,14 +2,14 @@
 set -euo pipefail
 
 # Builds a distributable .zip of the signed Helm.app that Scripts/package-app.sh
-# stages in $TMPDIR/helm-package, for the in-app updater (self-downloaded zips
+# stages under $TMPDIR, for the in-app updater (self-downloaded zips
 # carry no com.apple.quarantine, so no Gatekeeper prompt). Run package-app.sh first.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
 source "$SCRIPT_DIR/staged-bundle.sh"
-ZIP="$REPO_ROOT/build/Helm-$VERSION.zip"
+ZIP="$OUTPUT_DIR/Helm-$VERSION.zip"
 echo "==> Channel: $(/usr/libexec/PlistBuddy -c 'Print :HelmChannel' "$APP_DIR/Contents/Info.plist" 2>/dev/null || echo 'none (bundle predates the key)')"
 
 echo "==> Zipping $ZIP"
@@ -18,6 +18,9 @@ rm -f "$ZIP"
 # the ad-hoc code signature + extended attributes.
 /usr/bin/ditto -c -k --keepParent "$APP_DIR" "$ZIP"
 
+if [[ -n ${HELM_RELEASE_REQUEST:-} ]]; then
+  python3 "$SCRIPT_DIR/release-stage.py" "$STAGE_DIR" "$HELM_RELEASE_REQUEST"
+fi
 echo "==> Done"
 ls -lh "$ZIP"
 

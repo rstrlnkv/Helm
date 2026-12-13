@@ -29,7 +29,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
-STAGE="${TMPDIR:-/tmp}/helm-package"
+if [[ -n ${HELM_RELEASE_REGISTER+x}${HELM_RELEASE_REQUEST+x} ]]; then
+  echo "Helm Dev refuses inherited release inputs. Unset HELM_RELEASE_REGISTER and HELM_RELEASE_REQUEST." >&2
+  exit 1
+fi
+TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/helm-dev.XXXXXXXX")
+export TMPDIR
+trap 'rm -rf -- "$TMPDIR"' EXIT
+STAGE="$TMPDIR/helm-package"
 SRC="$STAGE/Helm.app"
 DEV="$STAGE/Helm Dev.app"
 INSTALLED="/Applications/Helm Dev.app"
@@ -45,7 +52,7 @@ for arg in "$@"; do
 done
 
 # Helm Dev says DEV whatever branch this checkout is on.
-HELM_CHANNEL=DEV bash "$SCRIPT_DIR/package-app.sh"
+HELM_LOCAL_DEV=1 HELM_CHANNEL=DEV bash "$SCRIPT_DIR/package-app.sh"
 
 echo "==> Rewriting the bundle as Helm Dev"
 bash "$SCRIPT_DIR/rewrite-as-dev.sh" "$SRC" "$DEV"
