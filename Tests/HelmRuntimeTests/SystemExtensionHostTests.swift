@@ -7,6 +7,24 @@ import XCTest
 /// two kinds of line that are not extensions.
 final class SystemExtensionHostTests: XCTestCase {
 
+    func testAnUnansweredListNeverClearsTheInstalledHosts() {
+        let timedOut = SystemExtensionCLI.listing { path, arguments, timeout in
+            XCTAssertEqual(path, "/usr/bin/systemextensionsctl")
+            XCTAssertEqual(arguments, ["list"])
+            XCTAssertEqual(timeout, 5)
+            return .init(status: HelmProcess.timedOutStatus, output: self.listing)
+        }
+        XCTAssertNil(timedOut)
+        XCTAssertNil(SystemExtensionCLI.listing { _, _, _ in .init(status: 1, output: "") })
+        XCTAssertEqual(SystemExtensionCLI.listing { _, _, _ in .init(status: 0, output: "") }, "")
+        let brokenID = listing.replacingOccurrences(of: "com.example", with: "com.ex\u{FFFD}mple")
+        XCTAssertNotEqual(brokenID, listing)
+        XCTAssertNil(SystemExtensionCLI.listing { _, _, _ in .init(status: 0, output: brokenID) })
+        let brokenName = listing.replacingOccurrences(of: "Tool Helper", with: "T\u{FFFD}ol Helper")
+        XCTAssertNotEqual(brokenName, listing)
+        XCTAssertEqual(SystemExtensionCLI.listing { _, _, _ in .init(status: 0, output: brokenName) }, brokenName)
+    }
+
     /// Real output shape: a `---` section marker, the column header, one enabled
     /// row and one row that is present but switched off.
     private let listing = """

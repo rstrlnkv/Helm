@@ -6,8 +6,11 @@ public struct StatusAppearance: Equatable, Sendable {
     /// user's global shape; set by a module that wants a distinct active-state icon.
     public var iconStyle: String?
     /// 0…1 remaining fraction of a timed session; the host draws the ring as a
-    /// countdown arc. nil = no timer running.
+    /// countdown arc. nil = no arc.
     public var timerProgress: Double?
+    /// Deadline of a visible countdown, including a text-only one. A
+    /// connection name in the same title slot has no such deadline.
+    public var countdownUntil: Date?
     /// Short text shown next to the icon (e.g. a countdown). nil = icon only.
     public var title: String?
     /// Spin the ring until this moment. nil = still.
@@ -26,11 +29,12 @@ public struct StatusAppearance: Equatable, Sendable {
     /// tint, ever, for the same reason.
     public var spinTintToken: String?
     public init(tintToken: String? = nil, iconStyle: String? = nil,
-                timerProgress: Double? = nil, title: String? = nil,
+                timerProgress: Double? = nil, countdownUntil: Date? = nil, title: String? = nil,
                 spinUntil: Date? = nil, spinTintToken: String? = nil) {
         self.tintToken = tintToken
         self.iconStyle = iconStyle
         self.timerProgress = timerProgress
+        self.countdownUntil = countdownUntil
         self.title = title
         self.spinUntil = spinUntil
         self.spinTintToken = spinTintToken
