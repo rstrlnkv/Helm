@@ -83,7 +83,11 @@ public enum ScanRoot {
         // Asked of the descent gate rather than spelled out again, so the two
         // cannot disagree about the list. The home itself is not refused by it:
         // the home is a legitimate root.
-        guard !refusesDescentInHome(into: path) else { return nil }
+        // A stored root can start inside a library, below the point where
+        // the walk would normally refuse to descend into it.
+        guard !refusesDescentInHome(into: path),
+              !(path as NSString).pathComponents.contains(where: refusesDescent(into:))
+        else { return nil }
 
         // Existence and directory-ness are part of the answer: a root that is
         // not there produces an empty walk, and an empty walk reported as a

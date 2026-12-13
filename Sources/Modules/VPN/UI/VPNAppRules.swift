@@ -30,12 +30,23 @@ extension VPNSettingsPage {
     /// page's order nor the tunnel that is up, so a default would be a coin
     /// flip. The button lives in one card's popover, so the answer is that card.
     func pickApp(into vpnName: String) {
-        let picked = AppPicker.chooseApps().map {
-            (bundleID: $0.bundleID, identity: CodeIdentity.of(bundleAt: $0.url))
+        guard appCheck == nil else { return }
+        let selection = AppPicker.chooseApps()
+        guard !selection.isEmpty else { return }
+        let original = rules
+        appCheck = Task { @MainActor in
+            let checked = await offTheCooperativePool {
+                selection.map { (bundleID: $0.bundleID, identity: CodeIdentity.of(bundleAt: $0.url)) }
+            }
+            guard !Task.isCancelled else { return }
+            appCheck = nil
+            guard !vm.closed else { return }
+            // A change or removal made during validation takes precedence.
+            let picked = checked.filter { original[$0.bundleID] == rules[$0.bundleID] }
+            let updated = VPNRules.adopting(picked, into: rules, defaultVPN: vpnName)
+            guard updated != rules else { return }
+            rules = updated
+            persist()
         }
-        let updated = VPNRules.adopting(picked, into: rules, defaultVPN: vpnName)
-        guard updated != rules else { return }
-        rules = updated
-        persist()
     }
 }

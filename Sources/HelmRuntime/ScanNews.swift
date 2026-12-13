@@ -22,9 +22,9 @@ public enum ScanNews {
     /// import and which this target sits below; the sentence is written by
     /// whoever draws it, from these.
     public struct Finding: Equatable, Sendable {
-        /// How many items appeared since the previous scan.
+        /// Paths that are new or have grown since the previous scan.
         public let count: Int
-        /// What they weigh together — the appeared list's own total.
+        /// Only the additional bytes at those paths.
         public let bytes: Int
 
         public init(count: Int, bytes: Int) {
@@ -48,8 +48,26 @@ public enum ScanNews {
     /// `ScanCoordinator`, so everything read back is about work nobody watched.
     public static func finding(in change: ScanChange, floor: Int = floorBytes) -> Finding? {
         guard change.hadPrevious else { return nil }
-        let bytes = change.appearedBytes
-        guard bytes >= floor else { return nil }
-        return Finding(count: change.appeared.count, bytes: bytes)
+        // A resize is both a departure and an arrival. For repeated paths
+        // compare the largest readings so row order cannot change the notice.
+        var sizes: [String: (before: Int, after: Int)] = [:]
+        for item in change.appeared {
+            let size = max(sizes[item.path]?.after ?? 0, item.bytes)
+            sizes[item.path] = (0, size)
+        }
+        for list in [change.went, change.stayed] {
+            for item in list {
+                guard let size = sizes[item.path], item.bytes > size.before else { continue }
+                sizes[item.path] = (item.bytes, size.after)
+            }
+        }
+        var count = 0
+        var bytes = 0
+        for (before, after) in sizes.values where after > before {
+            count += 1
+            bytes = bytes.saturatingAdding(after - before)
+        }
+        guard count > 0, bytes >= floor else { return nil }
+        return Finding(count: count, bytes: bytes)
     }
 }

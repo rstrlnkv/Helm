@@ -17,6 +17,20 @@ final class ScanRootSymlinkTests: XCTestCase {
 
     private var made: [URL] = []
 
+    func testAnUnattendedRootCannotStartInsideAnApplicationLibrary() throws {
+        let parent = try directoryInHome()
+        let folder = parent.appendingPathComponent("Collection.PHOTOSLIBRARY")
+        let child = folder.appendingPathComponent("Originals")
+        let ordinary = parent.appendingPathComponent("Collection.photoslibrary.old")
+        for directory in [child, ordinary] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        XCTAssertNotNil(ScanRoot.resolve(ordinary.path))
+        XCTAssertNil(ScanRoot.resolve(folder.path))
+        XCTAssertNil(ScanRoot.resolve(child.path))
+        XCTAssertNil(ScanRoot.resolve(try linkInHome(to: child.path)))
+    }
+
     override func tearDown() {
         for url in made.reversed() { try? FileManager.default.removeItem(at: url) }
         made = []

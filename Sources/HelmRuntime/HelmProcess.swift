@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import HelmLaunch
 
@@ -49,8 +50,7 @@ public enum HelmProcess {
     ///
     /// A semaphore rather than a queue of work: `runData` already blocks its own
     /// thread for the life of the child, so waiting for a slot is the same kind
-    /// of wait. It cannot deadlock on itself: a thread holding a slot is inside
-    /// `readDataToEndOfFile`, not running code that could ask for a second one.
+    /// of wait. A thread holding a slot runs no caller code.
     private static let slots = DispatchSemaphore(value: launchCeiling)
     private static let live = LiveLaunches()
 
@@ -77,8 +77,9 @@ public enum HelmProcess {
     public static let maxArguments = 4096
 
     /// A run with no `timeout` waits for the tool as long as it takes. With one,
-    /// a tool that has not closed its output by then is terminated (TERM, then
-    /// KILL after a two-second grace for tools that trap it) and the result is
+    /// the queue, output and exit share one deadline. A late tool and its
+    /// verified process group receive TERM and, after a two-second grace,
+    /// KILL if still running. The result is
     /// `timedOutStatus` with no output. Without one, a hung `brew` waiting on
     /// another brew's lock parks the calling thread for the life of the process.
     @discardableResult
@@ -87,7 +88,7 @@ public enum HelmProcess {
                            env: [String: String]? = nil,
                            timeout: TimeInterval? = nil) -> Result {
         let r = runData(path, arguments, env: env, deadline: timeout)
-        return Result(status: r.status, output: String(data: r.output, encoding: .utf8) ?? "")
+        return Result(status: r.status, output: String(decoding: r.output, as: UTF8.self))
     }
 
     /// The bytes themselves, for a caller whose parser wants `Data`: a JSON
@@ -116,6 +117,19 @@ public enum HelmProcess {
                                 env: [String: String]?,
                                 deadline: TimeInterval?,
                                 standardError: StandardError = .discarded) -> (status: Int32, output: Data) {
+        // Take a slot before opening a pipe. A request that expires in
+        // the queue must never start the tool.
+        if let deadline, !deadline.isFinite || deadline <= 0 { return (timedOutStatus, Data()) }
+        let cutoff = deadline.map { seconds in
+            seconds >= Double(Int.max) / 1e9 ? DispatchTime.distantFuture : .now() + seconds
+        }
+        guard slots.wait(timeout: cutoff ?? .distantFuture) == .success else {
+            return (timedOutStatus, Data())
+        }
+        live.entered()
+        var releaseOnReturn = true
+        defer { if releaseOnReturn { releaseSlot() } }
+
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
@@ -127,51 +141,106 @@ public enum HelmProcess {
 
         let out = Pipe()
         process.standardOutput = out
-        // Discarded unless merged into the same, read pipe: see the doc comment above.
         process.standardError = standardError == .merged ? out : FileHandle.nullDevice
-
         let finished = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in finished.signal() }
 
-        // The slot is taken around the whole run and given back on every way
-        // out, the failed launch below included.
-        slots.wait()
-        live.entered()
-        defer { live.left(); slots.signal() }
-
+        if let cutoff, DispatchTime.now() >= cutoff { return (timedOutStatus, Data()) }
         guard start(process, path: path) else { return (-1, Data()) }
-
-        guard let deadline else {
-            // Read first. This returns when the child closes stdout, which is
-            // what makes the wait below immediate rather than a poll.
-            let data = out.fileHandleForReading.readDataToEndOfFile()
+        let reader = out.fileHandleForReading
+        guard let cutoff else {
+            let data = reader.readDataToEndOfFile()
             finished.wait()
             return (process.terminationStatus, data)
         }
 
-        // Bounded: the read happens on a helper thread so this one can stop
-        // waiting for it. The same read-then-wait order as above — EOF first,
-        // immediate wait after.
-        let box = DataBox()
-        let readDone = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .userInitiated).async {
-            box.set(out.fileHandleForReading.readDataToEndOfFile())
-            readDone.signal()
+        // Foundation starts a tool in its own group on macOS. Confirm this
+        // while the leader is alive, before an inherited writer can outlive it.
+        let pid = process.processIdentifier
+        let ownsGroup = pid > 1 && pid != getpgrp() && getpgid(pid) == pid
+        var output = Data()
+        let closed = drain(reader, until: cutoff, into: &output)
+        if closed, finished.wait(timeout: cutoff) == .success {
+            return (process.terminationStatus, output)
         }
-        if readDone.wait(timeout: .now() + deadline) == .timedOut {
-            process.terminate()
-            // A tool that traps TERM to clean up gets its grace; one that
-            // ignores it does not get to keep the machine.
-            if readDone.wait(timeout: .now() + 2) == .timedOut {
-                kill(process.processIdentifier, SIGKILL)
+
+        func ownsLiveGroup() -> Bool {
+            guard ownsGroup else { return false }
+            // After reaping the leader, a new process with the same number
+            // means the group we started has gone. A group can still exist
+            // without a leader while one of its original children runs.
+            let group = getpgid(pid)
+            if group == -1 { return errno == ESRCH && killpg(pid, 0) == 0 }
+            return group == pid && process.isRunning
+        }
+
+        func stop(_ signal: Int32) {
+            guard ownsGroup else {
+                if signal == SIGTERM, process.isRunning { process.terminate() }
+                return
             }
-            // The helper thread unblocks when the dead child's pipe closes; a
-            // grandchild still holding the write end can delay that, which
-            // parks the helper, not this caller.
-            return (timedOutStatus, Data())
+            if ownsLiveGroup() { killpg(pid, signal) }
         }
-        finished.wait()
-        return (process.terminationStatus, box.take())
+
+        // Waiting for EOF and the leader is insufficient when a worker
+        // closes its own stdout. Only a timed-out run with remaining group
+        // members pays for this wait.
+        func waitForWorkers(until limit: DispatchTime) {
+            while DispatchTime.now() < limit, ownsLiveGroup() {
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+        }
+
+        stop(SIGTERM)
+        let grace = DispatchTime.now() + 2
+        let drained = closed || drain(reader, until: grace, into: &output, discard: true)
+        var reaped = finished.wait(timeout: grace) == .success
+        if drained && reaped { waitForWorkers(until: grace) }
+        if !drained || !reaped || ownsLiveGroup() {
+            stop(SIGKILL)
+            let settle = DispatchTime.now() + .milliseconds(200)
+            if !drained { _ = drain(reader, until: settle, into: &output, discard: true) }
+            if !reaped { reaped = finished.wait(timeout: settle) == .success }
+            if reaped { waitForWorkers(until: settle) }
+        }
+        if !reaped {
+            // A delayed termination handler still owns the slot. Neither a
+            // detached pipe writer nor its output can park a reader thread.
+            releaseOnReturn = false
+            DispatchQueue.global(qos: .utility).async {
+                finished.wait()
+                releaseSlot()
+            }
+        }
+        return (timedOutStatus, Data())
+    }
+
+    private static func releaseSlot() {
+        live.left()
+        slots.signal()
+    }
+
+    /// The caller is the only reader. A readable pipe returns whatever is
+    /// available, even when it is less than one buffer. Waiting with poll
+    /// lets us stop reading if a detached descendant keeps a writer open.
+    private static func drain(_ reader: FileHandle, until cutoff: DispatchTime,
+                              into output: inout Data, discard: Bool = false) -> Bool {
+        var pipe = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < cutoff.uptimeNanoseconds else { return false }
+            let remaining = cutoff.uptimeNanoseconds - now
+            let millis = Int32(clamping: (remaining - 1) / 1_000_000 + 1)
+            let ready = poll(&pipe, 1, millis)
+            if ready == 0 || (ready < 0 && errno == EINTR) { continue }
+            guard ready > 0, pipe.revents & Int16(POLLIN | POLLHUP) != 0 else { return false }
+            let count = buffer.withUnsafeMutableBytes { Darwin.read(pipe.fd, $0.baseAddress, $0.count) }
+            if count == 0 { return true }
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else { return false }
+            if !discard { output.append(buffer, count: count) }
+        }
     }
 
     /// **Starting the child, through the one door that cannot kill the app.**
@@ -218,11 +287,4 @@ public enum HelmProcess {
         }
     }
 
-    /// Carries the read bytes from the helper thread to whoever reports them.
-    private final class DataBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var data = Data()
-        func set(_ d: Data) { lock.lock(); data = d; lock.unlock() }
-        func take() -> Data { lock.lock(); defer { lock.unlock() }; return data }
-    }
 }

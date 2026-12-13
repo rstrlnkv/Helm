@@ -96,6 +96,9 @@ final class ARefusedRunKeepsTheFigureItHadTests: XCTestCase {
         await waitForState(news, "the second run is in flight",
                            until: { $0.tunnels.first?.measuring == true },
                            during: { engine.measureSpeed("routed") })
+        // The engine publishes measuring before it dispatches the blocking
+        // read. Wait for the port itself before checking its exact call count.
+        await waitUntilReached("the second request reached the speed port") { speed.askedFor.count >= 2 }
         XCTAssertEqual(speed.askedFor.count, 2,
                        "precondition: the second run was refused by the engine rather than "
                        + "reaching the port, so this says nothing about a refusal")

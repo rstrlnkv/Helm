@@ -10,7 +10,7 @@ public enum ReleaseDigest {
     /// exact on the file name — a digest for a different asset is not a digest
     /// for this one.
     public static func parse(notes: String, asset: String) -> String? {
-        for raw in notes.split(separator: "\n") {
+        for raw in notes.split(whereSeparator: \.isNewline) {
             let fields = raw.split(whereSeparator: \.isWhitespace).map(String.init)
             guard fields.count >= 3,
                   fields[0].lowercased() == "sha256",

@@ -54,12 +54,13 @@ final class TheLogDoesNotNameTheAppUnderOddInputsTests: XCTestCase {
     /// macOS's own half of the line in Russian, quoting the bundle by its file
     /// name: the sentence is not logged, so the name inside it cannot reach the
     /// log.
-    func testARussianRefusalQuotingTheNameIsRedacted() async {
-        let path = "/Applications/\(secret).app"
+    func testARussianRefusalQuotingTheNameIsRedacted() async throws {
+        let path = try refusalFixture("Applications/\(secret).app", in: scratchDirectory("refused-name"))
         let said = "Не удалось переместить объект «\(secret)» в Корзину, "
             + "так как у Вас нет разрешения на доступ к нему."
         let result = await engine(trash: SayingTrash(failing: [path: said])).trashPaths([path])
         XCTAssertEqual(result.failed, [path], "precondition: macOS refused the app")
+        XCTAssertEqual(result.failures.map(\.message), [said])
         // The sentence is not logged (it quotes names the redaction cannot find);
         // the code and Helm's own classification are what the line carries.
         XCTAssertTrue(logged.contains { $0.contains("NSCocoaErrorDomain 513, noPermission") },
@@ -75,26 +76,30 @@ final class TheLogDoesNotNameTheAppUnderOddInputsTests: XCTestCase {
     /// would be read as one (`com.acme` + `SecretTool`) and the product's name
     /// kept. `Caches/<id>`, `Application Support/<id>` and the group container
     /// `<team>.<id>` are the same shape (`LeftoverMatcher`).
-    func testALeftoverNamedByABundleIDIsRefusedWithoutTheProductsName() async {
+    func testALeftoverNamedByABundleIDIsRefusedWithoutTheProductsName() async throws {
+        let root = scratchDirectory("refused-containers")
         let id = "com.acme.\(secret)"
-        let paths = ["/Users/x/Library/Containers/\(id)",
-                     "/Users/x/Library/Caches/\(id)",
-                     "/Users/x/Library/Group Containers/ABCDE12345.\(id)"]
+        let paths = try ["Library/Containers/\(id)", "Library/Caches/\(id)",
+                         "Library/Group Containers/ABCDE12345.\(id)"]
+            .map { try refusalFixture($0, in: root) }
         let said = "“\(id)” couldn’t be moved to the trash because you don’t have "
             + "permission to access it."
-        let result = await engine(trash: SayingTrash(failing: Dictionary(uniqueKeysWithValues:
+        let result = await engine(home: root.path, trash: SayingTrash(failing: Dictionary(uniqueKeysWithValues:
             paths.map { ($0, said) }))).trashPaths(paths)
         XCTAssertEqual(Set(result.failed), Set(paths), "precondition: macOS refused all three")
+        XCTAssertEqual(result.failures.map(\.message), [said, said, said])
         assertLogged("trash refused ", without: [secret])
     }
 
     /// A leftover with an extension, for contrast: the stem is the whole id and
     /// is tagged.
-    func testALeftoverWithAnExtensionIsRefusedWithoutTheID() async {
+    func testALeftoverWithAnExtensionIsRefusedWithoutTheID() async throws {
+        let root = scratchDirectory("refused-preferences")
         let id = "com.acme.\(secret)"
-        let path = "/Users/x/Library/Preferences/\(id).plist"
-        let result = await engine(trash: FakeTrash(failing: [path])).trashPaths([path])
+        let path = try refusalFixture("Library/Preferences/\(id).plist", in: root)
+        let result = await engine(home: root.path, trash: FakeTrash(failing: [path])).trashPaths([path])
         XCTAssertEqual(result.failed, [path], "precondition: macOS refused it")
+        XCTAssertEqual(result.failures.map(\.message), ["denied"])
         assertLogged("trash refused ", without: [secret, "com.acme"])
     }
 
@@ -102,24 +107,26 @@ final class TheLogDoesNotNameTheAppUnderOddInputsTests: XCTestCase {
 
     /// macOS names a refused bundle by its display name, which redaction of the
     /// file's stem cannot find, so the line carries the error's domain and code.
-    func testARefusalQuotingTheDisplayNameDoesNotNameTheApp() async {
-        let path = "/Applications/\(secret).app"
+    func testARefusalQuotingTheDisplayNameDoesNotNameTheApp() async throws {
+        let path = try refusalFixture("Applications/\(secret).app", in: scratchDirectory("refused-title"))
         let shown = "Hidden Title \(secret.suffix(6))"
         let said = "“\(shown)” couldn’t be moved to the trash because you don’t have "
             + "permission to access it."
         let result = await engine(trash: SayingTrash(failing: [path: said])).trashPaths([path])
         XCTAssertEqual(result.failed, [path], "precondition: macOS refused the app")
+        XCTAssertEqual(result.failures.map(\.message), [said])
         assertLogged("trash refused ", without: [secret, shown])
     }
 
     /// A three-letter name (`Arc.app`) reaches the log in no form: the line never
     /// carries the system's sentence, so the name's length decides nothing.
-    func testAThreeLetterAppIsRefusedWithoutItsName() async {
-        let path = "/Applications/Qzx.app"
+    func testAThreeLetterAppIsRefusedWithoutItsName() async throws {
+        let path = try refusalFixture("Applications/Qzx.app", in: scratchDirectory("refused-short"))
         let said = "“Qzx” couldn’t be moved to the trash because you don’t have "
             + "permission to access it."
         let result = await engine(trash: SayingTrash(failing: [path: said])).trashPaths([path])
         XCTAssertEqual(result.failed, [path], "precondition: macOS refused the app")
+        XCTAssertEqual(result.failures.map(\.message), [said])
         assertLogged("trash refused ", without: ["Qzx"])
     }
 

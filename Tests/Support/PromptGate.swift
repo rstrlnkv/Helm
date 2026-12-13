@@ -28,13 +28,12 @@ public actor PromptGate {
 
     /// Waits until the prompt is actually up.
     ///
-    /// Bounded, because a red must fail rather than hang: with the channel not
-    /// wired the prompt never comes. The caller asserts that it arrived.
-    public func reached(within seconds: TimeInterval = 2) async {
-        let deadline = Date().addingTimeInterval(seconds)
-        while !arrived, Date() < deadline {
-            try? await Task.sleep(nanoseconds: 1_000_000)
-        }
+    /// Report a missing prompt at the caller. A timeout alone used to
+    /// let the remaining assertions pass without exercising the prompt.
+    public func reached(within seconds: TimeInterval = 2,
+                        file: StaticString = #filePath, line: UInt = #line) async {
+        await waitUntilReached("the simulated prompt", within: .seconds(seconds),
+                               file: file, line: line) { arrived }
     }
 
     /// The person answered. Everything waiting inside the prompt goes on.

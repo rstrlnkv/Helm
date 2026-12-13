@@ -38,6 +38,36 @@ final class TheModuleEndingMidCaptureTakesNothingTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(box.held.overlay).isOpen)
     }
 
+    func testDisplayChangeCancelsATimedPickBeforeAnotherFreeze() async throws {
+        let (box, gate, _) = try await counting()
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        XCTAssertFalse(box.controller.isBusy)
+        XCTAssertEqual(box.controller.bar.model.countdownLength, 0)
+        XCTAssertNotNil(box.controller.toast.model.refusal)
+        await gate.open()
+        await grace(0.1)
+        XCTAssertEqual(box.disk.written, 0)
+        XCTAssertEqual(box.screen.freezes, 1)
+        box.controller.cancel()
+    }
+
+    func testChangeDuringFreezeCannotCancelTheNextCapture() async throws {
+        let (box, gate) = try await heldFreeze()
+        box.controller.begin(.fullScreen)
+        await gate.reached()
+        XCTAssertTrue(box.controller.isBusy)
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        XCTAssertFalse(box.controller.isBusy)
+        box.controller.begin(.panel)
+        await gate.open()
+        await grace(0.1)
+        XCTAssertTrue(box.controller.isBusy, "a late completion closed the new panel")
+        XCTAssertEqual(box.disk.written, 0)
+        box.controller.cancel()
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        XCTAssertNil(box.controller.toast.model.content)
+    }
+
     // MARK: - The freeze that has not come back
 
     private func heldFreeze() async throws -> (PanelRig.Rig, PromptGate) {

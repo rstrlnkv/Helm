@@ -72,7 +72,7 @@ public struct SettingGuard: Sendable {
     /// memory.
     public func warmKey() async {
         let keys = self.keys
-        await Task.detached(priority: .userInitiated) { _ = keys.key() }.value
+        await offTheCooperativePool { _ = keys.key() }
     }
 
     /// The key a MAC is stored under, beside the value's own.

@@ -104,6 +104,11 @@ public struct WrittenShot: Sendable, Equatable {
     public let url: URL
     public let reading: ShotReading
 
+    /// A share picker can attach after the file at this name has changed.
+    public var stillAtOriginalPath: Bool {
+        ShotReplacement.verdict(stored: reading, now: FileShotWriter().reading(of: url)) == .same
+    }
+
     public init(url: URL, reading: ShotReading) {
         self.url = url
         self.reading = reading

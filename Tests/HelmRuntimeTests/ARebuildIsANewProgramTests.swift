@@ -55,6 +55,37 @@ final class ARebuildIsANewProgramTests: XCTestCase {
         return app
     }
 
+    func testAnInvalidSignatureDoesNotIdentifyAnApplication() throws {
+        let root = scratchDirectory("identity-validation")
+        let app = try bundle("Example", printing: "one", in: root)
+        let hash = try XCTUnwrap(CodeIdentity.cdhash(ofBundleAt: app))
+        let executable = app.appendingPathComponent("Contents/MacOS/Fake")
+        XCTAssertTrue(try XCTUnwrap(CodeIdentity.of(bundleAt: app)).isVerifiable)
+        XCTAssertEqual(check(app, isCode: hash), errSecSuccess)
+        let handle = try FileHandle(forWritingTo: executable)
+        try handle.seek(toOffset: UInt64("#!/bin/sh\necho ".utf8.count))
+        try handle.write(contentsOf: Data("two".utf8))
+        try handle.close()
+        XCTAssertNotEqual(check(app, isCode: hash), errSecSuccess)
+        XCTAssertNil(CodeIdentity.of(bundleAt: app))
+    }
+
+    func testAnExtendedScriptMustStillPassTheSystemCheck() throws {
+        let root = scratchDirectory("identity-append")
+        let app = try bundle("Example", printing: "one", in: root)
+        let hash = try XCTUnwrap(CodeIdentity.cdhash(ofBundleAt: app))
+        let strict = SecCSFlags(rawValue: kSecCSStrictValidate)
+        let executable = app.appendingPathComponent("Contents/MacOS/Fake")
+        XCTAssertTrue(try XCTUnwrap(CodeIdentity.of(bundleAt: app)).isVerifiable)
+        XCTAssertEqual(check(app, isCode: hash, flags: strict), errSecSuccess)
+        let handle = try FileHandle(forWritingTo: executable)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("\n# changed\n".utf8))
+        try handle.close()
+        XCTAssertNotEqual(check(app, isCode: hash, flags: strict), errSecSuccess)
+        XCTAssertNil(CodeIdentity.of(bundleAt: app))
+    }
+
     /// Version and build number are identical across the two bundles; the
     /// cdhash the audit reads is not.
     func testTwoBuildsOfOneVersionAreToldApart() throws {
@@ -125,7 +156,7 @@ final class ARebuildIsANewProgramTests: XCTestCase {
     }
 
     /// Ask macOS whether the code at a path is the code with that cdhash.
-    private func check(_ app: URL, isCode hash: String) -> OSStatus {
+    private func check(_ app: URL, isCode hash: String, flags: SecCSFlags = []) -> OSStatus {
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess,
               let code else { return errSecCSStaticCodeNotFound }
@@ -133,6 +164,6 @@ final class ARebuildIsANewProgramTests: XCTestCase {
         let made = SecRequirementCreateWithString("cdhash H\"\(hash)\"" as CFString,
                                                   [], &requirement)
         guard made == errSecSuccess, let requirement else { return made }
-        return SecStaticCodeCheckValidity(code, [], requirement)
+        return SecStaticCodeCheckValidity(code, flags, requirement)
     }
 }

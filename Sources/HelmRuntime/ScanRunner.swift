@@ -64,7 +64,10 @@ public enum ScanRunner {
         // A clock corrected backwards must not hand out idleness nobody earned;
         // negative elapsed time is discarded rather than trusted.
         let elapsed = max(0, now.timeIntervalSince(previous.readAt))
+        // An event between polls can leave the counter above its previous
+        // reading but below what uninterrupted idleness would have produced.
         let counterWasReset = systemIdle < previous.systemSeconds
+            || systemIdle + tolerance < previous.systemSeconds + elapsed
         let resetWasOurs: Bool = {
             guard counterWasReset, let nudge = lastOwnNudge else { return false }
             // When the counter was reset, in wall-clock terms.

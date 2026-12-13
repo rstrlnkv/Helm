@@ -208,11 +208,10 @@ struct RuleRunner: Sendable {
                        approved: PathCanonical.AncestryIdentity?) -> RuleOutcome {
         // Both gates must say yes: `WatchScope` that a rule may reach here,
         // `UserFileScope` that trashing it will not break the machine.
-        let (allowed, _) = UserFileScope.partition([path])
-        guard !allowed.isEmpty else { return .targetOutOfScope }
+        guard let target = UserFileScope.approve([path]).allowed.first else { return .targetOutOfScope }
         // The recheck of where the path leads is the entry's own, the last thing
         // before the move.
-        switch HelmTrash.removeOne(path, approved: approved, ancestry: ancestry, trashing: trashing) {
+        switch HelmTrash.removeOne(target, approved: approved, ancestry: ancestry, trashing: trashing) {
         case let .trashed(at):
             return .trashed(to: at?.path ?? "")
         case let .refused(refusal, said):

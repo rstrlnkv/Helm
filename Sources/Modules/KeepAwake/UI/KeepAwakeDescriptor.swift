@@ -161,6 +161,7 @@ enum KeepAwakeHotkey {
         return StatusAppearance(tintToken: tint,
                                 iconStyle: iconStyle,
                                 timerProgress: progress,
+                                countdownUntil: title == nil ? nil : vm.endDate,
                                 title: title)
     }
 }

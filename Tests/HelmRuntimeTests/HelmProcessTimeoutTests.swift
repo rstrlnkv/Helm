@@ -9,6 +9,53 @@ import HelmTestSupport
 /// into an answer: a named status, promptly.
 final class HelmProcessTimeoutTests: XCTestCase {
 
+    func testOutputLargerThanThePipeIsDrainedBeforeWaiting() {
+        let run = HelmProcess.runData("/bin/dd", ["if=/dev/zero", "bs=65536", "count=6"], timeout: 4)
+        XCTAssertEqual(run.status, 0)
+        XCTAssertEqual(run.output, Data(repeating: 0, count: 6 * 65536))
+    }
+
+    func testAnExpiredRequestDoesNotStartWriting() {
+        let file = scratchDirectory("process-expired").appendingPathComponent("started")
+        let run = HelmProcess.run("/usr/bin/touch", [file.path], timeout: 0)
+        XCTAssertEqual(run.status, HelmProcess.timedOutStatus)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testClosingOutputDoesNotCancelTheDeadline() {
+        let run = HelmProcess.run("/bin/sh", ["-c", "exec 1>&-; sleep 2"], timeout: 0.2)
+        XCTAssertEqual(run.status, HelmProcess.timedOutStatus)
+        XCTAssertEqual(run.output, "")
+    }
+
+    func testMalformedBytesKeepTheRestOfTheOutputAndExitStatus() {
+        let run = HelmProcess.run("/bin/sh", ["-c", "printf 'abc\\377def'; exit 7"], timeout: 3)
+        XCTAssertEqual(run.status, 7)
+        XCTAssertEqual(run.output, "abc\u{FFFD}def")
+    }
+
+    func testChildWithAnInheritedPipeCannotKeepWorkingAfterTimeout() async throws {
+        try await checkWorker(closingOutput: false)
+    }
+
+    func testClosingItsOwnOutputDoesNotExemptAWorkerFromTimeout() async throws {
+        try await checkWorker(closingOutput: true)
+    }
+
+    private func checkWorker(closingOutput: Bool) async throws {
+        let folder = scratchDirectory("process-descendant")
+        let ready = folder.appendingPathComponent("ready").path
+        let late = folder.appendingPathComponent("late").path
+        let close = closingOutput ? "exec 1>&-;" : ""
+        let command = #"(trap '' TERM; \#(close) echo yes > "$1"; sleep 3; echo late > "$2") & wait"#
+        let began = ContinuousClock.now
+        let result = HelmProcess.run("/bin/sh", ["-c", command, "test", ready, late], timeout: 0.3)
+        XCTAssertEqual(result.status, HelmProcess.timedOutStatus)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ready))
+        try await Task.sleep(until: began.advanced(by: .milliseconds(3800)), clock: .continuous)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: late))
+    }
+
     /// The failure being looked for is a hang; it must be reported, not waited
     /// on. `/bin/sleep` writes nothing and exits in 30 s — far past the suite's
     /// patience, well within the machine's.

@@ -170,18 +170,92 @@ final class TheEditOpensOnThePictureNotTheScreenTests: XCTestCase {
         XCTAssertFalse(s.controller.isBusy)
     }
 
-    /// Return with no mark at all is still a replacement, by the same picture.
-    func testDoneWithNoMarkReplacesWithTheSamePictureAndNoGround() async throws {
+    func testDoneWithNoMarkCopiesWithoutReplacingTheOriginal() async throws {
         let s = try scene()
         let original = try await take(s, width: 400, height: 300)
+        let before = try Data(contentsOf: original.url)
         let overlay = try await openEditor(s)
         await finish(s, overlay)
-        XCTAssertEqual(s.trash.moved, [original.url])
+        XCTAssertEqual(s.board.copies, 2)
+        XCTAssertEqual(s.trash.asked, [])
+        XCTAssertEqual(try Data(contentsOf: original.url), before)
+        XCTAssertEqual(FileShotWriter().reading(of: original.url), original.reading)
+        XCTAssertEqual(s.toast.model.editSource?.shot, original)
+        XCTAssertEqual(PileScene.names(s.desktop), [original.url.lastPathComponent])
         let file = try XCTUnwrap(image(original.url))
         XCTAssertEqual(file.width, 400)
         XCTAssertEqual(file.height, 300)
         XCTAssertTrue(isPicture(rgb(file, 0, 0)))
         XCTAssertTrue(isPicture(rgb(file, 399, 299)))
+    }
+
+    func testSaveAfterUndoKeepsTheOriginalAndDoesNotCopy() async throws {
+        let s = try scene()
+        let original = try await take(s)
+        let overlay = try await openEditor(s)
+        draw(overlay, on: s.display(of: overlay))
+        XCTAssertFalse(overlay.editedLayers.isEmpty)
+        overlay.perform(.undo)
+        XCTAssertTrue(overlay.editedLayers.isEmpty)
+        await finish(s, overlay, .save)
+        XCTAssertEqual(s.board.copies, 1)
+        XCTAssertTrue(s.trash.asked.isEmpty)
+        XCTAssertEqual(FileShotWriter().reading(of: original.url), original.reading)
+        XCTAssertEqual(s.toast.model.editSource?.shot, original)
+    }
+
+    func testShareAsksForTheUnchangedShotWithoutReplacingIt() async throws {
+        let s = try scene()
+        let original = try await take(s)
+        let overlay = try await openEditor(s)
+        await finish(s, overlay, .share)
+        XCTAssertTrue(s.toast.wantsShare, "the picker request waits for the windowless rig's anchor")
+        XCTAssertEqual(s.toast.shareItems()?.first as? URL, original.url)
+        XCTAssertTrue(s.trash.asked.isEmpty)
+        XCTAssertEqual(FileShotWriter().reading(of: original.url), original.reading)
+        XCTAssertEqual(PileScene.names(s.desktop), [original.url.lastPathComponent])
+        try Data("unrelated file".utf8).write(to: original.url, options: .atomic)
+        XCTAssertNil(s.toast.shareItems(), "the delayed picker must not share a different file")
+    }
+
+    func testRemovingTheShotWaitingForShareDoesNotShareItsNeighbour() async throws {
+        let s = try scene()
+        let neighbour = try await take(s)
+        _ = try await take(s)
+        let overlay = try await openEditor(s)
+        await finish(s, overlay, .share)
+        XCTAssertTrue(s.toast.wantsShare)
+        s.toast.remove(try XCTUnwrap(s.toast.model.current?.id))
+        XCTAssertEqual(s.toast.model.current?.file, neighbour.url)
+        XCTAssertFalse(s.toast.wantsShare)
+    }
+
+    private func assertRetainedMarks(_ image: CGImage, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(image.width, 1200, file: file, line: line)
+        XCTAssertEqual(image.height, 700, file: file, line: line)
+        XCTAssertTrue(isPicture(rgb(image, 0, 0)), file: file, line: line)
+        XCTAssertTrue((150..<280).contains { !isPicture(rgb(image, 480, $0), tolerance: 40) },
+                      "the retained picture lost the drawn rectangle", file: file, line: line)
+    }
+
+    func testARefusedCopyLeavesTheMarkedPictureAvailableForRetry() async throws {
+        let s = try scene()
+        let original = try await take(s)
+        let overlay = try await openEditor(s)
+        draw(overlay, on: s.display(of: overlay))
+        XCTAssertFalse(overlay.editedLayers.isEmpty)
+        s.board.accepts = false
+        await finish(s, overlay, .copy)
+        XCTAssertEqual(refusal(s)?.body, ScStr.refusal(.pasteboard))
+        s.toast.close()
+        let retained = try XCTUnwrap(s.toast.model.editSource?.held)
+        assertRetainedMarks(retained)
+        XCTAssertNil(s.toast.model.editSource?.shot)
+        XCTAssertEqual(FileShotWriter().reading(of: original.url), original.reading)
+        XCTAssertTrue(s.trash.asked.isEmpty)
+        s.board.accepts = true
+        s.toast.model.copy()
+        await waitUntil("the retained edit copied") { s.board.copies == 2 }
     }
 
     /// ⌘C on an edit copies it and replaces nothing, and the thumbnail it leaves is a copy's: the picture held, no file.
@@ -221,6 +295,25 @@ final class TheEditOpensOnThePictureNotTheScreenTests: XCTestCase {
     }
 
     // MARK: Escape
+
+    func testDisconnectDuringEditingKeepsTheMarksWithoutExportingTheShot() async throws {
+        let s = try scene()
+        let original = try await take(s)
+        let overlay = try await openEditor(s)
+        draw(overlay, on: s.display(of: overlay))
+        XCTAssertFalse(overlay.editedLayers.isEmpty)
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        await waitUntil("the interrupted edit ended") { !s.controller.isBusy }
+        XCTAssertFalse(overlay.isOpen)
+        XCTAssertNotNil(refusal(s))
+        s.toast.close()
+        let retained = try XCTUnwrap(s.toast.model.editSource?.held)
+        assertRetainedMarks(retained)
+        XCTAssertEqual(s.board.copies, 1)
+        XCTAssertEqual(s.trash.asked, [])
+        XCTAssertEqual(FileShotWriter().reading(of: original.url), original.reading)
+        XCTAssertEqual(PileScene.names(s.desktop), [original.url.lastPathComponent])
+    }
 
     func testEscapeLeavesTheFileTheThumbnailGoneAndTheControllerFree() async throws {
         let s = try scene()
@@ -406,6 +499,7 @@ final class TheEditOpensOnThePictureNotTheScreenTests: XCTestCase {
         let s = try scene()
         let original = try await take(s, width: 400, height: 300)
         let overlay = try await openEditor(s)
+        draw(overlay, on: s.display(of: overlay))
         emptyVolatileRegions()
         await finish(s, overlay)
         XCTAssertEqual(s.trash.moved, [original.url])
@@ -416,6 +510,7 @@ final class TheEditOpensOnThePictureNotTheScreenTests: XCTestCase {
         let s = try scene()
         let original = try await take(s, width: 400, height: 300)
         let overlay = try await openEditor(s)
+        draw(overlay, on: s.display(of: overlay))
         s.trash.failure = NSError(domain: NSCocoaErrorDomain, code: 513)
         await finish(s, overlay)
         let said = try XCTUnwrap(refusal(s))
@@ -458,6 +553,7 @@ final class TheEditOpensOnThePictureNotTheScreenTests: XCTestCase {
         let s = try scene()
         let original = try await take(s, width: 400, height: 300)
         let overlay = try await openEditor(s)
+        draw(overlay, on: s.display(of: overlay))
         s.trash.hold()
         overlay.perform(.exit(.confirm))
         await waitUntil("the move to the Trash was reached") { !s.trash.asked.isEmpty }
@@ -503,6 +599,7 @@ final class TheEditOpensOnThePictureNotTheScreenTests: XCTestCase {
         await grace(0.1)
         XCTAssertEqual(s.box.count, 1, "two editors opened")
         let overlay = try XCTUnwrap(s.box.overlay)
+        draw(overlay, on: s.display(of: overlay))
         await finish(s, overlay)
         XCTAssertEqual(s.trash.moved, [original.url], "one replacement")
         XCTAssertEqual(PileScene.names(s.desktop), [original.url.lastPathComponent])
@@ -617,6 +714,7 @@ final class TheEditOpensOnThePictureNotTheScreenTests: XCTestCase {
         let s = try scene()
         let original = try await take(s, width: 400, height: 300)
         let overlay = try await openEditor(s)
+        draw(overlay, on: s.display(of: overlay))
         s.trash.after = { url in try? Data("squatter".utf8).write(to: url) }
         await finish(s, overlay, .save)
         guard case .picture(_, let caption, _)? = s.toast.model.content else { return XCTFail("\(String(describing: s.toast.model.content))") }

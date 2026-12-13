@@ -45,10 +45,10 @@ public enum Redact {
                             home: String = NSHomeDirectory()) -> String {
         let shown = self.path(path, home: home)
         guard leaf == .softwareName, shown.contains("/") else { return shown }
-        let stem = softwareStem(path)
+        let name = (path as NSString).lastPathComponent
+        let ext = knownExtension(of: name, at: path)
+        let stem = ext.isEmpty ? name : String(name.dropLast(ext.count + 1))
         guard !stem.isEmpty else { return shown }
-        let name = (shown as NSString).lastPathComponent
-        let ext = knownExtension(of: name)
         return ((shown as NSString).deletingLastPathComponent as NSString)
             .appendingPathComponent(app(stem) + (ext.isEmpty ? "" : "." + ext))
     }
@@ -61,19 +61,22 @@ public enum Redact {
     /// the suffixes the app-cleanup modules meet count. A list rather than
     /// `UTType`, because an installed app can register its own product name as
     /// an extension on *this* Mac, and the redaction would fail open there.
-    /// **Known defect:** a bundle id that happens to end in one of these words
-    /// (`com.acme.log`) is read as a name plus an extension and wears two tags, and
-    /// several ids of one vendor can share the vendor's tag.
-    private static func softwareStem(_ path: String) -> String {
-        let leaf = (path as NSString).lastPathComponent
-        let ext = knownExtension(of: leaf)
-        return ext.isEmpty ? leaf : String(leaf.dropLast(ext.count + 1))
-    }
-
-    /// The extension of a leaf as spelled, or empty when it is not one of the known.
-    private static func knownExtension(of leaf: String) -> String {
+    /// Direct children of these Library folders are named for the software.
+    /// The final word of com.acme.log belongs to the id. HTTPStorages can
+    /// also hold a cookie file beside the directory bearing the same id.
+    private static func knownExtension(of leaf: String, at path: String) -> String {
         let ext = (leaf as NSString).pathExtension
-        return knownExtensions.contains(ext.lowercased()) ? ext : ""
+        guard knownExtensions.contains(ext.lowercased()) else { return "" }
+        let folder = (path as NSString).deletingLastPathComponent as NSString
+        if (folder.deletingLastPathComponent as NSString).lastPathComponent == "Library" {
+            switch folder.lastPathComponent {
+            case "Application Support", "Caches", "Containers", "Group Containers",
+                 "Logs", "WebKit", "Application Scripts": return ""
+            case "HTTPStorages" where ext.lowercased() != "binarycookies": return ""
+            default: break
+            }
+        }
+        return ext
     }
 
     private static let knownExtensions: Set<String> = [

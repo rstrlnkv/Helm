@@ -180,6 +180,7 @@ extension CaptureOverlay {
     /// lose, and with layers a second press, whenever it comes; a selected object is let go of first, and that press asks nothing. A drag in
     /// progress is not an edit and leaves at once.
     func escapeAsked() {
+        dropPendingExit()
         textPlate = nil
         // An open input takes this press and nothing else: it places a non-empty text and drops an empty one, and the
         // rule below starts with the next press.

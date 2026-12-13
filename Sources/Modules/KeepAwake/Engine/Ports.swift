@@ -45,7 +45,7 @@ public protocol PowerInfoPort: AnyObject {
 }
 
 /// Whether this Mac has a lid at all — a fact about the hardware, asked at each
-/// use. `MacHardware.hasLid` (a battery is present) in production; a port so a
+/// use. `MacHardware.hasLid` (an internal battery is present) in production; a port so a
 /// Mac with no lid can be stood up in a test. Not a reading that can fail: the
 /// system answer is a plain yes or no, so there is no third state to name.
 public protocol LidInfoPort: AnyObject {

@@ -24,8 +24,11 @@ asks where a read nobody is watching may begin and how far it may descend. The d
 of `WatchScope` and `ScanRoot` say what the others cannot answer.
 
 Paths reach `RemovableScope` and `UserFileScope` through
-`Sources/HelmRuntime/PathCanonical.swift`, which resolves symlinked ancestors and leaves
-the leaf alone, so a stale alias is trashed rather than chased. `ScanRoot` uses its
+`Sources/HelmRuntime/PathCanonical.swift`. The gates reject relative paths and
+special root namespaces, then ask the filesystem to resolve the parent before
+collapsing dot segments. The leaf stays a directory entry, so removing a
+symlink leaves its destination untouched. A preview of a missing candidate
+can still show which scope it belongs to. `ScanRoot` uses its
 `resolvingWholePath`, which resolves the leaf too, because it reads what the path points
 at rather than removing the name (`PathCanonical.swift` says why). `WatchScope` canonicalises on its own, resolving the
 whole path, leaf included, as far as it exists. `PathCanonical.ancestryIdentity(of:)` returns the device and inode of the directory the resolved parent chain leads to, which
@@ -41,8 +44,9 @@ reads as a permissions problem and is a question put to the wrong gate.
 
 A walk asks a directory's *name* and never its contents: reading a directory to decide
 whether to read it is itself the Photos consent prompt (`ScanRoot.refusesDescent`). The
-gate is asked of every directory a walk meets and not of the root alone
-(`Sources/Modules/Duplicates/Engine/DuplicateScanner.swift`). A walk's paths are compared
+gate is asked of every directory a walk meets. An unattended scan also checks
+each component of its resolved root before it starts. A failed bulk read
+marks the directory as denied even if earlier batches succeeded. A walk's paths are compared
 against a root with `/private` stripped from both sides, because the enumerator resolves
 the root's own symlinks on the way out; a gate comparing raw strings matches nothing and
 fails open, silently, so such a gate is tested with paths that exist on disk. A scan that
