@@ -51,6 +51,7 @@ final class AnEmptyFilterAlternativeIsRefusedBeforeSwiftRunsTests: XCTestCase {
         try """
             #!/bin/bash
             { echo CALL; printf '<%s>\\n' "$@"; } >> "$STUB_RECORD"
+            if [ -f "$STUB_RECORD.output" ]; then cat "$STUB_RECORD.output"; fi
             exit 0
             """.write(to: stub, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
@@ -187,6 +188,40 @@ final class AnEmptyFilterAlternativeIsRefusedBeforeSwiftRunsTests: XCTestCase {
             XCTAssertEqual(outcome.calls.first,
                            ["test", "--explicit-target-dependency-import-check", "error"] + row,
                            "\(spelled): swift did not receive the arguments it was given")
+        }
+    }
+
+    func testOnlyCompletedCasesCanEarnAPassingVerdict() throws {
+        try requireTheStubToBeWhatRunsAsSwift()
+        let run = "Test Case '-[Example.FooTests testOne]' "
+        let start = run + "started.\n"
+        let passed = start + run + "passed (0.001 seconds).\n"
+        let skipped = start + run + "skipped (0.001 seconds).\n"
+        let second = passed.replacingOccurrences(of: "testOne", with: "testTwo")
+        let cases: [(String, [String], String, String)] = [
+            ("", [], "FAIL", "unknown"),
+            ("Build complete!\n", [], "FAIL", "0"),
+            (start, [], "FAIL", "0"),
+            (start + run + "failed (0.001 seconds).\n", [], "FAIL", "0"),
+            (passed + run + "passed (0.001 seconds).\n", [], "FAIL", "0"),
+            (start + second, [], "FAIL", "0"),
+            (skipped, ["--filter", "FooTests"], "SKIPPED", "1"),
+            (skipped + second, [], "PASS", "1"),
+            (passed, ["--filter", "FooTests"], "PASS", "0"),
+            (passed, ["--filter", "ooTests"], "FAIL", "0"),
+            (passed, ["--filter", ".*ooTests"], "PASS", "0"),
+            (skipped + "Executed 2 tests, with 1 test skipped and 1 failure (0 unexpected)\n", [], "FAIL", "1"),
+            ("[1/1] Testing Example.FooTests/testOne\n", ["--parallel"], "PASS", "unknown")
+        ]
+        let output = URL(fileURLWithPath: record.path + ".output")
+        for (log, args, verdict, count) in cases {
+            try log.write(to: output, atomically: true, encoding: .utf8)
+            let result = try runner(args)
+            let last = try XCTUnwrap(result.stdout.split(separator: "\n").last)
+            XCTAssertEqual(result.calls.count, 1)
+            XCTAssertEqual(result.status, verdict == "PASS" ? 0 : 1, "\(log) \(last)")
+            XCTAssertTrue(last.hasPrefix("==> \(verdict) ("), "\(log) \(last)")
+            XCTAssertTrue(last.contains(" skipped=\(count) "), "\(log) \(last)")
         }
     }
 }

@@ -34,6 +34,7 @@ extension CaptureOverlay {
     /// The released area becomes the editor's: a new area starts a fresh set of
     /// layers, and the tool picked so far stays picked.
     func startEditing(display: DisplayID, rect: CGRect) {
+        cancelReading()
         drag = nil
         preselected = nil
         spaceHeld = false
@@ -137,6 +138,7 @@ extension CaptureOverlay {
             // Crop is a mode: it puts the eraser and the chosen tool down (the store is not asked, so the next capture opens on the tool
             // it did), and the pop-over of a tool with them. Choosing it again is Esc's: the area back.
             guard !isRepeat else { return }
+            dropPendingExit()
             if !dropCrop(&current) {
                 crop = current.rect
                 current.tool = nil
@@ -196,11 +198,16 @@ extension CaptureOverlay {
             // Return (and Done, which sends the same) takes the crop and leaves the editor open on the new area: the strip is
             // brought inside it, and no step is recorded, as for any reshape of the area.
             guard !isRepeat else { return }
+            dropPendingExit()
             crop = nil
             ruler?.keep(within: current.rect)
         case .exit(let how)?:
-            guard !isRepeat else { return }
+            guard !isRepeat, pendingExit == nil else { return }
             popover = nil
+            if let reading, reading.ask == .blur {
+                waitForBlur(how, serial: reading.serial)
+                return
+            }
             // An exit that is no Return delivers the area as the screen shows it, a pending crop included.
             crop = nil
             // What the screen shows is what is delivered: a stroke still under the
@@ -255,12 +262,26 @@ extension CaptureOverlay {
         render()
     }
 
+    private func waitForBlur(_ how: EditorExit, serial: Int) {
+        let timeout = blurExitTimeout
+        pendingExit = (how, Task { [weak self] in
+            do { try await Task.sleep(for: timeout) } catch { return }
+            guard let self, !Task.isCancelled, self.reading?.serial == serial else { return }
+            self.cancelReading()
+            self.textPlate = ScStr.textUnreadable
+            self.render()
+        })
+    }
+
     private func answered(_ answer: CaptureSession.AreaReading, serial: Int) {
         guard let held = reading, held.serial == serial, !held.task.isCancelled, var current = edit,
               current.display == held.display, current.rect == held.rect else { return }
         reading = nil
+        let exit = pendingExit?.how
+        dropPendingExit()
         switch answer {
-        case .cancelled: break
+        case .cancelled:
+            if exit != nil { textPlate = ScStr.textUnreadable }
         case .failed: textPlate = ScStr.textUnreadable
         case .read(let lines, let source):
             switch held.ask {
@@ -272,10 +293,16 @@ extension CaptureOverlay {
                 case .refused: textPlate = ScStr.textUnreadable
                 }
             case .blur:
+                // A stroke in progress would otherwise prevent insertion of the blurs.
+                if exit != nil { current.layers.end() }
                 let finds = PersonalFinds.finds(in: lines, source: source, under: current.layers.layers)
                 let added = current.layers.insert(blurs: finds)
                 edit = current
                 textPlate = added == 0 ? ScStr.nothingBlurred : ScStr.blurred(added)
+                if let exit, added == finds.count, added < PersonalFinds.limit {
+                    perform(.exit(exit))
+                    return
+                }
             }
         }
         render()

@@ -130,7 +130,7 @@ import Module_Screenshots_Engine
         case .noPermission: title = ScStr.noPermissionTitle
         // A shot that was taken and could not be opened or replaced: «not taken» would be untrue of it.
         case .notEditable, .notReplaced, .fileGone, .filesGone: title = ScStr.thumbnailLabel
-        case .captureFailed, .displayGone, .windowGone, .write, .pasteboard, .encoding: title = ScStr.failedTitle
+        case .captureFailed, .displayGone, .displayChanged, .windowGone, .write, .pasteboard, .encoding: title = ScStr.failedTitle
         }
         return .refusal(title: title, body: ScStr.refusal(reason), offersSettings: permission)
     }
@@ -161,6 +161,9 @@ import Module_Screenshots_Engine
     /// One shot leaves the list. The row closes up; with one shot left it is the single shot again, and with none
     /// the window goes.
     func remove(_ id: ShotToastModel.Shot.ID) {
+        // The picker is requested for the newest shot. Removing that shot
+        // before the anchor appears cannot transfer its request to another.
+        if model.shots.last?.id == id { wantsShare = false }
         withAnimation(HelmMotion.interface) { model.remove(id) }
         if pending == id { pending = nil }
         switch model.shots.count {

@@ -106,7 +106,8 @@ public final class HomebrewEngine: ModuleEngine, @unchecked Sendable {
     private let updateBeforeChecking: UpdateBeforeChecking
 
     private let lock = NSLock()
-    private var busy = false
+    private var operation: HelmActivity.Token?
+    private var busy: Bool { operation != nil }
     /// Started by `activate()`, cancelled by `deactivate()`, not left to
     /// `deinit`: a module switched off mid-fetch must stop reaching the network.
     /// What the task may capture is spelled out in `activate()`.
@@ -218,6 +219,7 @@ public final class HomebrewEngine: ModuleEngine, @unchecked Sendable {
         toolsWait = nil
         lock.unlock()
         _ = wait
+        if let operation { HelmActivity.end(operation) }
         // An engine dropped in the tools wait (no child, a weak tick) would
         // keep the process-wide gate shut for good. Owner-checked: a no-op
         // when this engine holds nothing.
@@ -699,10 +701,9 @@ public final class HomebrewEngine: ModuleEngine, @unchecked Sendable {
     private func beginBusy(installingBrew: Bool = false) -> Bool {
         lock.lock(); defer { lock.unlock() }
         if busy || off || !gate.take(self) { return false }
-        busy = true
+        operation = HelmActivity.begin(Self.operationPhase)
         stopRequested = false
         installing = installingBrew
-        HelmActivity.begin(Self.operationPhase)
         return true
     }
     /// Names why `beginBusy` said no: a module that is off, or an operation
@@ -717,9 +718,14 @@ public final class HomebrewEngine: ModuleEngine, @unchecked Sendable {
         news.say(.busy, slot: HomebrewSlot.opLog.rawValue)
     }
     private func endBusy() {
-        lock.lock(); busy = false; installing = false; current = nil; lock.unlock()
+        lock.lock()
+        let completed = operation
+        operation = nil
+        installing = false
+        current = nil
+        lock.unlock()
         gate.release(self)
-        HelmActivity.end(Self.operationPhase)
+        if let completed { HelmActivity.end(completed) }
         HelmLog.shared.memory("homebrew.operation")
     }
 

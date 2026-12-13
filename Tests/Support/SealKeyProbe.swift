@@ -22,6 +22,7 @@ public final class SealKeyProbe: SealKeyPort, @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
     private var mainThread = false
+    private var onTask = false
     private var material: Data?
     private let gate: DispatchSemaphore?
     private let fixedFirstUse: Bool?
@@ -55,16 +56,19 @@ public final class SealKeyProbe: SealKeyPort, @unchecked Sendable {
 
     /// Whether any of those asks came from the main thread.
     public var wasAskedOnTheMainThread: Bool { lock.withLock { mainThread } }
+    public var wasAskedInATask: Bool { lock.withLock { onTask } }
 
     public func key() -> SealKey? {
         // Read before the gate, so a caller blocked here has already told us
         // which thread it is.
         let onMain = Thread.isMainThread
+        let inTask = withUnsafeCurrentTask { $0 != nil }
         entered.signal()
         gate?.wait()
         return lock.withLock {
             count += 1
             mainThread = mainThread || onMain
+            onTask = onTask || inTask
             if let material { return SealKey(material: material, firstUse: fixedFirstUse ?? false) }
             let made = Data(repeating: 0x5A, count: 32)
             material = made

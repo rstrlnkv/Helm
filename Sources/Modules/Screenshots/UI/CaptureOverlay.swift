@@ -48,7 +48,6 @@ struct EditorTextTools {
     let freeze: Freeze
     private var onFinish: ((OverlayResult) -> Void)?
     var panels: [DisplayID: (panel: OverlayPanel, view: OverlayView)] = [:]
-    private var screenObserver: NSObjectProtocol?
 
     var mode: Mode { didSet { render() } }
     var drag: (display: DisplayID, drag: SelectionDrag)?
@@ -152,6 +151,21 @@ struct EditorTextTools {
     var reading: (serial: Int, ask: TextAsk, task: Task<Void, Never>, display: DisplayID, rect: CGRect)?
     var readingsBegun = 0
     enum TextAsk { case copy, blur }
+    // Only the first exit is pending. It belongs to this editor and selection.
+    var pendingExit: (how: EditorExit, timeout: Task<Void, Never>)?
+    var blurExitTimeout: Duration = .seconds(10)
+
+    func dropPendingExit() {
+        pendingExit?.timeout.cancel()
+        pendingExit = nil
+    }
+
+    func cancelReading() {
+        dropPendingExit()
+        reading?.task.cancel()
+        reading = nil
+    }
+
     /// What the last finished reading says, on the plate by the palette; until the next input, which sets it nil. The plates' order, first
     /// that applies: the Esc question that is still asked, this. An answer that comes while the question is asked waits behind it.
     var textPlate: String?
@@ -222,14 +236,6 @@ struct EditorTextTools {
         // while it is still there — would stay live under a capture.
         guard !panels.isEmpty, panels.count == NSScreen.screens.count else { close(); return false }
 
-        // A display added or taken away while the overlay is open: the frames
-        // are of a desk that no longer exists, so the capture ends.
-        screenObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.finish(.cancelled) }
-        }
-
         // The pointer where it already is, so the coordinates plate is there at once.
         let mouse = NSEvent.mouseLocation
         for (id, entry) in panels where entry.panel.frame.contains(mouse) {
@@ -255,8 +261,7 @@ struct EditorTextTools {
     func close() {
         openedMenu?.cancelTrackingWithoutAnimation()
         openedMenu = nil
-        reading?.task.cancel()
-        reading = nil
+        cancelReading()
         onFinish = nil
         edit = nil
         popover = nil
@@ -264,8 +269,6 @@ struct EditorTextTools {
         colourPanel.close()
         typing = nil
         leaving = false
-        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
-        screenObserver = nil
         for entry in panels.values {
             entry.panel.orderOut(nil)
             entry.panel.contentView = nil

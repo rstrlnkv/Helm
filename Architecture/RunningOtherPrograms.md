@@ -14,6 +14,15 @@ device where nobody parses it, never an undrained `Pipe`; `launchCeiling` bounds
 tools `run` and `runData` have out at once, and a caller that asks for more gets a queue;
 a launch through `start` (the streamed runs and the updater) takes no slot. The reason for the ceiling is the doc comment of `launchCeiling`.
 
+A timed run uses one deadline for admission, output and exit. It drains the pipe
+before waiting for the status, even if a writer closes stdout long before it exits.
+At timeout Helm sends TERM to the verified process group and allows two seconds
+for clean-up before KILL. A process that established its own group is outside
+that reach. A delayed termination handler keeps the slot until the tool exits.
+Malformed UTF-8 bytes produce replacement characters in text results. For a
+binary parser `runData` preserves the exact bytes. An unreadable extension ID
+makes the entire extension query unavailable to the removal checks.
+
 Output that gets *streamed* is a different port and keeps stderr on purpose, merged
 onto the one pipe (`stream` in `Sources/Modules/Homebrew/Engine/SystemPorts.swift`) — a
 console shows what the tool says. Output that gets *parsed* carries no diagnostics, except `brew doctor`, whose whole answer is on standard error: `runCapturingDiagnostics` asks `HelmProcess.runData` for `standardError: .merged` and so takes a launch slot and a deadline like any query (its doc comment holds the measurement). The

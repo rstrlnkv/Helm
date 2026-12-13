@@ -96,8 +96,8 @@ public final class DiskEngine: ModuleEngine, BackgroundScanning, @unchecked Send
         // Registered for the whole scan, cancellation included. `begin` +
         // `defer` rather than `HelmActivity.phase`, whose closure would wrap
         // the `await` below; the `defer` makes it a scope.
-        HelmActivity.begin("disk.scan")
-        defer { HelmActivity.end("disk.scan") }
+        let phase = HelmActivity.begin("disk.scan")
+        defer { HelmActivity.end(phase) }
         let started = Date()
 
         let counter = OSAllocatedUnfairLock(initialState: 0)
@@ -159,12 +159,12 @@ public final class DiskEngine: ModuleEngine, BackgroundScanning, @unchecked Send
         await offTheCooperativePool {
             // Refused, not dropped: a path the gate rejects goes in the failed
             // list, or the page would announce it freed.
-            // `UserFileScope.partition` has the same *shape* as
-            // `RemovableScope.partition` and answers a different question:
+            // `UserFileScope.approve` has the same *shape* as
+            // `RemovableScope.approve` and answers a different question:
             // what belongs to the user, not to an application. The two are not
             // interchangeable (Architecture/TheGates.md § The gates).
-            let (allowed, refused) = UserFileScope.partition(Array(Set(paths)))
-            return HelmTrash.remove(allowed: allowed, outOfScope: refused,
+            let (allowed, refused) = UserFileScope.approve(Array(Set(paths)))
+            return HelmTrash.remove(approved: allowed, outOfScope: refused,
                                     module: Self.moduleID, trashing: self.trashing)
         }
     }

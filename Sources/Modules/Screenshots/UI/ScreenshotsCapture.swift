@@ -18,7 +18,11 @@ import Module_Screenshots_Engine
     private var flashing: CaptureOverlay?
     /// One flag for the bar, its countdown and the overlay: they are one
     /// capture in three stages, and a second press at any of them is dropped.
-    private var busy = false
+    private var busy = false {
+        didSet { if !busy { stopWatchingDisplays() } }
+    }
+    private var displayObserver: NSObjectProtocol?
+    private var openEdit: ShotEdit?
     /// The press in flight, held so `cancel` can reach it: the screen's countdown and its freeze, the one long wait,
     /// and the module's switch can be turned inside either.
     private var pressTask: Task<Void, Never>?
@@ -57,7 +61,7 @@ import Module_Screenshots_Engine
         self.bar = CapturePanel(store: store)
         self.session = session
         bar.model.capture = { [weak self] mode in self?.capture(from: mode) }
-        bar.model.cancel = { [weak self] in self?.cancel() }
+        bar.model.cancel = { [weak self] in self?.cancelCapture() }
         bar.model.modeChosen = { [weak self] in self?.pick(in: $0) }
         toast.model.edit = { [weak self] in self?.editFromThumbnail() }
         toast.model.copy = { [weak self] in self?.copyFromThumbnail() }
@@ -67,9 +71,54 @@ import Module_Screenshots_Engine
     /// Whether a press is in progress at any stage. A test waits on it.
     var isBusy: Bool { busy }
 
+    isolated deinit { stopWatchingDisplays() }
+
+    /// A selection can become stale before an overlay exists or while the
+    /// countdown is still running. Once delivery starts its pixels are fixed.
+    private func startCapture() {
+        busy = true
+        displayObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.displaysChanged() }
+        }
+    }
+
+    private func stopWatchingDisplays() {
+        if let displayObserver { NotificationCenter.default.removeObserver(displayObserver) }
+        displayObserver = nil
+        openEdit = nil
+    }
+
+    private func displaysChanged() {
+        guard displayObserver != nil else { return }
+        let editing = openEdit
+        overlay?.endTyping()
+        var current = overlay?.edit
+        current?.layers.end()
+        cancelCapture()
+        guard let editing, let current, current.display == editing.shown.display else {
+            toast.showRefusal(.displayChanged)
+            return
+        }
+        // The picture was already taken. Save the work in memory only.
+        // An interruption never allows a write, a copy or sharing.
+        toast.editorClosed()
+        busy = true
+        deliveryTask = Task {
+            let image = await session.annotated(editing.shown, local: current.rect, layers: current.layers.layers)
+            guard !Task.isCancelled else { return }
+            if let image {
+                toast.showDone(image, caption: ScStr.thumbnailLabel, file: nil)
+            }
+            toast.showRefusal(image == nil ? .captureFailed : .displayChanged)
+            busy = false
+        }
+    }
+
     func begin(_ hotkey: ScreenshotsHotkey) {
         guard !busy else { return }
-        busy = true
+        startCapture()
         switch hotkey {
         case .panel:
             // A press that finished leaves its task behind; the bar's own Capture
@@ -162,6 +211,17 @@ import Module_Screenshots_Engine
     /// task that was waiting on the freeze resumes regardless, and what it
     /// resumes into is a file, the clipboard or panels on every screen.
     func cancel() {
+        cancelCapture()
+        copyTask?.cancel()
+        copyTask = nil
+        flashing?.close()
+        flashing = nil
+        toast.dismiss()
+    }
+
+    /// The panel owns the pending capture. The previous thumbnail, flash
+    /// and clipboard work live until the module itself stops.
+    private func cancelCapture() {
         pressTask?.cancel()
         pressTask = nil
         deliveryTask?.cancel()
@@ -170,16 +230,11 @@ import Module_Screenshots_Engine
         selectionTask = nil
         freezing = false
         picking = false
-        copyTask?.cancel()
-        copyTask = nil
         bar.close()
         // A ring that ran out leaves its length for the shot's close; one cut short has no next turn to clear it.
         bar.model.countdownLength = 0
         overlay?.close()
         overlay = nil
-        flashing?.close()
-        flashing = nil
-        toast.dismiss()
         busy = false
     }
 
@@ -188,7 +243,8 @@ import Module_Screenshots_Engine
     private func fullScreen() async {
         let delivery = await session.captureScreens()
         // The session itself stops before it writes; this keeps the toast back.
-        if !Task.isCancelled { present(delivery) }
+        guard !Task.isCancelled else { return }
+        present(delivery)
         busy = false
     }
 
@@ -262,7 +318,7 @@ import Module_Screenshots_Engine
     /// be on another.
     func editFromThumbnail() {
         guard !busy, let source = toast.model.editSource, let taken = toast.model.current?.id else { return }
-        busy = true
+        startCapture()
         pressTask = Task { await self.edit(source.shot, held: source.held, taking: taken) }
     }
 
@@ -276,6 +332,7 @@ import Module_Screenshots_Engine
             busy = false
         case .ready(let shown):
             let editing = ShotEdit(shown: shown, original: shot)
+            openEdit = editing
             let overlay = CaptureOverlay(freeze: shown.freeze, picture: (shown.display, shown.rect), store: store,
                                          // The freeze here has the picture in it, so the text read and the boxes blurred are the picture's.
                                          textTools: textTools(over: shown.freeze)) { [weak self] result in
@@ -322,6 +379,7 @@ import Module_Screenshots_Engine
         }
         // The panels stay for the flash of a shot that is taken (and close at once for the rest); the delivery
         // below does not wait for them, since its picture is the freeze's or the window's own.
+        stopWatchingDisplays()
         overlay?.close(after: result)
         flashing = overlay?.leaving == true ? overlay : nil
         overlay = nil
@@ -349,9 +407,12 @@ import Module_Screenshots_Engine
                     // No `default:`: a new exit must say here what it does, or it would be a save.
                     switch exit {
                     case .confirm, .copy, .save, .share:
+                        let unchanged = layers.isEmpty && editing?.shown.display == display
+                            && editing?.shown.rect == local
                         await handOff(image,
                                       saves: exit != .copy, copies: exit != .save,
-                                      fileEvenFromClipboard: exit == .save, thenShare: exit == .share, editing: editing)
+                                      fileEvenFromClipboard: exit == .save, thenShare: exit == .share,
+                                      editing: editing, unchanged: unchanged)
                     }
                 } else {
                     failed("the edited shot could not be made (exit \(exit))")
@@ -448,8 +509,10 @@ import Module_Screenshots_Engine
     /// since it is where the edit was asked for. A shot that had no file replaces nothing: it is saved as a new one,
     /// or only copied under the clipboard target, as any shot is.
     func handOff(_ image: CGImage, saves: Bool = true, copies: Bool = true,
-                 fileEvenFromClipboard: Bool = false, thenShare: Bool = false, editing: ShotEdit? = nil) async {
+                 fileEvenFromClipboard: Bool = false, thenShare: Bool = false, editing: ShotEdit? = nil,
+                 unchanged: Bool = false) async {
         guard !Task.isCancelled else { return }
+        stopWatchingDisplays()
         let settings = ScreenshotsSettings.read(store)
         if editing == nil { session.shutter() }
         // A person who asked for the Share sheet needs the thumbnail it opens at, whatever the setting says.
@@ -457,7 +520,7 @@ import Module_Screenshots_Engine
         if shows { toast.showWorking(image) }
         let delivery = await session.deliver(image, saves: saves, copies: copies,
                                              fileEvenFromClipboard: fileEvenFromClipboard,
-                                             replacing: editing?.original)
+                                             replacing: editing?.original, unchanged: unchanged)
         if !Task.isCancelled { present(delivery, showing: shows, sharing: thenShare) }
     }
 
@@ -486,19 +549,25 @@ import Module_Screenshots_Engine
 
     /// `showing` is nil for a delivery that asks the setting itself, which is the full-screen shortcut's.
     private func present(_ delivery: Delivery, showing: Bool? = nil, sharing: Bool = false) {
+        let shot = delivery.written.first ?? delivery.reused
         if let refusal = delivery.refusals.first {
+            // A failed handoff must leave the edited pixels available for a
+            // retry after the refusal closes. Never label a failed copy as done.
+            if showing == true, let image = delivery.image {
+                let caption = shot != nil ? ScStr.saved : (delivery.copied ? ScStr.copied : ScStr.thumbnailLabel)
+                toast.showDone(image, caption: caption, file: shot?.url, reading: shot?.reading)
+            }
             toast.showRefusal(refusal, ofItsWrite: true)
             return
         }
         guard showing ?? ScreenshotsSettings.read(store).thumbnail, let image = delivery.image else { return }
         let caption: String
-        switch (delivery.files.isEmpty, delivery.copied) {
+        switch (shot == nil, delivery.copied) {
         case (false, _) where delivery.replaced: caption = ScStr.replaced
         case (false, true): caption = ScStr.savedAndCopied
         case (false, false): caption = ScStr.saved
         default: caption = ScStr.copied
         }
-        let shot = delivery.written.first
         toast.showDone(image, caption: caption, file: shot?.url, share: sharing, reading: shot?.reading)
     }
 }

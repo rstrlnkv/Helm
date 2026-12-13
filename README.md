@@ -29,6 +29,10 @@ or one that disagrees, is never installed silently: the release page opens inste
 
 ## Modules
 
+Drag the divider in Settings to resize the sidebar. Helm remembers its width
+when you collapse it. With the sidebar toggle focused, press Space or Return
+to collapse or expand it without losing keyboard focus.
+
 | Module | What it does |
 |---|---|
 | **Keep Awake** | Prevent sleep manually, by timer (menu-bar countdown ring + remaining time), or automatically (external display, power, chosen apps). Closed-lid mode, battery guard, pointer jiggle, global hotkey. |
@@ -43,6 +47,11 @@ or one that disagrees, is never installed silently: the release page opens inste
 | **Launchpad** | Every installed app on one full-screen window you open with a shortcut you record: pages, search by the name Finder shows, saved folders it opens, apps hidden and shown again, Apple's apps first with the system utilities in a folder, and the arrangement reset to that when you want it back, and an icon you drag to the Dock to open it with a click. A click opens the app that is installed now, not the one that was there when the window was drawn. |
 | **Keyboard** | Fixes a word typed in the wrong keyboard layout — `ghbdtn` becomes `привет` — and moves the input source with it. Only when the word is not a word as typed and is one once swapped; terminals and password managers are left alone. Needs Accessibility. |
 | **Tweaks** | Small utilities, each off until you switch it on. The first is **Display Corners**: rounded black masks over the bottom corners of the built-in display and, if you choose, over all four corners of an external display, with the radius set from presets or in pixels. The pointer is kept off the hidden corner, following the curve instead. The masks are built to stay out of screenshots and recordings. A calibration shows the radius in a colour on the built-in display's top corners, and is temporary: it ends when you turn it off, close its colour panel, leave the page or switch the tweak off. |
+
+In Launchpad, start typing as soon as the window opens to search. Press Escape
+to close a folder, even while it opens. The grid leaves room for a bottom Dock.
+To highlight icons under the pointer, turn on **Lift icons on hover** in Grid
+settings. This option starts off and respects Reduce Motion.
 
 Everything is localized in eight languages: English, 中文, Español, Français,
 Deutsch, 日本語, Русский, Português.

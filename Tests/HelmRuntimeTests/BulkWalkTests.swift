@@ -19,6 +19,25 @@ final class BulkWalkTests: XCTestCase {
 
     // MARK: - What one directory answers
 
+    func testFailedBulkReadDiscardsEvenAValidFirstBatch() throws {
+        try write("payload.bin", in: root, bytes: 42)
+        for readFirstBatch in [false, true] {
+            var calls = 0
+            let children = BulkWalk.children(of: root.path) { fd, request, buffer, size, options in
+                calls += 1
+                if readFirstBatch && calls == 1 {
+                    let count = getattrlistbulk(fd, request, buffer, size, options)
+                    XCTAssertGreaterThan(count, 0)
+                    return count
+                }
+                errno = EIO
+                return -1
+            }
+            XCTAssertEqual(calls, readFirstBatch ? 2 : 1)
+            XCTAssertNil(children)
+        }
+    }
+
     func testAFileCarriesItsSizesItsIdAndItsLinkCount() throws {
         try write("payload.bin", in: root, bytes: 300_000)
 

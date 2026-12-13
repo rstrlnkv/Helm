@@ -12,6 +12,7 @@ struct VPNSettingsPage: View {
     /// in one place.
     @ObservedObject var vm: VPNViewModel
     @State var rules: [String: VPNAppRule]
+    @State var appCheck: Task<Void, Never>?
 
     private let notice: VPNNotice
     private let dropNotice: VPNNotice
@@ -134,6 +135,10 @@ struct VPNSettingsPage: View {
         }
         .formStyle(.grouped)
         .helmIdlesOffScreen()
+        .onDisappear {
+            appCheck?.cancel()
+            appCheck = nil
+        }
         // The model asks the engine nothing in `init`, so without these the
         // page would show what the system said when the module came on.
         .task {

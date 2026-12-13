@@ -9,7 +9,7 @@ import HelmRuntime
 /// the claim the advice made; a folder picked off the ring means the folder.
 ///
 /// The gate is untouched by this. `DiskEngine.trash` still runs
-/// `UserFileScope.partition` over whatever comes out of here (Architecture/Removal.md § Removal), and
+/// `UserFileScope.approve` over whatever comes out of here (Architecture/Removal.md § Removal), and
 /// `HelmTrash` still re-reads the path before each move (Architecture/TheGates.md § The gates).
 public enum DiskRemovalPlan {
 
