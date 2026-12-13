@@ -2,6 +2,19 @@ import Foundation
 import XCTest
 @testable import Module_Uninstaller_Engine
 
+// A refusal must come from the simulated move. A missing path would
+// instead be stopped by the gate before the port saw the request.
+func refusalFixture(_ relative: String, in root: URL) throws -> String {
+    let url = root.appendingPathComponent(relative)
+    if url.pathExtension == "plist" {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: url)
+    } else {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    }
+    return url.path
+}
+
 // The uninstaller engine's doubles, in one place because they are the target's.
 //
 // They are not variants of one fake. The four `TrashPort` doubles are four

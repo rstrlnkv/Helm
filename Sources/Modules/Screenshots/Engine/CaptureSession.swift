@@ -564,9 +564,11 @@ public final class CaptureSession: @unchecked Sendable {
         let writer = writer, trash = trash, category = category
         let path = original.url.path
         let outcome: (refusal: ReplaceRefusal?, file: WrittenShot, named: Bool) = await offTheCooperativePool {
-            let scope = UserFileScope.partition([path])
-            var atTheMove = ShotReplacement.Verdict.same
-            let result = HelmTrash.remove(allowed: scope.allowed, outOfScope: scope.refused, module: category, trashing: { url in
+            let scope = UserFileScope.approve([path])
+            // A missing file caught by the gate precedes any Trash request.
+            // Keep a failure returned by the Trash itself distinct.
+            var atTheMove: ShotReplacement.Verdict?
+            let result = HelmTrash.remove(approved: scope.allowed, outOfScope: scope.refused, module: category, trashing: { url in
                 atTheMove = ShotReplacement.verdict(stored: original.reading, now: writer.reading(of: url))
                 guard atTheMove == .same else { throw NotTheFileTheShotWrote() }
                 try trash.trash(url)
@@ -574,6 +576,9 @@ public final class CaptureSession: @unchecked Sendable {
             switch atTheMove {
             case .missing: return (.missing, edit, false)
             case .changed: return (.changed, edit, false)
+            case nil:
+                if result.refused.first?.reason == .missing { return (.missing, edit, false) }
+                if result.refused.first?.reason == .changedSinceScan { return (.changed, edit, false) }
             case .same: break
             }
             guard result.refused.isEmpty, !result.removed.isEmpty else {

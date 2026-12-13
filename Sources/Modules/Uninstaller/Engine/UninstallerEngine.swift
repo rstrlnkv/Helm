@@ -712,7 +712,7 @@ public final class UninstallerEngine: ModuleEngine, BackgroundScanning, @uncheck
     private func trashSync(_ paths: [String]) -> UninstallResult {
         // A view model built the plan and is not the last word on what is
         // deleted: a candidate that escaped its folder stops here.
-        let (allowed, refused) = RemovableScope.partition(paths, home: home.path)
+        let (allowed, refused) = RemovableScope.approve(paths, home: home.path)
         // Asked only when a bundle fails to move, since the lookup shells out.
         // A silence is never stored: nil means "ask again", so one failed
         // `systemextensionsctl` does not read as «no extensions» for the rest of
@@ -722,7 +722,7 @@ public final class UninstallerEngine: ModuleEngine, BackgroundScanning, @uncheck
         // `Result`, and the failure sheet draws it under the classified reason.
         var saidByPath: [String: String] = [:]
         let result = HelmTrash.remove(
-            allowed: allowed, outOfScope: refused, module: Self.moduleID,
+            approved: allowed, outOfScope: refused, module: Self.moduleID,
             // The leaf of an app bundle is the name the person gave it and of a
             // leftover a bundle id; neither belongs in the log.
             leaf: .softwareName,
@@ -748,7 +748,8 @@ public final class UninstallerEngine: ModuleEngine, BackgroundScanning, @uncheck
             trashing: { url in
                 let outcome = self.trash.trashItem(url)
                 guard !outcome.succeeded else { return }
-                saidByPath[url.path] = outcome.message
+                let asked = allowed.first { $0.name == url.path }?.path ?? url.path
+                saidByPath[asked] = outcome.message
                 throw NSError(domain: NSCocoaErrorDomain, code: outcome.errorCode,
                               userInfo: outcome.message.isEmpty
                                   ? nil : [NSLocalizedDescriptionKey: outcome.message])
