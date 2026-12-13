@@ -12,6 +12,8 @@ public enum CaptureRefusal: Sendable, Equatable {
     case captureFailed
     /// A display was listed and gone by the time it was captured.
     case displayGone
+    /// The selection belongs to a previous display layout.
+    case displayChanged
     /// A window that neither the system nor the freeze has any more.
     case windowGone
     case write(WriteRefusal)
@@ -56,6 +58,8 @@ public enum ReplaceRefusal: Sendable, Equatable {
 public struct Delivery: @unchecked Sendable {
     /// Every file this delivery wrote, each with the reading of it the next edit is checked against.
     public var written: [WrittenShot] = []
+    /// The saved picture was unchanged and still has its original file.
+    public fileprivate(set) var reused: WrittenShot?
     public var files: [URL] { written.map(\.url) }
     /// The original of an edit went to the Trash and the file here has its name. Not set when the name was taken
     /// between the two: the file here is then beside it, and nothing is said of the name.
@@ -344,13 +348,27 @@ public final class CaptureSession: @unchecked Sendable {
     /// file whatever "after a capture" says, and under the clipboard target the
     /// folder is the one the `.macOS` choice names.
     ///
-    /// `original` is the shot an edit was opened from, and makes a save a **replacement**: the file is written
-    /// beside the original, in the original's format and whatever the save target says, and then takes its place
-    /// (`replace`). Without a save it is ignored: ⌘C on an edit copies and replaces nothing.
+    /// A changed edit is written beside the original in its own format and
+    /// then takes its place (`replace`). Copy alone never replaces a file.
+    /// With no change to the picture, reuse a verified original. If the file
+    /// has moved or changed, the existing recovery path saves a separate copy.
     public func deliver(_ image: CGImage, saves: Bool, copies: Bool,
-                        fileEvenFromClipboard: Bool = false, replacing original: WrittenShot? = nil) async -> Delivery {
+                        fileEvenFromClipboard: Bool = false, replacing original: WrittenShot? = nil,
+                        unchanged: Bool = false) async -> Delivery {
         var delivery = Delivery()
         delivery.image = image
+        if unchanged, saves, let original {
+            let writer = writer
+            let same = await offTheCooperativePool {
+                ShotReplacement.verdict(stored: original.reading, now: writer.reading(of: original.url)) == .same
+            }
+            guard !Task.isCancelled else { return delivery }
+            if same {
+                delivery.reused = original
+                if copies { await deliver(image, saves: false, copies: true, into: &delivery) }
+                return delivery
+            }
+        }
         await deliver(image, saves: saves, copies: copies, fileEvenFromClipboard: fileEvenFromClipboard,
                       replacing: saves ? original : nil, into: &delivery)
         return delivery
@@ -546,9 +564,11 @@ public final class CaptureSession: @unchecked Sendable {
         let writer = writer, trash = trash, category = category
         let path = original.url.path
         let outcome: (refusal: ReplaceRefusal?, file: WrittenShot, named: Bool) = await offTheCooperativePool {
-            let scope = UserFileScope.partition([path])
-            var atTheMove = ShotReplacement.Verdict.same
-            let result = HelmTrash.remove(allowed: scope.allowed, outOfScope: scope.refused, module: category, trashing: { url in
+            let scope = UserFileScope.approve([path])
+            // A missing file caught by the gate precedes any Trash request.
+            // Keep a failure returned by the Trash itself distinct.
+            var atTheMove: ShotReplacement.Verdict?
+            let result = HelmTrash.remove(approved: scope.allowed, outOfScope: scope.refused, module: category, trashing: { url in
                 atTheMove = ShotReplacement.verdict(stored: original.reading, now: writer.reading(of: url))
                 guard atTheMove == .same else { throw NotTheFileTheShotWrote() }
                 try trash.trash(url)
@@ -556,6 +576,9 @@ public final class CaptureSession: @unchecked Sendable {
             switch atTheMove {
             case .missing: return (.missing, edit, false)
             case .changed: return (.changed, edit, false)
+            case nil:
+                if result.refused.first?.reason == .missing { return (.missing, edit, false) }
+                if result.refused.first?.reason == .changedSinceScan { return (.changed, edit, false) }
             case .same: break
             }
             guard result.refused.isEmpty, !result.removed.isEmpty else {

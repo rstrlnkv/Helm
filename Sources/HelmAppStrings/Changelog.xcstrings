@@ -4453,6 +4453,59 @@
         }
       }
     },
+    "Background scans count only the space a folder gained and discard incomplete directory listings.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hintergrundscans zählen nur den Zuwachs eines Ordners und verwerfen unvollständige Dateilisten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Background scans count only the space a folder gained and discard incomplete directory listings."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El análisis en segundo plano solo cuenta el aumento de tamaño de las carpetas y descarta las listas de archivos incompletas."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’analyse en arrière-plan ne compte que l’espace gagné en taille par le dossier et écarte les listes de fichiers incomplètes."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バックグラウンドスキャンではフォルダの増加分だけを数え、不完全なファイル一覧は破棄します。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A varredura em segundo plano só conta o aumento de tamanho das pastas e descarta listas de arquivos incompletas."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Фоновая проверка учитывает только прирост размера папки и отбрасывает неполные списки файлов."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台扫描仅计算文件夹新增的大小，并舍弃不完整的文件列表。"
+          }
+        }
+      }
+    },
     "Big counts read with digit grouping in your language — “1,499,308 files”, never “1499308 files” — everywhere a count is drawn.": {
       "extractionState": "manual",
       "localizations": {
@@ -4559,6 +4612,59 @@
         }
       }
     },
+    "Choose Stable, Beta or Dev updates. Installing a newer Stable release keeps your selected channel.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stable, Beta oder Dev stehen zur Wahl. Beim Installieren einer neueren Stable-Version bleibt der gewählte Kanal erhalten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Stable, Beta or Dev updates. Installing a newer Stable release keeps your selected channel."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige Stable, Beta o Dev. Al instalar una versión Stable más reciente se conserva el canal elegido."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choisissez Stable, Beta ou Dev. L’installation d’une version Stable plus récente conserve le canal choisi."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新チャンネルは Stable、Beta、Dev から選べます。新しい Stable 版をインストールしても選択は変わりません。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escolha Stable, Beta ou Dev. A instalação de uma versão Stable mais recente mantém o canal escolhido."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите канал обновлений Stable, Beta или Dev. Установка новой версии Stable сохраняет выбранный канал."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选择 Stable、Beta 或 Dev 更新渠道。安装较新的 Stable 版本时会保留所选渠道。"
+          }
+        }
+      }
+    },
     "Choosing an area or a window works the way macOS does it: nothing is dimmed before you drag, a window is captured with its shadow, and ⌥ leaves the shadow out. The capture panel works like the one on ⇧⌘5, and its timer also offers “30 seconds”.": {
       "extractionState": "manual",
       "localizations": {
@@ -4661,6 +4767,59 @@
           "stringUnit": {
             "state": "translated",
             "value": "现在可以清理 Caches 了 — 以前这条建议从来无法执行。清理的是内容，文件夹保留，仍是一行、一次点击。正在运行的 App 占用的部分会留下并逐项列出，该行也会缩减为剩下的部分。"
+          }
+        }
+      }
+    },
+    "Commands that time out no longer keep waiting for a launch slot or a process that closed its output.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nach Ablauf der Frist wartet Helm weder auf einen freien Startplatz noch auf Prozesse, die ihre Ausgabe geschlossen haben."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Commands that time out no longer keep waiting for a launch slot or a process that closed its output."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Al agotarse el tiempo, Helm deja de esperar un turno de ejecución o un proceso que ya cerró su salida."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Une fois le délai écoulé, Helm cesse d’attendre une place dans la file ou un processus qui a fermé sa sortie."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "制限時間を過ぎると、実行枠の空きや出力を閉じたプロセスの終了を待たなくなります。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quando o prazo termina, o Helm deixa de esperar uma vaga na fila ou um processo que já fechou a saída."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "При истечении времени ожидания Helm прекращает ждать свободного места в очереди или завершения команды, уже закрывшей вывод."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超时后，Helm 不再等待执行空位或已关闭输出的进程。"
           }
         }
       }
@@ -4820,6 +4979,59 @@
           "stringUnit": {
             "state": "translated",
             "value": "保持唤醒的自定义激活图标。"
+          }
+        }
+      }
+    },
+    "Detail pages share one backdrop and respect macOS’s wallpaper tint setting.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle Detailseiten nutzen denselben Hintergrund und berücksichtigen die Hintergrundbildfärbung von macOS."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detail pages share one backdrop and respect macOS’s wallpaper tint setting."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las fichas comparten el fondo y respetan el ajuste de color del fondo de pantalla de macOS."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les fiches partagent le même arrière-plan et respectent le réglage de teinte du fond d’écran de macOS."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "詳細ページの背景が統一され、macOS の壁紙の色合い設定が反映されます。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "As páginas de detalhes usam o mesmo fundo e respeitam o ajuste de tonalidade do papel de parede do macOS."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У страниц настроек общий фон. Он учитывает настройку оттенка обоев macOS."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "详情页使用统一背景，并遵循 macOS 的墙纸着色设置。"
           }
         }
       }
@@ -6361,6 +6573,59 @@
         }
       }
     },
+    "Finishing an unchanged screenshot still copies it, and sharing still opens the picker. Neither action rewrites the saved file.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beim Abschließen einer unveränderten Aufnahme wird sie weiterhin kopiert. Teilen öffnet die Auswahl. Die gespeicherte Datei bleibt unverändert."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finishing an unchanged screenshot still copies it, and sharing still opens the picker. Neither action rewrites the saved file."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Al terminar una captura sin cambios, se copia. Al compartirla, se abre el selector. El archivo guardado queda intacto."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminer une capture inchangée la copie et le partage ouvre le sélecteur. Le fichier enregistré reste intact."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "変更のないスクリーンショットも、完了でコピーされ、共有で選択画面が開きます。保存済みのファイルは書き換わりません。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finalizar uma captura sem alterações ainda a copia, e compartilhar abre o seletor. O arquivo salvo fica intacto."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Снимок без правок по-прежнему можно скопировать при завершении работы или передать через меню отправки. Исходный файл сохраняется без перезаписи."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未编辑的截图仍会在完成时复制，共享时会打开选择器。已保存的文件不会被改写。"
+          }
+        }
+      }
+    },
     "Fixing as you type works on words whose letters sit on punctuation keys in the other layout. Those letters had no key at all, so most Russian words were left alone or cut in half mid-word — and every layout that puts letters where a latin keyboard puts marks had the same problem.": {
       "extractionState": "manual",
       "localizations": {
@@ -7262,6 +7527,59 @@
         }
       }
     },
+    "Helm rechecks files before moving them to the Trash, including duplicates replaced after comparison.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helm prüft Dateien vor dem Verschieben in den Papierkorb erneut. Das gilt auch für nach dem Vergleich ersetzte Duplikate."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helm rechecks files before moving them to the Trash, including duplicates replaced after comparison."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helm vuelve a comprobar los archivos antes de enviarlos a la papelera, incluso los duplicados sustituidos tras la comparación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helm vérifie à nouveau les fichiers avant de les placer dans la corbeille, y compris les doublons remplacés après comparaison."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ゴミ箱に移す直前にファイルを再確認し、比較後に置き換えられた重複ファイルも検出します。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Helm confere os arquivos novamente antes de movê-los para o Lixo, inclusive as duplicatas substituídas após a comparação."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перед перемещением в Корзину Helm повторно проверяет файлы, в том числе дубликаты, которые могли заменить после сравнения."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移到废纸篓前，Helm 会再次检查文件，包括比对后被替换的重复文件。"
+          }
+        }
+      }
+    },
     "Helm refuses an update whose bundle calls itself something other than Helm.": {
       "extractionState": "manual",
       "localizations": {
@@ -7311,6 +7629,59 @@
           "stringUnit": {
             "state": "translated",
             "value": "如果更新包自称不是 Helm，Helm 会拒绝它。"
+          }
+        }
+      }
+    },
+    "Helm restores the previous app if macOS refuses to launch an update.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wenn macOS die aktualisierte App nicht startet, stellt Helm die vorige Version wieder her."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helm restores the previous app if macOS refuses to launch an update."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helm restaura la versión anterior si macOS impide abrir la actualización."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Si macOS refuse de lancer la mise à jour, Helm rétablit la version précédente."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS が更新後のアプリの起動を拒否した場合、Helm は以前のバージョンを復元します。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Helm restaura a versão anterior se o macOS impedir a abertura da atualização."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если macOS не даёт запустить обновление, Helm возвращает предыдущую версию приложения."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果 macOS 拒绝启动更新后的应用，Helm 会恢复上一版本。"
           }
         }
       }
@@ -7523,6 +7894,59 @@
           "stringUnit": {
             "state": "translated",
             "value": "当一次更新让 Helm 失去 macOS 已经授予的权限时，它会重新告诉你。以前的判断依据是版本号，而两个构建可能带着同一个版本号。"
+          }
+        }
+      }
+    },
+    "Helm verifies publisher authorization and checks for withdrawn updates before replacing the app.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vor dem Ersetzen der App prüft Helm die Signatur des Herausgebers und ob das Update zurückgezogen wurde."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helm verifies publisher authorization and checks for withdrawn updates before replacing the app."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antes de sustituir la app, Helm comprueba la firma del editor y si se ha retirado la actualización."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avant de remplacer l’app, Helm vérifie la signature de l’éditeur et s’assure que la mise à jour est toujours disponible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アプリを置き換える前に、Helm は配布元の署名とアップデートが取り下げられていないことを確認します。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antes de substituir o app, o Helm verifica a assinatura do editor e se a atualização foi retirada."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перед заменой приложения Helm проверяет подпись издателя и не отозвано ли обновление."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "替换应用前，Helm 会验证发布者签名并确认更新未被撤回。"
           }
         }
       }
@@ -9170,6 +9594,59 @@
         }
       }
     },
+    "Keep Awake distinguishes a desktop UPS from a laptop battery and keeps a text countdown visible during VPN activity.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helm unterscheidet eine USV vom Laptopakku. Der Countdown bleibt bei VPN-Aktivität sichtbar."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Awake distinguishes a desktop UPS from a laptop battery and keeps a text countdown visible during VPN activity."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helm distingue un SAI de la batería de un portátil. La cuenta atrás sigue visible durante la actividad de la VPN."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helm distingue un onduleur de la batterie d’un portable. Le décompte reste visible pendant l’activité du VPN."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デスクトップの無停電電源装置とノートパソコンのバッテリーを区別し、VPN の動作中もカウントダウンを表示します。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Helm distingue um nobreak da bateria do notebook. A contagem regressiva continua visível durante a atividade da VPN."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helm отличает ИБП настольного Mac от батареи ноутбука. Таймер остаётся видимым при активности VPN."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helm 会区分台式机的不间断电源和笔记本电脑的电池。VPN 活动期间仍显示倒计时。"
+          }
+        }
+      }
+    },
     "Keep Awake module: manual, timed or automatic (external display, power, chosen apps), closed-lid mode, battery guard, global hotkey.": {
       "extractionState": "manual",
       "localizations": {
@@ -10495,6 +10972,59 @@
         }
       }
     },
+    "Launchpad can open from its own Dock icon.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Launchpad lässt sich über ein eigenes Symbol im Dock öffnen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Launchpad can open from its own Dock icon."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Puedes abrir Launchpad desde su propio icono en el Dock."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Launchpad s’ouvre depuis sa propre icône dans le Dock."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dock に専用のアイコンを追加して Launchpad を開けるようになりました。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abra o Launchpad pelo seu próprio ícone no Dock."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Launchpad можно открыть отдельным значком в Dock."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可通过程序坞中的独立图标打开启动台。"
+          }
+        }
+      }
+    },
     "Leftovers follows a folder that is a symbolic link and lists what is at the other end. Such a folder used to come back empty, so anything left behind there was never shown.": {
       "extractionState": "manual",
       "localizations": {
@@ -11127,6 +11657,59 @@
           "stringUnit": {
             "state": "translated",
             "value": "登录项现在可以关闭，而不只是删除。Helm 使用 macOS 自身的列表：重启后依然有效，无需密码，可随时恢复。"
+          }
+        }
+      }
+    },
+    "Log’s “More actions” menu shows named, usable commands instead of blank or disabled rows. Logging stays on in Dev builds.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Im Protokoll zeigt das Menü „Weitere Aktionen“ benannte, verfügbare Befehle. In Dev bleibt die Protokollierung aktiv."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Log’s “More actions” menu shows named, usable commands instead of blank or disabled rows. Logging stays on in Dev builds."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El menú de acciones del registro muestra comandos con nombre que se pueden usar. En Dev el registro sigue activo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le menu des actions du journal affiche des commandes nommées et utilisables. Le journal reste actif dans Dev."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ログの操作メニューに名前付きの有効なコマンドが表示されます。Dev では記録が常に有効です。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O menu de ações do registro mostra comandos identificados e disponíveis. No Dev, o registro permanece ativo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В меню «Еще действия» в журнале команды подписаны и работают. В Dev журнал всегда включён."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "日志的操作菜单现会显示名称明确且可用的命令。Dev 版本始终启用日志记录。"
           }
         }
       }
@@ -13198,6 +13781,59 @@
         }
       }
     },
+    "Resizing keeps toolbar search text and selection, and switching Glass tabs keeps the native selection animation.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beim Ändern der Fenstergröße bleiben Suchtext und Auswahl erhalten. Glastabs behalten die Systemanimation beim Wechsel."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resizing keeps toolbar search text and selection, and switching Glass tabs keeps the native selection animation."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Al cambiar el tamaño de la ventana se conservan el texto y la selección de búsqueda. Las pestañas de cristal mantienen la animación del sistema."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le redimensionnement conserve le texte et la sélection de la recherche. Les onglets en verre gardent l’animation du système."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ウインドウのサイズを変えても検索文字列と選択範囲が保持されます。ガラスタブの切り替えに標準のアニメーションが使われます。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Redimensionar a janela preserva o texto e a seleção da busca. As abas de vidro mantêm a animação do sistema."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "При изменении размера окна поиск сохраняет текст и выделение. При смене стеклянных вкладок работает системная анимация."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调整窗口大小时会保留搜索文字和选区。切换玻璃标签页时会保留系统动画。"
+          }
+        }
+      }
+    },
     "Reworked icon pickers with real-size previews; smaller icon sizes.": {
       "extractionState": "manual",
       "localizations": {
@@ -14678,6 +15314,59 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换到其他模块再切回来，不会再丢掉你正在做的事情了。以前，卸载器一旦离开页面，就会丢失所有勾选、整个审阅步骤，以及 macOS 拒绝了哪些内容的记录；“登录项与扩展”——应用里最慢的一项扫描——也会以同样的方式重新开始。现在两者都会记住。"
+          }
+        }
+      }
+    },
+    "The About page shows a channel badge only for Beta and Dev builds. The update channel remains a separate choice.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unter „Über Helm“ erscheint das Kanalabzeichen nur bei Beta und Dev. Der Updatekanal bleibt frei wählbar."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The About page shows a channel badge only for Beta and Dev builds. The update channel remains a separate choice."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En “Acerca de Helm” solo aparece la etiqueta del canal en las versiones Beta y Dev. El canal de actualizaciones se elige por separado."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dans « À propos de Helm », seules les versions Beta et Dev portent un badge. Le canal des mises à jour se choisit séparément."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“Helm について”のバッジは Beta 版と Dev 版だけに表示されます。更新チャンネルは別に選択できます。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Em “Sobre o Helm”, o selo do canal só aparece nas versões Beta e Dev. O canal de atualizações é escolhido à parte."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В окне «О Helm» значок канала виден только в сборках Beta и Dev. Канал обновлений выбирается отдельно."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“关于 Helm”仅在 Beta 和 Dev 版本中显示渠道标记。更新渠道仍可独立选择。"
           }
         }
       }
@@ -16427,6 +17116,59 @@
           "stringUnit": {
             "state": "translated",
             "value": "当计时器被设为同时结束自动化时，倒计时会说明归零后会发生什么。"
+          }
+        }
+      }
+    },
+    "The detail card has a thin outline in Dark Mode and keeps its shadow without an outline in Light Mode.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Im Dunkelmodus hat die Karte einen dünnen Rand, im Hellmodus nur einen Schatten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The detail card has a thin outline in Dark Mode and keeps its shadow without an outline in Light Mode."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La ficha tiene un borde fino en modo oscuro y solo una sombra en modo claro."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La fiche affiche un contour fin en mode sombre et une ombre seule en mode clair."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ダークモードではカードに細い枠線が付き、ライトモードでは影だけが表示されます。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O cartão tem uma borda fina no modo escuro e apenas uma sombra no modo claro."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В тёмном режиме у карточки появилась тонкая рамка. В светлом режиме осталась только тень."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "深色模式下详情卡片带细边框，浅色模式下只保留阴影。"
           }
         }
       }
@@ -18551,6 +19293,59 @@
         }
       }
     },
+    "The screenshot editor waits for text blurring to finish before sharing or saving and keeps your edits if delivery fails.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Editor wartet vor dem Teilen oder Speichern, bis der Text unkenntlich ist. Bei einem Fehler bleiben die Änderungen erhalten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The screenshot editor waits for text blurring to finish before sharing or saving and keeps your edits if delivery fails."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El editor espera a que termine el difuminado del texto antes de compartir o guardar la captura y conserva los cambios si hay un error."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’éditeur attend la fin du floutage du texte avant de partager ou d’enregistrer la capture. En cas d’échec, les retouches sont conservées."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存や共有の前に文字のぼかし処理が終わるのを待ちます。処理に失敗しても編集内容は残ります。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O editor espera o fim do desfoque do texto antes de compartilhar ou salvar a captura e mantém as edições em caso de falha."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Редактор ждёт окончания размытия текста перед сохранением или отправкой снимка. Если действие не удалось, правки сохраняются."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑器会等文字模糊处理完成后再共享或保存截图。操作失败时会保留修改。"
+          }
+        }
+      }
+    },
     "The settings toolbar shows its background from the moment a page opens, on the pages whose content does not scroll beneath it.": {
       "extractionState": "manual",
       "localizations": {
@@ -19187,6 +19982,59 @@
         }
       }
     },
+    "The updater can read download checksums in release notes with Windows line endings.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Updatefunktion liest Prüfsummen auch aus Versionshinweisen mit Windows-Zeilenenden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The updater can read download checksums in release notes with Windows line endings."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El actualizador lee las sumas de verificación de las notas con saltos de línea de Windows."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La mise à jour lit aussi les sommes de contrôle des notes de version avec des fins de ligne Windows."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リリースノートが Windows 形式の改行でもチェックサムを読み取れるようになりました。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O atualizador lê as somas de verificação em notas de versão com quebras de linha do Windows."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Модуль обновления читает контрольные суммы и в описаниях выпуска с переносами строк Windows."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新程序也能从采用 Windows 换行符的发行说明中读取校验和。"
+          }
+        }
+      }
+    },
     "The warning under the VPN notice options names the options the picker itself offers: Nothing, Menu bar, and Notification.": {
       "extractionState": "manual",
       "localizations": {
@@ -19448,6 +20296,59 @@
           "stringUnit": {
             "state": "translated",
             "value": "首次打开设置时，工具栏中的标签页不再跳动。"
+          }
+        }
+      }
+    },
+    "Toolbar tabs stay centred over the detail card and collapse into a menu when space runs out. Search expands in the toolbar without opening a popover.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Tabs bleiben über der Karte zentriert und wechseln bei Platzmangel in ein Menü. Die Suche öffnet sich direkt in der Symbolleiste."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toolbar tabs stay centred over the detail card and collapse into a menu when space runs out. Search expands in the toolbar without opening a popover."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las pestañas se centran sobre la ficha y pasan a un menú si falta espacio. La búsqueda se expande en la barra de herramientas."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les onglets restent centrés au-dessus de la fiche et se regroupent dans un menu si l’espace manque. La recherche se déploie dans la barre d’outils."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タブはカードの中央に揃い、幅が狭いとメニューにまとまります。検索欄はツールバー内で広がります。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "As abas ficam centralizadas sobre o cartão e passam para um menu quando falta espaço. A busca se expande na barra de ferramentas."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вкладки остаются по центру карточки и сворачиваются в меню, если места мало. Поиск раскрывается прямо на панели инструментов."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标签页在详情卡片上方居中，空间不足时收进菜单。搜索框直接在工具栏中展开。"
           }
         }
       }
@@ -20243,6 +21144,59 @@
           "stringUnit": {
             "state": "translated",
             "value": "VPN 行不再无限转圈：状态会持续复查直到连接稳定。"
+          }
+        }
+      }
+    },
+    "VPN rules check the application signature before trusting its identity.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helm prüft die Signatur der App, bevor eine VPN-Regel angewendet wird."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VPN rules check the application signature before trusting its identity."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helm comprueba la firma de la app antes de aplicar una regla de VPN."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helm vérifie la signature de l’app avant d’appliquer une règle VPN."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VPN ルールを適用する前にアプリの署名を検証します。"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Helm verifica a assinatura do app antes de aplicar uma regra de VPN."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перед применением правила VPN Helm проверяет подпись приложения."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用 VPN 规则前，Helm 会验证应用的签名。"
           }
         }
       }

@@ -27,8 +27,6 @@ public struct ScanChange: Equatable, Sendable {
     /// False when this is the first scan the module ever ran. A page must not
     /// draw "since last time" against a previous scan that does not exist.
     let hadPrevious: Bool
-
-    var appearedBytes: Int { appeared.reduce(0) { $0 + $1.bytes } }
 }
 
 /// Comparing two lists of what a scan found.
@@ -50,7 +48,7 @@ enum ScanComparison {
         let before = Set(previous ?? [])
         let after = Set(current)
         // Both sides de-duplicated, by the same rule, so a repeated entry is
-        // never counted twice in `appearedBytes`. The order of first
+        // never counted twice. The order of first
         // appearance is kept: a page must not reshuffle between two draws of
         // the same data.
         var seen: Set<ScanItem> = []

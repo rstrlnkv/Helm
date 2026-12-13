@@ -52,8 +52,8 @@ final class ShutdownLetsTheEnginesGoTests: XCTestCase {
         // satisfies too. Ended in the teardown as well, so a failure of this
         // test does not leave its own probe behind for the next one.
         let interval = host.live.keys.sorted()[0] + ".shutdown-probe"
-        HelmActivity.begin(interval)
-        addTeardownBlock { HelmActivity.end(interval) }
+        let token = HelmActivity.begin(interval)
+        addTeardownBlock { HelmActivity.end(token) }
         XCTAssertTrue(HelmActivity.running.contains { $0.label == interval },
                       "the probe interval never opened, so the sweep check below is vacuous")
 

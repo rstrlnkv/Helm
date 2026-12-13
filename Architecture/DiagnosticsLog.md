@@ -42,7 +42,9 @@ answer is "rarely", the design is wrong however good the filter is.
 
 `Sources/HelmRuntime/HelmActivity.swift` is the registry of named phases — what is
 running *now*. `HelmActivity.phase(_:_:)` closes the phase on return, on throw and on
-cancellation. `begin`/`end` is the pair for a body the closure cannot take. It is used
+cancellation. Each registration has its own token so overlapping phases with
+the same label can finish in either order. `begin`/`end` is the pair for a body
+the closure cannot take. It is used
 only with a `defer` on the very next line, and only where the phase is the whole body of
 an asynchronous function, because a `defer` ends at the end of the function and so is the
 end of the phase only there. One documented exception: Homebrew's `homebrew.operation` is begun in `beginBusy` and ended in `endBusy`,

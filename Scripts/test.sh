@@ -47,6 +47,12 @@ set -euo pipefail
 # its body skipped, because the body is a benchmark or report (it writes and
 # hashes over a gigabyte, mounts a volume, or builds a very large fixture); a
 # release does not run those bodies.
+# A sequential run needs a terminal result for each start. The verdict
+# includes skipped=N. No cases means FAIL, only skips means SKIPPED and
+# exits 1. A failure takes precedence. Parallel progress has no reliable
+# per-case skip information and reports skipped=unknown.
+# A bare name ending in Tests must match a whole test class or target.
+# Use an explicit regex such as '.*FooTests' for suffix matches.
 # The log path is $HELM_TEST_LOG if set, otherwise a fresh file under
 # ${TMPDIR:-/tmp}; the summary line always prints where it went.
 #
@@ -144,12 +150,12 @@ if [ "${#FILTER_VALUES[@]}" -gt 0 ]; then
     case "$ALT" in
       ''|'|'*|*'|'|*'||'*|*'(|'*|*'|)'*)
         echo "!! --filter value has an empty alternative, refused before swift test runs: $(printf '%q' "$ALT")" >&2
-        echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  log=not written"
+        echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  skipped=0  log=not written"
         exit 1
         ;;
       *$'\n'*)
         echo "!! --filter value contains a newline byte, refused before swift test runs: $(printf '%q' "$ALT")" >&2
-        echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  log=not written"
+        echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  skipped=0  log=not written"
         exit 1
         ;;
     esac
@@ -173,7 +179,7 @@ else
   # rename afterwards, once mktemp has reserved a unique name.
   if ! RAW="$(mktemp "${TMPDIR:-/tmp}/helm-test.XXXXXX")"; then
     echo "!! mktemp failed to reserve a log path under ${TMPDIR:-/tmp} — refusing before swift test runs" >&2
-    echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  log=not written"
+    echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  skipped=0  log=not written"
     exit 1
   fi
   LOG="${RAW}.log"
@@ -205,7 +211,7 @@ esac
 # was really the shell failing to open the redirect.
 if ! { : > "$LOG"; } 2>/dev/null; then
   echo "!! cannot write the log at $LOG — refusing before swift test runs" >&2
-  echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  log=not written"
+  echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  skipped=0  log=not written"
   exit 1
 fi
 
@@ -230,7 +236,7 @@ set -e
 # nothing on the ordinary path, where $LOG is the plain file written above.
 if [ ! -f "$LOG_SAFE" ]; then
   echo "!! the log at $LOG is not a plain file — refusing to read it after swift test ran (exit $STATUS) rather than risk a read that blocks or answers for the wrong descriptor" >&2
-  echo "==> FAIL (runner exit=1, swift test exit=$STATUS)  failure-lines=unknown  selected=unknown  log=$LOG (not a plain file)"
+  echo "==> FAIL (runner exit=1, swift test exit=$STATUS)  failure-lines=unknown  selected=unknown  skipped=unknown  log=$LOG (not a plain file)"
   exit 1
 fi
 
@@ -271,7 +277,7 @@ case "$NOMATCH_COUNT" in ''|*[!0-9]*) COUNTS_UNREADABLE=1 ;; esac
 case "$LOG_LINE_COUNT" in ''|*[!0-9]*) COUNTS_UNREADABLE=1 ;; esac
 if [ "$COUNTS_UNREADABLE" -eq 1 ]; then
   echo "!! cannot read the log at $LOG after swift test ran (a count's exit status was neither 0 nor 1, or its output was not a plain integer) — refusing to judge a run from a log this script cannot read" >&2
-  echo "==> FAIL (runner exit=1, swift test exit=$STATUS)  failure-lines=unknown  selected=unknown  log=$LOG (unreadable)"
+  echo "==> FAIL (runner exit=1, swift test exit=$STATUS)  failure-lines=unknown  selected=unknown  skipped=unknown  log=$LOG (unreadable)"
   exit 1
 fi
 
@@ -287,7 +293,7 @@ fi
 # read as "0 failures, 0 selected".
 if [ "$LOG_LINE_COUNT_STATUS" -eq 1 ]; then
   echo "!! the log at $LOG read back with no lines after swift test ran (exit $STATUS) — a clean run always leaves swift test's own output behind, so an empty read is never evidence of one" >&2
-  echo "==> FAIL (runner exit=1, swift test exit=$STATUS)  failure-lines=unknown  selected=unknown  log=$LOG (empty on read-back)"
+  echo "==> FAIL (runner exit=1, swift test exit=$STATUS)  failure-lines=unknown  selected=unknown  skipped=unknown  log=$LOG (empty on read-back)"
   exit 1
 fi
 
@@ -324,7 +330,7 @@ case "$SEQ_STATUS" in 0|1) ;; *) SELECTION_UNREADABLE=1 ;; esac
 case "$PARALLEL_STATUS" in 0|1) ;; *) SELECTION_UNREADABLE=1 ;; esac
 if [ "$SELECTION_UNREADABLE" -eq 1 ]; then
   echo "!! cannot read the log at $LOG to find which test cases swift test selected (a read's exit status was neither 0 nor 1) — refusing to judge a run from a log this script cannot read" >&2
-  echo "==> FAIL (runner exit=1, swift test exit=$STATUS)  failure-lines=unknown  selected=unknown  log=$LOG (unreadable)"
+  echo "==> FAIL (runner exit=1, swift test exit=$STATUS)  failure-lines=unknown  selected=unknown  skipped=unknown  log=$LOG (unreadable)"
   exit 1
 fi
 SELECTED="$( { \
@@ -349,8 +355,34 @@ case "$SELECTED_COUNT_STATUS" in 0|1) ;; *) SELECTION_UNREADABLE=1 ;; esac
 case "$SELECTED_COUNT" in ''|*[!0-9]*) SELECTION_UNREADABLE=1 ;; esac
 if [ "$SELECTION_UNREADABLE" -eq 1 ]; then
   echo "!! cannot read how many test case(s) swift test selected from the log at $LOG (a count's exit status was neither 0 nor 1, or its output was not a plain integer) — refusing to judge a run from a log this script cannot read" >&2
-  echo "==> FAIL (runner exit=1, swift test exit=$STATUS)  failure-lines=unknown  selected=unknown  log=$LOG (unreadable)"
+  echo "==> FAIL (runner exit=1, swift test exit=$STATUS)  failure-lines=unknown  selected=unknown  skipped=unknown  log=$LOG (unreadable)"
   exit 1
+fi
+
+SKIPPED=unknown
+INCOMPLETE=0
+if [ -z "$PARALLEL_MATCHES" ]; then
+  # Count results by case name. A duplicate finish cannot make up for a
+  # missing one, even if the total number of lines looks right.
+  if ! TOTALS=$(command awk '
+    /Test Case \047-\[[A-Za-z0-9_.]+ [A-Za-z0-9_]+\]\047 (started\.|passed |skipped |failed )/ {
+      sub(/^.*Test Case \047-\[/, "")
+      split($0, row, /\]\047 /)
+      id = row[1]
+      if (row[2] ~ /^started\./) { openCases[id]++; next }
+      if (--openCases[id] < 0 || row[2] ~ /^failed /) bad = 1
+      if (row[2] ~ /^skipped /) skipped++
+      else if (row[2] ~ /^passed /) passed++
+    }
+    END {
+      for (id in openCases) if (openCases[id]) bad = 1
+      print skipped + 0, passed + 0, bad + 0
+    }' "$LOG_SAFE") || ! [[ "$TOTALS" =~ ^[0-9]+\ [0-9]+\ [01]$ ]]; then
+    echo "!! could not count completed cases in $LOG" >&2
+    echo "==> FAIL (runner exit=1, swift test exit=$STATUS)  failure-lines=$FAILURE_COUNT  selected=$SELECTED_COUNT  skipped=unknown  log=$LOG"
+    exit 1
+  fi
+  read -r SKIPPED PASSED INCOMPLETE <<< "$TOTALS"
 fi
 
 UNMATCHED=()
@@ -378,7 +410,11 @@ if [ -n "$FILTER_VALUE" ]; then
     IFS='|' read -ra ALTERNATIVES <<< "$FILTER_VALUE"
     for ALT in "${ALTERNATIVES[@]}"; do
       set +e
-      COUNT="$(printf '%s\n' "$SELECTED" | command grep -cE -- "$ALT")"
+      PATTERN="$ALT"
+      if [[ "$ALT" =~ ^[A-Za-z0-9_]+Tests$ ]]; then
+        PATTERN="(^|[.])$ALT([./]|$)"
+      fi
+      COUNT="$(printf '%s\n' "$SELECTED" | command grep -cE -- "$PATTERN")"
       GREP_STATUS=$?
       set -e
       if [ "$GREP_STATUS" -eq 2 ]; then
@@ -398,7 +434,7 @@ if [ -n "$FILTER_VALUE" ]; then
       case "$COUNT" in ''|*[!0-9]*) COUNT_UNREADABLE=1 ;; esac
       if [ "$COUNT_UNREADABLE" -eq 1 ]; then
         echo "!! cannot read how many selected test case(s) matched '$ALT' from the log at $LOG (grep's exit status was neither 0, 1 nor 2, or its output was not a plain integer) — refusing to judge a run from a log this script cannot read" >&2
-        echo "==> FAIL (runner exit=1, swift test exit=$STATUS)  failure-lines=unknown  selected=unknown  log=$LOG (unreadable)"
+        echo "==> FAIL (runner exit=1, swift test exit=$STATUS)  failure-lines=unknown  selected=unknown  skipped=unknown  log=$LOG (unreadable)"
         exit 1
       fi
       echo "    '$ALT' -> $COUNT"
@@ -440,7 +476,12 @@ if [ "${#UNREADABLE[@]}" -gt 0 ]; then
   echo "!! filter alternative(s) could not be checked (unreadable by grep -E): ${UNREADABLE[*]}" >&2
   [ "$FAIL" -eq 0 ] && FAIL=1
 fi
-if [ "$ZERO_RAN" -eq 1 ]; then
+if [ "$ZERO_RAN" -eq 1 ] || [ "$SELECTED_COUNT" -eq 0 ]; then
+  if [ -z "$FILTER_VALUE" ]; then echo "!! no cases were selected" >&2; fi
+  [ "$FAIL" -eq 0 ] && FAIL=1
+fi
+if [ "$INCOMPLETE" -ne 0 ]; then
+  echo "!! the log contains a failed or incomplete test case" >&2
   [ "$FAIL" -eq 0 ] && FAIL=1
 fi
 # The last line printed has to carry this runner's own verdict, not just
@@ -448,10 +489,13 @@ fi
 # --filter alternative still fails the run (or exit non-zero itself), and a
 # reader taking only the tail (the header warns against it, but it happens)
 # must not read that as green.
-if [ "$FAIL" -eq 0 ]; then
+if [ "$FAIL" -eq 0 ] && [ "$SKIPPED" != unknown ] && [ "$PASSED" -eq 0 ]; then
+  VERDICT=SKIPPED
+  FAIL=1
+elif [ "$FAIL" -eq 0 ]; then
   VERDICT=PASS
 else
   VERDICT=FAIL
 fi
-echo "==> $VERDICT (runner exit=$FAIL, swift test exit=$STATUS)  failure-lines=$FAILURE_COUNT  selected=$SELECTED_COUNT  log=$LOG"
+echo "==> $VERDICT (runner exit=$FAIL, swift test exit=$STATUS)  failure-lines=$FAILURE_COUNT  selected=$SELECTED_COUNT  skipped=$SKIPPED  log=$LOG"
 exit $FAIL

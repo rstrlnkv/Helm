@@ -45,28 +45,43 @@ public final class FolderWatcher: @unchecked Sendable {
 
     public func stop() { queue.async { [self] in stopStream() } }
 
+    // The stream owns its callback context. An unretained reference to the
+    // watcher can outlive it during invalidation, and retaining it directly
+    // would keep the stream and its owner alive forever.
+    private final class Sink {
+        weak var owner: FolderWatcher?
+        init(_ owner: FolderWatcher) { self.owner = owner }
+    }
+
     /// Whether a stream is running when this returns.
     private func start(_ folders: [String]) -> Bool {
+        let sink = Sink(self)
+        defer { withExtendedLifetime(sink) {} }
         var context = FSEventStreamContext(
             version: 0,
-            info: Unmanaged.passUnretained(self).toOpaque(),
-            retain: nil, release: nil, copyDescription: nil)
+            info: Unmanaged.passUnretained(sink).toOpaque(),
+            retain: { info in
+                guard let info else { return nil }
+                return UnsafeRawPointer(Unmanaged<Sink>.fromOpaque(info).retain().toOpaque())
+            },
+            release: { info in
+                if let info { Unmanaged<Sink>.fromOpaque(info).release() }
+            },
+            copyDescription: nil)
 
         let callback: FSEventStreamCallback = { _, info, count, paths, _, _ in
             guard let info, let paths = paths.assumingMemoryBound(to: UnsafePointer<CChar>?.self)
                 as UnsafeMutablePointer<UnsafePointer<CChar>?>? else { return }
-            let watcher = Unmanaged<FolderWatcher>.fromOpaque(info).takeUnretainedValue()
+            guard let watcher = Unmanaged<Sink>.fromOpaque(info).takeUnretainedValue().owner else { return }
             watcher.onChange((0..<count).compactMap { index in paths[index].map { String(cString: $0) } })
         }
 
-        // A second of latency: a download in progress writes many times, and
-        // acting on the first write would move a half-written file. Coalescing
-        // is the difference between a rule that works and one that corrupts.
+        // Coalesce the first write in an idle folder too. NoDefer would
+        // report it immediately, before the next writes have arrived.
         stream = FSEventStreamCreate(
             kCFAllocatorDefault, callback, &context, folders as CFArray,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 1.0,
             FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents |
-                                     kFSEventStreamCreateFlagNoDefer |
                                      kFSEventStreamCreateFlagIgnoreSelf))
         guard let stream else { return false }
         FSEventStreamSetDispatchQueue(stream, queue)

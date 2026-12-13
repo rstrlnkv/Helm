@@ -15,18 +15,23 @@ public enum RepoSource {
     /// The directory holding `Package.swift`, found by walking up from this
     /// file — which is in the repository by construction.
     ///
-    /// A wrong answer is not silent: every reader below throws when the file it
-    /// was asked for is not there, and the tests that use them assert what they
-    /// read before asserting anything about it.
+    /// A missing manifest must stop source checks before any reader uses
+    /// the filesystem root as a repository.
     public static let root: URL = {
-        var url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        do {
+            return try root(above: URL(fileURLWithPath: #filePath).deletingLastPathComponent())
+        } catch { preconditionFailure("Cannot locate the repository: \(error)") }
+    }()
+
+    package static func root(above start: URL) throws -> URL {
+        var url = start
         while url.pathComponents.count > 1 {
             if FileManager.default.fileExists(atPath:
                 url.appendingPathComponent("Package.swift").path) { return url }
             url = url.deletingLastPathComponent()
         }
-        return url
-    }()
+        throw Failure("No Package.swift at or above \(start.path)")
+    }
 
     /// A file of the repository, by its path from the root.
     ///

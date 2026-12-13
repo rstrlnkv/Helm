@@ -42,8 +42,7 @@ extension CaptureOverlay {
     func render() {
         // The area moved or was replaced under a reading: its boxes were for the old one.
         if let held = reading, edit?.display != held.display || edit?.rect != held.rect {
-            held.task.cancel()
-            reading = nil
+            cancelReading()
         }
         if let edit {
             let held = edit.layers.selected

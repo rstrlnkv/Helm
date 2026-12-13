@@ -6,9 +6,8 @@ import HelmAppStrings
 
 /// What colour each update channel is, decided once.
 ///
-/// The page names each channel twice (the badge on the wordmark says which
-/// build this is, the picker says which one to follow), and the two must say
-/// the same word in the same colour.
+/// Only installed prerelease builds have a badge on the wordmark.
+/// The picker lists every subscription independently of the installed build.
 ///
 /// Orange is `HelmSignal.warning` because that is what it means: this channel
 /// ships rough edges on purpose. Beta is the accent, which is what macOS uses
@@ -123,22 +122,24 @@ struct AboutHelmView: View {
 
     private var hero: some View {
         HelmAppHero(active: updater.checking, tagline: AppStr.tagline,
-                    spoken: badgeAccessibilityLabel) { badge }
+                    spoken: badgeAccessibilityLabel) {
+            if let installedBadge {
+                HelmBadge(installedBadge, tint: ChannelInk.fill(updater.installedPhase), emphasis: .prominent)
+            }
+        }
     }
 
-    private var installedBadge: String {
+    private var installedBadge: String? {
         switch updater.installedPhase {
-        case .stable: AppStr.channelName(.stable).uppercased()
+        case .stable: nil
         case .beta: AppStr.betaBadge
         case .dev: AppStr.devBadge
         }
     }
 
-    private var badge: some View {
-        HelmBadge(installedBadge, tint: ChannelInk.fill(updater.installedPhase), emphasis: .prominent)
+    private var badgeAccessibilityLabel: String {
+        installedBadge.map { "Helm, \($0)" } ?? "Helm"
     }
-
-    private var badgeAccessibilityLabel: String { "Helm, \(installedBadge)" }
 
     // MARK: - Instrument row
 

@@ -32,6 +32,29 @@ final class ARemovalCanBeWatchedAndStoppedTests: XCTestCase {
         engine.stopRemoval()
     }
 
+    func testReplacingTheVerifiedCopyBeforeTheMoveDoesNotTrashTheNewFile() async throws {
+        let plans = try plans(1)
+        let copy = URL(fileURLWithPath: plans[0].remove)
+        let saved = directory.appendingPathComponent("verified-file")
+        let ticks = Ticks()
+        let engine = DuplicatesEngine(settings: suiteSealGuard(),
+                                      trashing: { _ in XCTFail("the replacement reached the Trash") })
+        let result = await engine.trash(plans) { tick in
+            ticks.add(tick)
+            guard case .moving = tick else { return }
+            do {
+                try FileManager.default.moveItem(at: copy, to: saved)
+                try Data("new content".utf8).write(to: copy)
+            } catch { XCTFail("could not replace the fixture: \(error)") }
+        }
+        XCTAssertEqual(ticks.seen, ["verified", "moving"])
+        XCTAssertEqual(try Data(contentsOf: saved), Data("the same bytes".utf8))
+        XCTAssertEqual(try Data(contentsOf: copy), Data("new content".utf8))
+        XCTAssertEqual(result.refused.map(\.reason), [.changedSinceScan])
+        XCTAssertTrue(result.removed.isEmpty)
+        XCTAssertEqual(result.freedBytes, 0)
+    }
+
     func testStopBetweenFilesIsANamedOutcomeAndNothingMoves() async throws {
         let parked = ParkedVerify()
         let recorder = TrashRecorder()

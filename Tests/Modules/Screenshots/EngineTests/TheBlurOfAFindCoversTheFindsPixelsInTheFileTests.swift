@@ -57,7 +57,7 @@ final class TheBlurOfAFindCoversTheFindsPixelsInTheFileTests: XCTestCase {
 
     /// What a find may leave of itself: nothing. Returns the pixels of the find that are the same in the file.
     private func survivors(scale: CGFloat, local: CGRect, boxes: [CGRect], kinds: [PrivateKind]? = nil, secondDisplay: Bool = false,
-                           file: StaticString = #filePath, line: UInt = #line) async throws -> (left: Int, of: Int, blurs: Int, steps: [AnnotationThickness]) {
+                           file: StaticString = #filePath, line: UInt = #line) async throws -> (left: Int, of: Int, blurs: Int, blocks: [CGFloat]) {
         let rig = try makeRig()
         let widthPoints: CGFloat = 400, heightPoints: CGFloat = 300
         let image = noise(width: Int(widthPoints * scale), height: Int(heightPoints * scale))
@@ -95,7 +95,7 @@ final class TheBlurOfAFindCoversTheFindsPixelsInTheFileTests: XCTestCase {
                 }
             }
         }
-        return (left, total, added, finds.map(\.step))
+        return (left, total, added, editing.layers.map(\.blockPoints))
     }
 
     /// The control for the picture: a blur drawn by hand over a box leaves no pixel of it, so a survivor below is the find's and not the noise's.
@@ -161,13 +161,9 @@ final class TheBlurOfAFindCoversTheFindsPixelsInTheFileTests: XCTestCase {
                 let box = CGRect(x: 0.25, y: 0.40, width: 0.4, height: normalisedHeight)
                 let out = try await survivors(scale: scale, local: local, boxes: [box])
                 XCTAssertEqual(out.left, 0, "scale \(scale), text \(heightPoints) pt: \(out.left) of \(out.of) pixels survive")
-                let step = try XCTUnwrap(out.steps.first)
-                let block = CGFloat(Pixelate.block(points: step.points(for: .blur), scale: scale)) / scale
-                // The text is as high as the box says, to the pixel; a thickest block that is lower than it is the
-                // one case where no block is high enough, and 40 pt is that case.
-                if heightPoints <= 24 {
-                    XCTAssertGreaterThanOrEqual(block, heightPoints - 1 / scale, "scale \(scale), text \(heightPoints) pt: the block is \(block) pt")
-                }
+                let points = try XCTUnwrap(out.blocks.first)
+                let block = CGFloat(Pixelate.block(points: points, scale: scale)) / scale
+                XCTAssertGreaterThanOrEqual(block, heightPoints - 1 / scale, "scale \(scale), text \(heightPoints) pt: the block is \(block) pt")
             }
         }
     }

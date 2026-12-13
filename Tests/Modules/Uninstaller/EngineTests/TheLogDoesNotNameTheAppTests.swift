@@ -20,9 +20,10 @@ final class TheLogDoesNotNameTheAppTests: XCTestCase {
         loggedLines(UninstallerEngine.moduleID)
     }
 
-    func testARefusedAppIsLoggedWithoutItsName() async {
-        let path = "/Applications/\(secret).app"
-        let engine = UninstallerEngine(home: URL(fileURLWithPath: "/Users/x"), apps: FakeApps(),
+    func testARefusedAppIsLoggedWithoutItsName() async throws {
+        let home = scratchDirectory("refused-app")
+        let path = try refusalFixture("Applications/\(secret).app", in: home)
+        let engine = UninstallerEngine(home: home, apps: FakeApps(),
                                        fs: FakeFS(existing: [:]),
                                        trash: FakeTrash(failing: [path]),
                                        running: FakeRunning(running: []),
@@ -31,6 +32,7 @@ final class TheLogDoesNotNameTheAppTests: XCTestCase {
         let result = await engine.trashPaths([path])
 
         XCTAssertEqual(result.failed, [path], "precondition: macOS refused the app")
+        XCTAssertEqual(result.failures.map(\.message), ["denied"])
         XCTAssertTrue(logged.contains { $0.hasPrefix("trash refused ") },
                       "the refusal line was not written, so an absence proves nothing: \(logged)")
         XCTAssertFalse(logged.contains { $0.contains(secret) },
@@ -77,10 +79,13 @@ final class TheLogDoesNotNameTheAppTests: XCTestCase {
 
     /// A bundle one folder down and one in the home's own Applications folder:
     /// the leaf is still the app's name.
-    func testNestedBundlesAreRefusedWithoutTheirNames() async {
-        let paths = ["/Applications/Setapp/\(secretTool).app", "/Users/x/Applications/\(secretTool).app"]
+    func testNestedBundlesAreRefusedWithoutTheirNames() async throws {
+        let root = scratchDirectory("refused-nested-app")
+        let paths = try ["Applications/Setapp/\(secretTool).app", "Users/x/Applications/\(secretTool).app"]
+            .map { try refusalFixture($0, in: root) }
         let result = await engine(trash: FakeTrash(failing: paths)).trashPaths(paths)
         XCTAssertEqual(Set(result.failed), Set(paths), "precondition: macOS refused both")
+        XCTAssertEqual(result.failures.map(\.message), ["denied", "denied"])
         assertLogged("trash refused ", without: [secretTool])
     }
 }

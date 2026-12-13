@@ -273,6 +273,7 @@ enum ScStr {
         case .noPermission: L(.noPermissionBody)
         case .captureFailed: L(.refusalCaptureFailed)
         case .displayGone: L(.refusalDisplayGone)
+        case .displayChanged: L(.refusalDisplayChanged)
         case .windowGone: L(.refusalWindowGone)
         case .write(.noFolder), .write(.notAFolder): L(.refusalNoFolder)
         case .write(.noPermission): L(.refusalNoWritePermission)

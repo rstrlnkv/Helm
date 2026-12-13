@@ -51,6 +51,25 @@ final class RedactSoftwareLeavesNobodyFedTests: XCTestCase {
 
     // MARK: - The leaf
 
+    func testAnIdentifierEndingInAFileTypeKeepsOneTagAcrossLibraryFolders() {
+        let home = "/Users/x"
+        for id in ["com.sample.log", "com.sample.db", "com.sample.APP", "com.sample.plist"] {
+            for name in ["Containers", "Caches", "Application Support", "Group Containers",
+                         "Application Scripts", "Logs", "WebKit", "HTTPStorages"] {
+                let path = "/Library/\(name)/"
+                XCTAssertEqual(Redact.path(home + path + id, leaf: .softwareName, home: home),
+                               "~" + path + Redact.app(id))
+            }
+            for (folder, suffix) in [("Preferences", ".plist"), ("HTTPStorages", ".binarycookies")] {
+                let path = "/Library/\(folder)/"
+                XCTAssertEqual(Redact.path(home + path + id + suffix, leaf: .softwareName, home: home),
+                               "~" + path + Redact.app(id) + suffix)
+            }
+        }
+        XCTAssertEqual(Redact.path("/Applications/Logs/Example.app", leaf: .softwareName),
+                       "/Applications/Logs/" + Redact.app("Example") + ".app")
+    }
+
     /// Two dots, neither of them a known type at the end: the whole leaf is the
     /// name; `deletingPathExtension` would read `Foo.app.zip` as stem `Foo.app`
     /// and tag a different string.

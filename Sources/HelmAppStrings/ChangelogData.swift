@@ -83,6 +83,28 @@ public enum Changelog {
     /// Computed so `line(_:)` resolves against the current language each time.
     public static var entries: [ChangelogEntry] {
         [
+            ChangelogEntry(version: "0.12.1", date: "2026-12-13", items: [
+                ChangeItem(kind: .upd, text: line(.Changelog.theAboutPageShowsAChannelBadgeOnlyForBetaAndDevBuildsTheUpdateChannelRemainsASeparateChoice)),
+                ChangeItem(kind: .fix, text: line(.Changelog.finishingAnUnchangedScreenshotStillCopiesItAndSharingStillOpensThePickerNeitherActionRewritesTheSavedFile)),
+                ChangeItem(kind: .fix, text: line(.Changelog.theScreenshotEditorWaitsForTextBlurringToFinishBeforeSharingOrSavingAndKeepsYourEditsIfDeliveryFails)),
+                ChangeItem(kind: .fix, text: line(.Changelog.helmRechecksFilesBeforeMovingThemToTheTrashIncludingDuplicatesReplacedAfterComparison)),
+                ChangeItem(kind: .fix, text: line(.Changelog.backgroundScansCountOnlyTheSpaceAFolderGainedAndDiscardIncompleteDirectoryListings)),
+                ChangeItem(kind: .fix, text: line(.Changelog.keepAwakeDistinguishesADesktopUpsFromALaptopBatteryAndKeepsATextCountdownVisibleDuringVpnActivity)),
+                ChangeItem(kind: .fix, text: line(.Changelog.commandsThatTimeOutNoLongerKeepWaitingForALaunchSlotOrAProcessThatClosedItsOutput)),
+                ChangeItem(kind: .fix, text: line(.Changelog.theUpdaterCanReadDownloadChecksumsInReleaseNotesWithWindowsLineEndings)),
+                ChangeItem(kind: .fix, text: line(.Changelog.vpnRulesCheckTheApplicationSignatureBeforeTrustingItsIdentity)),
+            ]),
+            ChangelogEntry(version: "0.12.0", date: "2026-12-12", items: [
+                ChangeItem(kind: .new, text: line(.Changelog.launchpadCanOpenFromItsOwnDockIcon)),
+                ChangeItem(kind: .upd, text: line(.Changelog.chooseStableBetaOrDevUpdatesInstallingANewerStableReleaseKeepsYourSelectedChannel)),
+                ChangeItem(kind: .upd, text: line(.Changelog.helmVerifiesPublisherAuthorizationAndChecksForWithdrawnUpdatesBeforeReplacingTheApp)),
+                ChangeItem(kind: .upd, text: line(.Changelog.toolbarTabsStayCentredOverTheDetailCardAndCollapseIntoAMenuWhenSpaceRunsOutSearchExpandsInTheToolbarWithoutOpeningAPopover)),
+                ChangeItem(kind: .upd, text: line(.Changelog.theDetailCardHasAThinOutlineInDarkModeAndKeepsItsShadowWithoutAnOutlineInLightMode)),
+                ChangeItem(kind: .fix, text: line(.Changelog.helmRestoresThePreviousAppIfMacOSRefusesToLaunchAnUpdate)),
+                ChangeItem(kind: .fix, text: line(.Changelog.detailPagesShareOneBackdropAndRespectMacOSsWallpaperTintSetting)),
+                ChangeItem(kind: .fix, text: line(.Changelog.logsMoreActionsMenuShowsNamedUsableCommandsInsteadOfBlankOrDisabledRowsLoggingStaysOnInDevBuilds)),
+                ChangeItem(kind: .fix, text: line(.Changelog.resizingKeepsToolbarSearchTextAndSelectionAndSwitchingGlassTabsKeepsTheNativeSelectionAnimation)),
+            ]),
             ChangelogEntry(version: "0.11.1", date: "2026-11-16", items: [
                 ChangeItem(kind: .fix, text: line(.Changelog.toolbarTabsNoLongerJumpWhenSettingsFirstOpens)),
                 ChangeItem(kind: .upd, text: line(.Changelog.concurrencyWarningsClearedAcrossTheApp)),
