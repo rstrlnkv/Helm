@@ -15,15 +15,10 @@ import Security
 /// Here rather than in the module because `HelmRuntime` reads it too
 /// (`AppBuild` reads the cdhash), and a runtime cannot import a module.
 ///
-/// **What this buys and what it does not.** A team identifier is issued by Apple
-/// and cannot be claimed by somebody else's build, so for any app from the App
-/// Store or a Developer ID vendor this is a real bind. An ad-hoc-signed bundle
-/// carries no team identifier and its signing identifier is usually just its
-/// bundle id — which the attacker is already assumed to be able to spell — so
-/// for those the check adds no more than the identifier did. An unsigned bundle
-/// has no signing identifier at all, and `isVerifiable` refuses it. The
-/// drive-by case (any bundle at all, matching only a plist string) is closed
-/// either way.
+/// The strict static check covers the local executable. It does not evaluate
+/// the distribution policy or verify every bundled resource. An ad-hoc
+/// signature has no team ID, so a matching signing ID alone does not establish
+/// a publisher. An unsigned bundle has no signing ID and is unverifiable.
 public struct CodeIdentity: Codable, Equatable, Sendable {
     public let signingID: String?
     public let teamID: String?
@@ -55,7 +50,7 @@ public struct CodeIdentity: Codable, Equatable, Sendable {
     /// reads as itself. Closing that needs the dynamic read *and* a recorded
     /// identity taken the same way, a change to what is stored.
     public static func of(bundleAt url: URL) -> CodeIdentity? {
-        guard let dictionary = signingInformation(ofBundleAt: url) else { return nil }
+        guard let dictionary = signingInformation(ofBundleAt: url, verifyCode: true) else { return nil }
         return CodeIdentity(
             signingID: dictionary[kSecCodeInfoIdentifier as String] as? String,
             teamID: dictionary[kSecCodeInfoTeamIdentifier as String] as? String)
@@ -92,10 +87,19 @@ public struct CodeIdentity: Codable, Equatable, Sendable {
     /// One reading for this file's two readers and
     /// `PermissionCheck.isAdHocSigned`; `kSecCodeInfoUnique` comes back under
     /// these same flags.
-    static func signingInformation(ofBundleAt url: URL) -> [String: Any]? {
+    static func signingInformation(ofBundleAt url: URL, verifyCode: Bool = false) -> [String: Any]? {
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess,
               let code else { return nil }
+        // Signing metadata can still be read after the executable changes.
+        // Per-app rules need a valid signature over the code. Resource and
+        // distribution checks belong to the installer, not a launch observer.
+        if verifyCode {
+            let flags = SecCSFlags(rawValue: kSecCSDoNotValidateResources | kSecCSStrictValidate)
+            let status = SecStaticCodeCheckValidity(code, flags, nil)
+            if status == errSecCSUnsigned { return [:] }
+            guard status == errSecSuccess else { return nil }
+        }
         var info: CFDictionary?
         guard SecCodeCopySigningInformation(
                 code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess

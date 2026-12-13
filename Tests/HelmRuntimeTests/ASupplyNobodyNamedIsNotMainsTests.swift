@@ -19,6 +19,28 @@ import IOKit.ps
 /// the Mac sleep is that module's.
 final class ASupplyNobodyNamedIsNotMainsTests: XCTestCase {
 
+    func testAUPSDoesNotGrantLidControlsOrHideTheLaptopBattery() {
+        let ups: [String: Any] = [kIOPSTypeKey: kIOPSUPSType, kIOPSCurrentCapacityKey: 90,
+                                  kIOPSMaxCapacityKey: 100, kIOPSPowerSourceStateKey: kIOPSBatteryPowerValue]
+        var laptop = ups
+        laptop[kIOPSTypeKey] = kIOPSInternalBatteryType
+        laptop[kIOPSCurrentCapacityKey] = 8
+        XCTAssertNil(PowerSource.internalBattery(in: [ups, nil, [:]]))
+        XCTAssertNotNil(PowerSource.internalBattery(in: [nil, ups, laptop]))
+        XCTAssertEqual(PowerSource.reading(from: [ups]), .init(onBattery: true, percent: 90))
+        XCTAssertEqual(PowerSource.reading(from: [ups, laptop])?.percent, 8)
+        XCTAssertEqual(PowerSource.reading(from: [laptop, ups])?.percent, 8)
+        laptop[kIOPSCurrentCapacityKey] = nil
+        XCTAssertNil(PowerSource.reading(from: [ups, laptop]))
+        XCTAssertNil(PowerSource.reading(from: [nil, ups]))
+        XCTAssertNil(PowerSource.reading(from: []))
+    }
+
+    func testAnOutOfRangeCapacityCannotCrashThePowerCheck() {
+        let source: [String: Any] = [kIOPSCurrentCapacityKey: Int.max, kIOPSMaxCapacityKey: 1]
+        XCTAssertEqual(PowerSource.reading(from: [source])?.percent, 100)
+    }
+
     // MARK: - The reading, against IOKit's own constants
 
     func testTheSystemsWordForMains() {

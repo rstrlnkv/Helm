@@ -29,8 +29,9 @@ Application Support under test through `TestScratch`, which sweeps the abandoned
 its prefix; `TestScratch.abandoned` is pure and its doc comment holds the judgement (`ScanJournal.abandonedTestJournals` forwards to it with the journal's prefix).
 
 `ScanComparison` is the arithmetic on those two lists and carries whether there was a
-previous one at all; `ScanNews` turns that into something worth saying, measured on
-appeared bytes alone, and reaches macOS through the one notification conversation in
+previous one at all. `ScanNews` counts only new bytes at each path, including growth.
+Shrinking a folder never triggers a notice or offsets another folder's growth.
+The notice reaches macOS through the one notification conversation in
 `NoticeChannel`. An attempt and a completion are two facts: a completion holds a module
 for the interval, an attempt for the shorter retry interval, and the attempt is written
 before the work so a crash mid-walk costs the gap rather than nothing.

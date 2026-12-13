@@ -17,7 +17,7 @@ public enum RuleAction: Codable, Equatable, Sendable {
     case sortIntoSubfolder(SortScheme)
     case rename(pattern: String)
     case addTag(String)
-    /// Through `UserFileScope.partition`, inside the engine, like everywhere
+    /// Through `UserFileScope.approve`, inside the engine, like everywhere
     /// else in Helm.
     case trash
 }

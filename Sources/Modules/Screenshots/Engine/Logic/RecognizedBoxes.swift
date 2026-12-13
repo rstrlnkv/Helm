@@ -26,7 +26,7 @@ public enum RecognizedBoxes {
     /// A box to blur: where, in points, and how coarse.
     public struct Placed: Sendable, Equatable {
         let rect: CGRect
-        let step: AnnotationThickness
+        let style: AnnotationStyle
     }
 
     /// Of the padding: across, in lines' heights, each side.
@@ -45,21 +45,23 @@ public enum RecognizedBoxes {
     /// calls for (`step(forTextHeight:)`); nil when `ink` is.
     static func place(_ normalised: CGRect, in source: Source) -> Placed? {
         guard let text = framePixels(of: normalised, in: source) else { return nil }
-        let step = step(forTextHeight: text.height / source.scale)
-        let side = Pixelate.block(points: step.points(for: .blur), scale: source.scale)
+        let height = text.height / source.scale
+        guard height.isFinite else { return nil }
+        let style = AnnotationStyle(thickness: step(forTextHeight: height), minimumBlock: height)
+        guard style.blockPoints * source.scale < CGFloat(Int.max / 2) else { return nil }
+        let side = Pixelate.block(points: style.blockPoints, scale: source.scale)
         let padded = text.insetBy(dx: -text.height * paddingAcross, dy: -text.height * paddingDown)
         let grid = CGFloat(side)
         let left = (padded.minX / grid).rounded(.down) * grid, top = (padded.minY / grid).rounded(.down) * grid
         let right = (padded.maxX / grid).rounded(.up) * grid, bottom = (padded.maxY / grid).rounded(.up) * grid
         let box = CGRect(x: left, y: top, width: right - left, height: bottom - top).intersection(source.pixels)
         guard !box.isNull, box.width > 0, box.height > 0 else { return nil }
-        return Placed(rect: points(box, scale: source.scale), step: step)
+        return Placed(rect: points(box, scale: source.scale), style: style)
     }
 
     /// **The blur's step for an automatic blur comes from the height of the text found,** not from the step the
     /// editor remembers: the smallest of the three whose block is at least that high, the thickest when none is.
-    /// Text taller than the thickest block (24 points) gets a block lower than itself, which can leave digits that
-    /// are read back out of the mosaic. A height that is not a number takes the thickest.
+    /// Above the thickest step the layer's minimum keeps the block as tall as the text.
     static func step(forTextHeight points: CGFloat) -> AnnotationThickness {
         guard points.isFinite else { return .thick }
         return AnnotationThickness.allCases.first { $0.points(for: .blur) >= points } ?? .thick

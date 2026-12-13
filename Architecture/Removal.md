@@ -11,6 +11,14 @@ made (Autopilot's trash action): it rechecks where the path leads as the last st
 the move, classifies a refusal the way the batch does, and returns where the Trash put
 the file. It opens no phase and writes no log line of its own.
 
+The batch callers pass `RemovalTarget` values from their scope check. They retain
+the requested path for reporting and the resolved parent and leaf for the move.
+An intermediate duplicate comparison or size calculation cannot authorize a
+replacement file. The target checks the parent and item identities again just
+before the move. A moved parent can account for a missing child in the same
+batch. The post-move check still refuses an unchanged entry. These checks
+reduce the race window but the final macOS Trash call still takes a path.
+
 Refusals are values rather than silences: `TrashFailure.Reason`
 (`Sources/HelmRuntime/PermissionCheck.swift`) names each reason, and `outOfScope` is
 Helm refusing before anything was attempted. `TrashFailure` classifies from the Cocoa

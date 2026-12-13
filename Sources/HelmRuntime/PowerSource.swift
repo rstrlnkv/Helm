@@ -19,6 +19,23 @@ public enum PowerSource {
         }
     }
 
+    // Keep an unreadable source in its original position. A UPS may be
+    // listed ahead of a laptop battery and a desktop may have only a UPS.
+    private static func descriptions() -> [[String: Any]?] {
+        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let sources = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef]
+        else { return [] }
+        return sources.map {
+            IOPSGetPowerSourceDescription(blob, $0)?.takeUnretainedValue() as? [String: Any]
+        }
+    }
+
+    static func internalBattery(in sources: [[String: Any]?]) -> [String: Any]? {
+        sources.lazy.compactMap { $0 }.first { $0[kIOPSTypeKey] as? String == kIOPSInternalBatteryType }
+    }
+
+    public static var hasInternalBattery: Bool { internalBattery(in: descriptions()) != nil }
+
     /// Nil when the dictionary IOKit handed back was incomplete — which is a
     /// different thing from "on mains" and from "0%", and callers decide which
     /// way to read it. Keep Awake treats an unreadable source as *not* on power,
@@ -29,19 +46,19 @@ public enum PowerSource {
     /// **"I don't know" must not arrive as 0%.** Keep Awake's battery guard
     /// reads a low figure as a critical battery and ends the session.
     public static func current() -> Reading? {
-        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let sources = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef],
-              let first = sources.first,
-              let description = IOPSGetPowerSourceDescription(blob, first)?
-                  .takeUnretainedValue() as? [String: Any]
-        else { return nil }
+        reading(from: descriptions())
+    }
+
+    static func reading(from sources: [[String: Any]?]) -> Reading? {
+        guard let description = internalBattery(in: sources) ?? sources.first.flatMap({ $0 }) else { return nil }
 
         let onBattery = description[kIOPSPowerSourceStateKey] as? String == kIOPSBatteryPowerValue
         guard let now = description[kIOPSCurrentCapacityKey] as? Int,
               let max = description[kIOPSMaxCapacityKey] as? Int, max > 0
         else { return nil }
 
-        return Reading(onBattery: onBattery, percent: Int((Double(now) / Double(max)) * 100.0))
+        let percent = (Double(now) / Double(max) * 100).clamped(to: 0...100)
+        return Reading(onBattery: onBattery, percent: Int(percent))
     }
 
     /// Which supply is running the Mac, in the two words this app reasons about.

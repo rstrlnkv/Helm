@@ -15,6 +15,10 @@ public enum StatusPlan {
     /// number, so the two cannot drift.
     public static let spinDuration: TimeInterval = 1.2
 
+    private static func counting(_ appearance: StatusAppearance, now: Date) -> Bool {
+        appearance.timerProgress != nil || (appearance.countdownUntil ?? .distantPast) > now
+    }
+
     /// Four tiers, in order: a module counting down owns the icon while it
     /// counts; otherwise a module whose spin is still running takes it;
     /// otherwise the first module that tints it; otherwise the first module
@@ -23,8 +27,8 @@ public enum StatusPlan {
     ///
     /// **The countdown tier is first, and `spins` depends on it.** A countdown
     /// is continuous state and a spin is a moment; the moment must not
-    /// interrupt the state, or the arc jumps backwards. `spins` refuses to move
-    /// an appearance with a `timerProgress`, but it only sees the appearance
+    /// interrupt the state, or the arc jumps backwards and a text-only
+    /// countdown disappears. `spins` only sees the appearance
     /// returned here, and no descriptor holds both fields (Keep Awake counts
     /// down, VPN spins), so the guard is reachable only with the countdown
     /// ranked above the spin.
@@ -45,7 +49,7 @@ public enum StatusPlan {
     /// arriving while another module owns the icon is not shown, and the spin
     /// that went with it carries the news.
     public static func choose(_ appearances: [StatusAppearance], now: Date) -> StatusAppearance {
-        if let counting = appearances.first(where: { $0.timerProgress != nil }) { return counting }
+        if let timer = appearances.first(where: { counting($0, now: now) }) { return timer }
         let spinEnd = { (a: StatusAppearance) in a.spinUntil ?? .distantPast }
         if let newest = appearances.filter({ spinEnd($0) > now }).max(by: { spinEnd($0) < spinEnd($1) }) {
             return newest
@@ -133,7 +137,7 @@ public enum StatusPlan {
         guard !reduceMotion else { return false }
         // A countdown owns this ring while it runs. Reachable only because
         // `choose` ranks a countdown above a spin.
-        guard appearance.timerProgress == nil else { return false }
+        guard !counting(appearance, now: now) else { return false }
         return (appearance.spinUntil ?? .distantPast) > now
     }
 

@@ -69,6 +69,11 @@ extension UpdatePromotionTests {
         }
         let data = try JSONSerialization.data(withJSONObject: rows)
         XCTAssertEqual(try UpdateCheck.manifests(data) { $0 == bytes && $1 == Data([1]) }, [m])
+        var windows = row
+        windows["body"] = "Release notes\r\n" + notes.replacingOccurrences(of: "\n", with: "\r\n")
+        let windowsData = try JSONSerialization.data(withJSONObject: [windows])
+        XCTAssertEqual(try UpdateCheck.manifests(windowsData) { $0 == bytes && $1 == Data([1]) }, [m])
+        XCTAssertTrue(try UpdateCheck.manifests(windowsData) { _, _ in false }.isEmpty)
         XCTAssertTrue(try UpdateCheck.manifests(data, publicKey: Data(repeating: 0, count: 32)).isEmpty)
         XCTAssertThrowsError(try UpdateCheck.manifests(Data("{}".utf8), publicKey: Data()))
     }

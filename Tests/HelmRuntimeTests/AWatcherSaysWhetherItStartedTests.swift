@@ -15,6 +15,25 @@ import HelmTestSupport
 /// for a change notification to finish.
 final class AWatcherSaysWhetherItStartedTests: XCTestCase {
 
+    func testAnIdleWatcherAlsoCoalescesTheFirstWrite() {
+        let root = scratchDirectory("watcher-first-write")
+        let file = root.appendingPathComponent("first-write")
+        let changed = DispatchSemaphore(value: 0)
+        let watcher = FolderWatcher { paths in
+            if paths.contains(where: { $0.hasSuffix("/first-write") }) { changed.signal() }
+        }
+        defer { watcher.stop() }
+        guard started(watcher, [root.path]) == true else { return XCTFail("FSEvents did not start") }
+
+        // The stream ignores writes by this process. Make a separate process
+        // write, and require delivery as well as a real coalescing interval.
+        let clock = ContinuousClock()
+        let began = clock.now
+        XCTAssertEqual(HelmProcess.run("/usr/bin/touch", [file.path], timeout: 3).status, 0)
+        XCTAssertEqual(changed.wait(timeout: .now() + 6), .success)
+        XCTAssertGreaterThanOrEqual(began.duration(to: clock.now), .milliseconds(850))
+    }
+
     /// The answer, waited for rather than assumed: it comes back on the watcher's
     /// queue. Nil if it never came, which is a different failure from `false`.
     private func started(_ watcher: FolderWatcher, _ folders: [String]) -> Bool? {

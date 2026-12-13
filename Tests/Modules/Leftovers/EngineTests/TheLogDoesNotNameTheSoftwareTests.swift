@@ -37,7 +37,7 @@ final class TheLogDoesNotNameTheSoftwareTests: XCTestCase {
     }
 
     /// Both refusals a removal can write, in one batch: one path the gate turns away
-    /// and one macOS does.
+    /// and one missing file refused before the move.
     private func refusals() async -> [String] {
         let outOfScope = home.appendingPathComponent("Documents/\(bundleID).plist").path
         let inScope = home.appendingPathComponent("Library/Preferences/\(bundleID).plist").path

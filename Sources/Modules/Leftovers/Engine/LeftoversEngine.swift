@@ -130,7 +130,7 @@ public final class LeftoversEngine: ModuleEngine, @unchecked Sendable {
             // engine refusing to act on a path outside an app's own folders no
             // matter who asked. The gate stays here — `HelmTrash` takes paths
             // that have already passed one.
-            let (allowed, refused) = RemovableScope.partition(Array(Set(paths)),
+            let (allowed, refused) = RemovableScope.approve(Array(Set(paths)),
                                                               home: self.home.path)
             // Through `HelmTrash`, which classifies each refusal, so a refusal by
             // Full Disk Access reaches the screen as a sentence rather than an
@@ -148,7 +148,7 @@ public final class LeftoversEngine: ModuleEngine, @unchecked Sendable {
             // exists for — a settings file is `com.acme.tool.plist`, a launch agent its
             // label. A refusal by Full Disk Access is an ordinary outcome here, so these
             // lines fill a log a person attaches to a bug report.
-            return HelmTrash.remove(allowed: allowed, outOfScope: refused,
+            return HelmTrash.remove(approved: allowed, outOfScope: refused,
                                     module: Self.moduleID, leaf: .softwareName)
         }
     }
