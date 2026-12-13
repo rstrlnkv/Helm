@@ -7,6 +7,14 @@ import Module_Screenshots_Engine
 /// When the module goes off, the bar leaves the screen and forgets the overlay it picked on.
 @MainActor
 final class TheModuleOffTakesTheBarAndForgetsTheOverlayTests: XCTestCase {
+    func testTheSimulatedRefusalDoesNotPresentARealToast() throws {
+        let box = try PanelRig.rig(in: self)
+        let toast = box.controller.toast
+        toast.showRefusal(.captureFailed)
+        XCTAssertNotNil(toast.model.refusal)
+        XCTAssertNil(toast.panel)
+    }
+
     func testCancellingThePanelKeepsThePreviousClipboardOnlyShot() throws {
         let box = try PanelRig.rig(in: self)
         let controller = box.controller
