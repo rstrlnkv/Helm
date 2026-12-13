@@ -42,16 +42,22 @@ public enum RemovableScope {
         "/Applications/Utilities",
     ]
 
-    static func isRemovable(_ path: String,
-                                   home: String = NSHomeDirectory()) -> Bool {
-        // Resolve first: `..` is invisible to a prefix test but not to the
-        // filesystem, which is what actually performs the removal, and neither
-        // is a symlinked ancestor, which `trashItem` follows (`PathCanonical`).
-        let resolved = PathCanonical.resolvingAncestors(path)
-        guard !resolved.hasSuffix("/"), resolved != "/" else { return false }
-        for bad in forbidden where resolved == bad || resolved.hasPrefix(bad + "/") {
-            return false
-        }
+    static func isRemovable(_ path: String, home: String = NSHomeDirectory()) -> Bool {
+        guard let name = PathCanonical.removalName(path) else { return false }
+        return allows(name, home: PathCanonical.physicalDirectory(home) ?? home)
+    }
+
+    package static func approve(_ paths: [String], home: String = NSHomeDirectory())
+        -> (allowed: [RemovalTarget], refused: [String]) {
+        let base = PathCanonical.physicalDirectory(home) ?? home
+        return RemovalTarget.approve(paths) { allows($0, home: base) }
+    }
+
+    private static func allows(_ resolved: String, home: String) -> Bool {
+        let parts = PathCanonical.components(of: resolved)
+        guard !forbidden.contains(where: {
+            PathCanonical.atOrBelow(parts, PathCanonical.components(of: $0))
+        }) else { return false }
         // **The positional refusals come first, above the `.app` clause**,
         // which returns `true` before any later test: below them it relaxes
         // only the roots list. Above them `/Volumes/Ext.app` would be removable
@@ -62,7 +68,6 @@ public enum RemovableScope {
         // `lowercased()` is full Unicode case folding, which changes the length
         // of some strings, and a prefix test against a different string is not a
         // prefix test.
-        let parts = resolved.split(separator: "/")
         // Nothing at the top level of the boot volume is a file somebody means
         // to remove — their contents still are.
         guard parts.count > 1 else { return false }

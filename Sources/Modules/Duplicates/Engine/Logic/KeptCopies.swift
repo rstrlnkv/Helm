@@ -4,7 +4,7 @@ import Foundation
 /// in the same batch may take.
 ///
 /// **The gates beside this one answer about a path or about a pair, and neither
-/// can see this.** `UserFileScope.partition` asks whether a path belongs to the
+/// can see this.** `UserFileScope.approve` asks whether a path belongs to the
 /// person; `DuplicateVerification` asks whether one pair is still what the scan
 /// said it was. Both say yes to each half of `[a→keep b, b→keep a]`: two plans
 /// each valid alone that together take every copy of the content.

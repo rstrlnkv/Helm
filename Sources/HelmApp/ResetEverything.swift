@@ -63,7 +63,8 @@ import HelmRuntime
         let paths = ResetPlan.trashPaths(home: home, identifier: Bundle.main.bundleIdentifier)
             .filter { FileManager.default.fileExists(atPath: $0) }
 
-        let result = HelmTrash.remove(allowed: paths, module: "reset")
+        let approved = UserFileScope.approve(paths)
+        let result = HelmTrash.remove(approved: approved.allowed, outOfScope: approved.refused, module: "reset")
         HelmLog.shared.info("reset",
                             "removed \(result.removed.count), refused \(result.refused.count)")
     }

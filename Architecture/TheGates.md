@@ -24,8 +24,11 @@ asks where a read nobody is watching may begin and how far it may descend. The d
 of `WatchScope` and `ScanRoot` say what the others cannot answer.
 
 Paths reach `RemovableScope` and `UserFileScope` through
-`Sources/HelmRuntime/PathCanonical.swift`, which resolves symlinked ancestors and leaves
-the leaf alone, so a stale alias is trashed rather than chased. `ScanRoot` uses its
+`Sources/HelmRuntime/PathCanonical.swift`. The gates reject relative paths and
+special root namespaces, then ask the filesystem to resolve the parent before
+collapsing dot segments. The leaf stays a directory entry, so removing a
+symlink leaves its destination untouched. A preview of a missing candidate
+can still show which scope it belongs to. `ScanRoot` uses its
 `resolvingWholePath`, which resolves the leaf too, because it reads what the path points
 at rather than removing the name (`PathCanonical.swift` says why). `WatchScope` canonicalises on its own, resolving the
 whole path, leaf included, as far as it exists. `PathCanonical.ancestryIdentity(of:)` returns the device and inode of the directory the resolved parent chain leads to, which

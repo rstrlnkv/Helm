@@ -307,9 +307,9 @@ public final class DuplicatesEngine: ModuleEngine, BackgroundScanning, @unchecke
             let (honoured, contradicted) = KeptCopies.partition(plans)
             var byPath: [String: DuplicatePlan] = [:]
             for plan in honoured { byPath[plan.remove] = plan }
-            let (inScope, outOfScope) = UserFileScope.partition(Array(byPath.keys))
+            let (inScope, outOfScope) = UserFileScope.approve(Array(byPath.keys))
 
-            var allowed: [String] = []
+            var allowed: [RemovalTarget] = []
             var stale: [String] = []
             // Apart from `stale`, because the verdicts are two facts
             // (`refusals` says which).
@@ -321,13 +321,14 @@ public final class DuplicatesEngine: ModuleEngine, BackgroundScanning, @unchecke
                 // Before the phase ends, as `HelmTrash` takes it: the line names
                 // what else runs beside the label it excludes.
                 defer { HelmLog.shared.memory("duplicates.verify") }
-                for path in inScope {
+                for target in inScope {
+                    let path = target.path
                     // Between files, never mid-read: a pair that began its
                     // verification finishes it, so a verdict is never partial.
                     if stop.isStopped { return true }
                     guard let plan = byPath[path] else { continue }
                     switch verify(path, plan.keep) {
-                    case .identical: allowed.append(path)
+                    case .identical: allowed.append(target)
                     case .changed: stale.append(path)
                     case .unreadable: unreadable.append(path)
                     }
@@ -383,7 +384,7 @@ public final class DuplicatesEngine: ModuleEngine, BackgroundScanning, @unchecke
                                   + outOfScope + stale + unreadable + contradicted)
             // From here a stop is too late: the Trash has the batch.
             progress?(.moving)
-            let result = HelmTrash.remove(allowed: allowed, outOfScope: outOfScope,
+            let result = HelmTrash.remove(approved: allowed, outOfScope: outOfScope,
                                           sharedWith: Array(staysBehind),
                                           module: Self.moduleID, trashing: trashing)
             // A new value rather than a mutation: the reply is immutable on
