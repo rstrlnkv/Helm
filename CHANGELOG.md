@@ -10,6 +10,10 @@ only once it has no known problems left.
 
 ## [Unreleased]
 
+### Added
+
+- Helm can now download updates automatically on unmetered connections. You choose when to install them.
+
 ## 0.12.1 — 2026-12-13
 
 ### Changed

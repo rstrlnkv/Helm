@@ -224,6 +224,25 @@ struct AboutUpdateCard: View {
                         .onChange(of: channel) { _, newValue in updater.setChannel(newValue) }
                 }
                 HelmSettingsNote(AppStr.channelNote(channel))
+                Toggle(isOn: Binding(get: { updater.automaticChecks }, set: updater.setAutomaticChecks)) {
+                    Text(AppStr.automaticChecks).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                }
+                Toggle(isOn: Binding(get: { updater.automaticDownloads }, set: updater.setAutomaticDownloads)) {
+                    Text(AppStr.automaticDownloads).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                }
+                .disabled(!updater.automaticChecks)
+                if updater.downloadSettingUnavailable {
+                    HelmSettingsNote(AppStr.downloadSettingUnavailable)
+                }
+                if card != .lastChecked {
+                    HStack {
+                        HelmSettingsNote(lastCheckedText)
+                        Spacer()
+                        if card == .ready || card == .failed || card == .digestMismatch {
+                            Button(AppStr.checkNow) { updater.checkNow() }
+                        }
+                    }
+                }
             }
             .padding(.horizontal, HelmSpace.s5)
             .padding(.vertical, HelmSpace.s5)
@@ -257,7 +276,18 @@ struct AboutUpdateCard: View {
         // build error here rather than a card quietly drawing the wrong thing.
         switch card {
         case .downloading:
-            statusLine(AppStr.downloadingUpdate)
+            VStack(alignment: .leading, spacing: HelmSpace.s3) {
+                HStack {
+                    Text(AppStr.downloadingUpdate)
+                    Spacer()
+                    Button(HelmWord.cancel) { updater.cancelDownload() }
+                }
+                if let progress = updater.progress {
+                    ProgressView(progress)
+                } else {
+                    ProgressView(value: nil as Double?)
+                }
+            }
         case .installing:
             statusLine(AppStr.installingUpdate)
         case .checking:
@@ -293,12 +323,16 @@ struct AboutUpdateCard: View {
             VStack(alignment: .leading, spacing: HelmSpace.s5) {
                 HStack(spacing: HelmSpace.s5) {
                     statusIcon("arrow.down.circle.fill", .accentColor)
-                    Text(AppStr.updateReady).lineLimit(1)
+                    Text(updater.downloaded ? AppStr.updateDownloaded : AppStr.updateReady)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                 }
                 if let offer = updater.available, let candidate = offer.manifest {
                     Text("\(AppStr.channelName(candidate.phase)) · \(candidate.version) (\(String(candidate.build)))")
                         .font(HelmText.rowTitle)
+                    if updater.waitingForNetwork {
+                        HelmSettingsNote(AppStr.waitingForNetwork)
+                    }
                     if candidate.phase != updater.installedPhase {
                         HelmSettingsNote(AppStr.keepUpdateChannel)
                     }
@@ -356,21 +390,13 @@ struct AboutUpdateCard: View {
             .buttonStyle(.borderedProminent)
     }
 
-    /// "Checked 2 hours ago" from the stored timestamp, or a never-checked note.
-    private var lastCheckedText: String {
-        let stamp = AppSettings.store.int(UpdateService.lastCheckKey, default: 0)
-        // The same reading `checkOnLaunch` makes of the same key, so the line
-        // cannot say "checked 2 hours ago" about a number that stopped the
-        // check from running.
-        // Two refusals, one door: a stamp ahead of the clock is one the check
-        // itself will not have, and a stamp with no age to word is one this
-        // line cannot finish. Both fall to the note that also carries the
-        // button — «Проверялось » with nothing after it would not.
-        guard let when = UpdateCheck.lastChecked(stored: stamp, now: Date()),
-              let age = HelmDates.age(when) else {
-            return AppStr.neverChecked
-        }
-        return AppStr.lastChecked(age)
+    private var lastCheckedText: String { Self.lastChecked(updater.lastCheck, now: Date()) }
+
+    /// The card may remain open for hours. Show a fixed timestamp, including
+    /// during the first second when a relative age would have no past tense.
+    static func lastChecked(_ stamp: Int, now: Date) -> String {
+        guard let when = UpdateCheck.lastChecked(stored: stamp, now: now) else { return AppStr.neverChecked }
+        return AppStr.lastChecked(HelmDates.dayAndMinute(when))
     }
 
     /// Always spinning: every state that draws this line is work in flight.

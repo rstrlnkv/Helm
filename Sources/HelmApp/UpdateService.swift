@@ -3,9 +3,9 @@ import Foundation
 import HelmRuntime
 import HelmAppStrings
 
-/// Checks the subscribed feed. Only an explicit install action starts a download.
+/// Checks the subscribed feed. Only an explicit install action can hand over a bundle.
 @MainActor final class UpdateService: ObservableObject {
-    static let shared = UpdateService()
+    static let shared = UpdateService(guardOfDownloads: SettingGuard(keys: SettingsSealKey.overScanSettings))
 
     struct Release: Equatable {
         let version: String
@@ -43,7 +43,30 @@ import HelmAppStrings
     }
 
     /// Settable from the module so a test can stand an offer in place before `decline`.
-    @Published var available: Release?
+    @Published var available: Release? {
+        didSet {
+            if available != oldValue { discardTransfer() }
+        }
+    }
+
+    @Published private(set) var automaticChecks: Bool
+    @Published private(set) var automaticDownloads = false
+    @Published private(set) var downloadSettingUnavailable = false
+    @Published private(set) var progress: Progress?
+    @Published private(set) var link: UpdateLink = .unknown
+    @Published private var prepared: UpdateDownload.Package?
+    var downloaded: Bool { prepared != nil }
+    var waitingForNetwork: Bool { wantsDownload && link != .unrestricted }
+
+    private let guardOfDownloads: SettingGuard?
+    private let paths: @Sendable () -> AsyncStream<UpdateLink>
+    private var monitoring: Task<Void, Never>?
+    private var settings = LatestRequest()
+    private var transfer: Task<Void, Never>?
+    private var automaticTransfer = false
+    private static let checkKey = "automaticUpdateChecks"
+    private static let downloadKey = "automaticUpdateDownload"
+    private static let declinedKey = "declinedUpdateDigest"
     /// What the channel's newest release is, when the running build is a
     /// prerelease ahead of it. Nil in every other state, including while an
     /// update is on offer.
@@ -71,8 +94,13 @@ import HelmAppStrings
          channelBacking: KeyValueStore = UserDefaults.standard,
          installed: Installed? = nil,
          handOver: @escaping Installer.Handover = Installer.replaceAndRelaunch,
-         download: @escaping Download = { try await URLSession.shared.download(for: $0) },
+         download: Download? = nil,
+         guardOfDownloads: SettingGuard? = nil,
+         paths: @escaping @Sendable () -> AsyncStream<UpdateLink> = UpdateLink.changes,
          readPage: @escaping @Sendable (Data) throws -> [UpdateManifest] = UpdateService.readPublishedPage) {
+        automaticChecks = store.bool(Self.checkKey, default: true)
+        self.guardOfDownloads = guardOfDownloads
+        self.paths = paths
         self.installed = installed ?? Installed()
         self.handOver = handOver
         self.readPage = readPage
@@ -83,7 +111,7 @@ import HelmAppStrings
         self.channelBacking = channelBacking
     }
 
-    private let download: Download
+    private let download: Download?
     private let feed: Feed
     /// Where the channel is kept: the bare `updateChannel` key, app-wide.
     private let channelBacking: KeyValueStore
@@ -163,6 +191,7 @@ import HelmAppStrings
     }
 
     func later() {
+        cancelDownload()
         _ = checks.take()
         available = nil
         note = nil
@@ -176,20 +205,21 @@ import HelmAppStrings
 
     static let lastCheckKey = "lastUpdateCheck"
 
-    /// Check at most once per day on launch (silent — only sets `available`).
-    func checkOnLaunch() {
-        let now = Date()
-        // Read as a moment rather than subtracted as an `Int`: this runs at
-        // launch, and `now - last` on two `Int`s overflows and traps for a
-        // stored `Int.min`. A stamp that is not a moment we checked at means we
-        // have never checked, so the check runs.
-        let stored = store.int(Self.lastCheckKey, default: 0)
-        if let last = UpdateCheck.lastChecked(stored: stored, now: now),
-           now.timeIntervalSince(last) <= 24 * 3600 { return }
-        // The stamp is written by `performCheck` once it has an answer, so a
-        // launch with no network does not say "checked just now", and a manual
-        // check moves the date too.
-        Task { await performCheck(manual: false) }
+    var lastCheck: Int { store.int(Self.lastCheckKey, default: 0) }
+    private var scheduled = false
+    private var retryAfter: Date?
+    private var backoff: TimeInterval = 3600
+
+    func checkOnLaunch(now: Date = Date()) {
+        guard automaticChecks, !scheduled, !checking, transfer == nil,
+              UpdateSchedule(channel: channel).due(lastCheck: lastCheck, now: now) else { return }
+        if let retryAfter, retryAfter > now, retryAfter.timeIntervalSince(now) <= 24 * 3600 { return }
+        scheduled = true
+        Task {
+            defer { scheduled = false }
+            guard automaticChecks, !checking, transfer == nil else { return }
+            await performCheck(manual: false)
+        }
     }
 
     func checkNow() { Task { await performCheck(manual: true) } }
@@ -198,19 +228,15 @@ import HelmAppStrings
     /// finishes late must not stop the spinner of the one still waiting.
     private var manualChecks = LatestRequest()
 
-    /// How often the day's check is given a chance to happen. Not how often it
-    /// happens — `checkOnLaunch` still refuses inside 24 hours.
+    /// Re-evaluate the subscribed channel's deadline after launch and sleep.
     static let recheckEvery: TimeInterval = 3600
 
-    /// Look now, and go on looking.
-    ///
-    /// A menu-bar app is launched at login and then runs for weeks, so a check
-    /// at launch alone would happen once.
-    ///
-    /// The tick is hourly and the daily guard stays in `checkOnLaunch`: an
-    /// hourly tick and a daily check is one rule in one place, where two
-    /// intervals agreeing with each other would be two.
     func startChecking() {
+        guard recheck == nil else { return }
+        if store.object(Self.downloadKey) != nil {
+            let token = settings.take()
+            Task { await configureDownloads(restore: true, token: token) }
+        }
         checkOnLaunch()
         let tick = RepeatingTick(interval: Self.recheckEvery) { [weak self] in
             self?.checkOnLaunch()
@@ -227,11 +253,136 @@ import HelmAppStrings
     func stopChecking() {
         recheck?.set(active: false)
         recheck = nil
+        _ = settings.take()
+        monitoring?.cancel()
+        monitoring = nil
+        updateLink(.unknown)
     }
 
     private var recheck: RepeatingTick?
 
+    deinit { monitoring?.cancel() }
+
+    func setAutomaticChecks(_ enabled: Bool) {
+        automaticChecks = enabled
+        store.set(enabled, for: Self.checkKey)
+        if enabled {
+            checkOnLaunch()
+            prepareIfAllowed()
+        } else {
+            if scheduled && !checking { _ = checks.take() }
+            if automaticTransfer || downloaded { discardTransfer() }
+        }
+    }
+
+    /// The existing seal key is fetched off the UI thread, and only for a
+    /// requested opt-in. A missing seal is never a legacy preference.
+    private var consentBytes: Data { Data("\(Self.downloadKey).\(channel.rawValue)".utf8) }
+
+    private var sealed: Bool {
+        guard let guardOfDownloads, guardOfDownloads.isWarm, let mac = store.object(Self.downloadKey) as? String else { return false }
+        return guardOfDownloads.verdict(payload: consentBytes, mac: mac) == .sealed
+    }
+
+    func setAutomaticDownloads(_ enabled: Bool) {
+        let token = settings.take()
+        downloadSettingUnavailable = false
+        if enabled {
+            Task { await configureDownloads(restore: false, token: token) }
+        } else {
+            store.set(nil, for: Self.downloadKey)
+            automaticDownloads = false
+            monitoring?.cancel()
+            monitoring = nil
+            link = .unknown
+            if automaticTransfer || downloaded { discardTransfer() }
+        }
+    }
+
+    private func configureDownloads(restore: Bool, token: Int) async {
+        guard let guardOfDownloads else { return }
+        await guardOfDownloads.warmKey()
+        guard settings.isLatest(token) else { return }
+        if !restore {
+            let mac = guardOfDownloads.isWarm ? guardOfDownloads.seal(consentBytes) : nil
+            store.set(mac, for: Self.downloadKey)
+            store.set(nil, for: Self.declinedKey)
+        }
+        automaticDownloads = sealed
+        downloadSettingUnavailable = !automaticDownloads
+        guard automaticDownloads else { return }
+        if monitoring == nil {
+            monitoring = Task { [weak self, paths] in
+                for await path in paths() {
+                    guard !Task.isCancelled else { return }
+                    self?.updateLink(path)
+                }
+                if !Task.isCancelled { self?.updateLink(.unknown) }
+            }
+        }
+        prepareIfAllowed()
+    }
+
+    private var wantsDownload: Bool {
+        guard automaticChecks, automaticDownloads, installed.takesPublishedBuilds,
+              installState == .idle, !downloaded, let manifest = available?.manifest,
+              manifest.schema == 2, manifest.sha256 != store.object(Self.declinedKey) as? String
+        else { return false }
+        return sealed
+    }
+
+    private func updateLink(_ reading: UpdateLink) {
+        link = reading
+        if reading != .unrestricted && automaticTransfer { discardTransfer() }
+        prepareIfAllowed()
+    }
+
+    private func prepareIfAllowed() {
+        guard wantsDownload, link == .unrestricted, let offer = available,
+              let zip = offer.zipURL, let manifest = offer.manifest,
+              manifest.download == zip.absoluteString,
+              claimAttempt(for: manifest.sha256, now: Int(Date().timeIntervalSince1970)) else { return }
+        begin(offer, zip: zip, automatic: true)
+    }
+
+    /// Keep a flapping path from repeatedly fetching a large archive. A new
+    /// check or launch does not restore the budget. Manual actions bypass it.
+    private func claimAttempt(for digest: String, now: Int) -> Bool {
+        let key = "updateDownloadAttempts"
+        let saved = store.stringArray(key)
+        var start = now
+        var used = 0
+        if saved.count == 3, saved[0] == digest, let stamp = Int(saved[1]), stamp > 0,
+           stamp <= now, Double(now - stamp) < UpdateSchedule(channel: channel).interval {
+            guard let count = Int(saved[2]), (0 ..< 3).contains(count) else { return false }
+            start = stamp
+            used = count
+        }
+        let state = [digest, String(start), String(used + 1)]
+        store.set(state, for: key)
+        return store.stringArray(key) == state
+    }
+
+    func cancelDownload() {
+        guard installState != .installing else { return }
+        store.set(available?.manifest?.sha256, for: Self.declinedKey)
+        discardTransfer()
+    }
+
+    private func discardTransfer() {
+        _ = subscriptions.take()
+        transfer?.cancel()
+        transfer = nil
+        automaticTransfer = false
+        progress = nil
+        prepared = nil
+        if installState == .downloading || installState == .installing { installState = .idle }
+    }
+
     private func reject(_ manifest: UpdateManifest, failure: InstallState = .failed) async {
+        // Continue discovery in this task. Invalidating the offer must not
+        // cancel the request that finds a valid fallback.
+        transfer = nil
         rejected.insert(manifest.sha256)
         available = nil
         installState = failure
@@ -262,38 +413,75 @@ import HelmAppStrings
             NSWorkspace.shared.open(rel.pageURL)
             return
         }
+        begin(rel, zip: zip, automatic: false)
+    }
+
+    private func begin(_ rel: Release, zip: URL, automatic: Bool) {
         let choice = channel
         let consent = subscriptions.take()
-        func authorized() -> Bool { subscriptions.isLatest(consent) && stillSelected(rel, choice) }
-        guard let manifest = rel.manifest, authorized() else { return }
+        func authorized() -> Bool {
+            subscriptions.isLatest(consent) && stillSelected(rel, choice)
+                && (!automatic || (automaticDownloads && automaticChecks && sealed && link == .unrestricted))
+        }
+        guard let manifest = rel.manifest, zip.absoluteString == manifest.download, authorized() else { return }
+        automaticTransfer = automatic
         installState = .downloading
-        Task {
-            do {
-                try await confirm(manifest)
-                guard authorized() else { installState = .idle; return }
-                var req = URLRequest(url: zip)
-                req.setValue("Helm", forHTTPHeaderField: "User-Agent")
-                let (tmp, resp) = try await download(req)
-                // `download` leaves the file in the temporary directory for the
-                // caller to remove, so every way out removes it (the installer
-                // has usually done so already; a second removal is harmless).
-                defer { try? FileManager.default.removeItem(at: tmp) }
-                let status = (resp as? HTTPURLResponse)?.statusCode
-                guard authorized() else { installState = .idle; return }
-                guard status == 200 else {
-                    HelmLog.shared.warn("update", "download answered HTTP \(status.map(String.init) ?? "none") for \(zip.lastPathComponent)")
-                    if status == 404 { await reject(manifest) } else { installState = .failed }
-                    return
+        let cached = prepared
+        prepared = nil
+        transfer = Task { [self] in
+            defer {
+                if subscriptions.isLatest(consent) {
+                    automaticTransfer = false
+                    progress = nil
+                    transfer = nil
+                    if installState == .downloading { installState = .idle }
                 }
+            }
+            do {
+                guard authorized() else { return }
+                try await confirm(manifest)
+                guard authorized() else { return }
+                let package: UpdateDownload.Package
+                if let cached {
+                    package = cached
+                } else {
+                    let policy = UpdateDownload(automatic: automatic)
+                    let req = policy.request(for: zip)
+                    let response: URLResponse
+                    if let download {
+                        let result = try await download(req)
+                        package = UpdateDownload.Package(result.0)
+                        response = result.1
+                    } else {
+                        (package, response) = try await policy.fetch(req) { progress = $0 }
+                    }
+                    guard authorized() else { return }
+                    let status = (response as? HTTPURLResponse)?.statusCode
+                    guard status == 200 else {
+                        HelmLog.shared.warn("update", "download answered HTTP \(status.map(String.init) ?? "none") for \(zip.lastPathComponent)")
+                        if status == 404 { await reject(manifest) }
+                        else if !automatic { installState = .failed }
+                        return
+                    }
+                }
+                // Keep the temporary file alive across hashing and the last
+                // await in the installer, even in an optimized manual build.
+                defer { withExtendedLifetime(package) {} }
+                let tmp = package.url
                 let expected = manifest.sha256
                 let digestMatches = await HelmActivity.phase("update.digest") { @Sendable in
                     await offTheCooperativePool { ReleaseDigest.matches(fileAt: tmp, expected: expected) }
                 }
                 HelmLog.shared.memory("update.digest")
-                guard authorized() else { installState = .idle; return }
+                guard authorized() else { return }
                 guard digestMatches else {
                     HelmLog.shared.error("update", "digest mismatch for \(manifest.asset)")
                     await reject(manifest, failure: .digestMismatch)
+                    return
+                }
+                if automatic {
+                    guard manifest.current(in: store) else { return }
+                    prepared = package
                     return
                 }
                 installState = .installing
@@ -306,7 +494,11 @@ import HelmAppStrings
                     try handOver(app, destination, work, tag)
                 }
             } catch {
-                guard authorized() else { installState = .idle; return }
+                guard authorized() else { return }
+                if automatic {
+                    HelmLog.shared.failure("update", "automatic download failed", error)
+                    return
+                }
                 HelmLog.shared.failure("update", "install failed", error)
                 switch error {
                 case Installer.InstallError.versionMismatch, Installer.InstallError.identityMismatch,
@@ -330,7 +522,12 @@ import HelmAppStrings
     /// prerelease at once, and opting back out must drop a prerelease offer.
     func setChannel(_ channel: UpdateCheck.Channel) {
         guard channel != self.channel else { return }
+        // An opt-in to a narrower audience must not cover an edited preference.
+        setAutomaticDownloads(false)
         self.channel = channel
+        retryAfter = nil
+        backoff = 3600
+        store.set(nil, for: Self.lastCheckKey)
         _ = checks.take()
         _ = subscriptions.take()
         if installState != .downloading && installState != .installing { installState = .idle }
@@ -387,6 +584,8 @@ import HelmAppStrings
                 break
             }
             guard current() else { return }
+            retryAfter = nil
+            backoff = 3600
             store.set(Int(Date().timeIntervalSince1970), for: Self.lastCheckKey)
             aheadOfChannel = nil
             guard let m = selected, let pageURL = URL(string: m.page), let zip = URL(string: m.download) else {
@@ -404,9 +603,12 @@ import HelmAppStrings
                                 notes: "", manifest: m)
             note = nil
             tellSomebodyAboutIt(m.tag, startedByHand: manual)
+            prepareIfAllowed()
         } catch {
             HelmLog.shared.failure("update", "check failed (\(channel.rawValue))", error)
             if current() {
+                retryAfter = Date().addingTimeInterval(backoff)
+                backoff = min(backoff * 2, 24 * 3600)
                 available = nil
                 aheadOfChannel = nil
                 if manual { note = .checkFailed }
