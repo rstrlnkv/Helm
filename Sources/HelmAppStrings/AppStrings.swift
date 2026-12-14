@@ -316,6 +316,11 @@ public enum AppStr {
     public static var updateCheckFailed: String { L(.updateCheckFailed) }
     public static func lastChecked(_ when: String) -> String { L(.lastChecked(when)) }
     public static var neverChecked: String { L(.neverChecked) }
+    public static var automaticChecks: String { L(.automaticChecks) }
+    public static var automaticDownloads: String { L(.automaticDownloads) }
+    public static var downloadSettingUnavailable: String { L(.downloadSettingUnavailable) }
+    public static var waitingForNetwork: String { L(.waitingForNetwork) }
+    public static var updateDownloaded: String { L(.updateDownloaded) }
     public static var updateChannel: String { L(.updateChannel) }
     /// Set in capitals like `betaBadge`: they sit side by side and a pair
     /// where one shouts and the other does not reads as two kinds of thing.

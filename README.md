@@ -18,14 +18,20 @@ signed):
 xattr -dr com.apple.quarantine /Applications/Helm.app
 ```
 
-A fresh install follows the **Beta** channel: it updates to releases that have
-graduated, not to the Dev prereleases at the top of the releases list. About Helm
-→ Update channel switches it.
+A fresh install follows **Stable**. Choose **About Helm → Update channel**
+to include Beta or Dev builds. The installed build and the subscription can differ.
 
-From then on Helm updates itself: **About Helm → Update & Relaunch** verifies the
-download against the SHA-256 the release publishes in its notes, swaps the bundle and
-restarts — no Gatekeeper prompts, no manual steps. A release that publishes no digest,
-or one that disagrees, is never installed silently: the release page opens instead.
+By default, Helm checks for updates and notifies you. In **About Helm**, you can
+turn checks off, check manually, or enable automatic downloads for the chosen
+channel. Helm waits for macOS to report an unmetered connection without Low Data
+Mode. When a connection becomes metered, Helm stops the automatic download.
+It rechecks the offer and starts over on an unmetered connection. You can
+cancel or start an update manually. Switching channels resets automatic downloads.
+Archives over 256 MiB require a manual download.
+
+Choose **Update & Relaunch** to install. Helm checks the publisher's signed
+manifest, release tag, archive digest and app and helper signatures before
+replacing the app. A background download alone never restarts Helm.
 
 ## Modules
 
@@ -69,7 +75,7 @@ macOS has already granted that, and through ordinary event monitors otherwise. B
 exact binary — every reinstall costs every toggle again.
 
 Hosts Helm itself names: `api.github.com` for update checks, and the
-address it names for the release asset when you install an update;
+address it names for the release asset when you download an update;
 `formulae.brew.sh` for Homebrew's install counts; `cloudflare.com/cdn-cgi/trace` when
 VPN resolves a region; `raw.githubusercontent.com` for the Homebrew installer. The tools Helm runs reach
 their own hosts: `brew` for the Homebrew module and macOS's `/usr/bin/networkQuality`

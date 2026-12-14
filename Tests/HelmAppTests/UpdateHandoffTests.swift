@@ -141,6 +141,9 @@ extension UpdateHandoffTests {
             }
             await pause.resume()
             await waitUntil("no automatic retry") { service.installState == .idle }
+            // The new channel can be idle before the cancelled transport
+            // delivers its last file. Wait for disposal, not a UI transition.
+            await waitUntil("late archive disposed") { !FileManager.default.fileExists(atPath: file.path) }
             XCTAssertEqual(service.available?.manifest, switchFeed ? top : fallback)
             XCTAssertEqual(pause.count.value, 1)
             XCTAssertEqual(service.channel, switchFeed ? .stable : .beta)
