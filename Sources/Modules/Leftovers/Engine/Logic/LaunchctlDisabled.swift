@@ -13,9 +13,10 @@ enum LaunchctlDisabled {
     static func parse(_ output: String) -> Set<String> {
         var disabled: Set<String> = []
         for line in output.split(separator: "\n") {
-            guard line.contains("=> disabled"),
-                  let start = line.firstIndex(of: "\""),
-                  let end = line[line.index(after: start)...].firstIndex(of: "\"")
+            // The label itself may contain the words "=> disabled".
+            guard let start = line.firstIndex(of: "\""),
+                  let end = line[line.index(after: start)...].firstIndex(of: "\""),
+                  line[line.index(after: end)...].split(whereSeparator: \.isWhitespace) == ["=>", "disabled"]
             else { continue }
             disabled.insert(String(line[line.index(after: start)..<end]))
         }

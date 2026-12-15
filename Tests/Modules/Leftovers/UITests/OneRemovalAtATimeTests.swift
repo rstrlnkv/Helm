@@ -200,4 +200,20 @@ final class OneRemovalAtATimeTests: XCTestCase {
         work.release()
         _ = await (removal.value, fromTheMenu.value)
     }
+
+    func testStoppingDuringRemovalPreventsTheFollowUpScan() async {
+        let one = item("/tmp/one.plist")
+        let work = HeldWork(items: [one])
+        let model = LeftoversViewModel(work: work)
+        let removal = Task { await model.remove(one) }
+        await waitUntil("the removal reached the fake") { model.busy }
+        model.stop()
+        work.release()
+        await removal.value
+
+        XCTAssertEqual(work.trashRequests, 1)
+        XCTAssertEqual(work.scanRequests, 0)
+        XCTAssertFalse(model.busy)
+        XCTAssertNil(model.banner)
+    }
 }
