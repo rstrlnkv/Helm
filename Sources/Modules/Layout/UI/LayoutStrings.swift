@@ -367,9 +367,10 @@ enum LyStr {
     /// today's answers «is it still happening».
     ///
     /// Interpolated: a catalog key, the argument a `%@`.
-    static func fortnightSummary(total: Int, today: Int,
+    static func fortnightSummary(days: [Int],
                                  language: AppLanguage = AppLanguage.current) -> String {
-        L(.fortnightSummary(wordsCounted(total, language: language), Count(today, language: language)),
+        L(.fortnightSummary(wordsCounted(days.saturatingSum(), language: language),
+                            Count(days.last ?? 0, language: language)),
           language: language)
     }
 
