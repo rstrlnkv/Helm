@@ -185,6 +185,15 @@ final class SessionRestoreTests: XCTestCase {
 
     private func stored(_ raw: Any?) -> SessionRestore.Stored { SessionRestore.Stored(raw) }
 
+    func testPlistFlagsCannotRestoreAnIndefiniteSession() {
+        let off = stored(NSNumber(value: false))
+        XCTAssertEqual(SessionRestore.decide(manualOn: true, start: .absent, end: off, now: now),
+                       .unreadable)
+        XCTAssertEqual(stored(NSNumber(value: true)), .unreadable)
+        XCTAssertEqual(stored(NSNumber(value: 0)), .absent)
+        XCTAssertEqual(stored(NSNumber(value: 1)), .at(Date(timeIntervalSinceReferenceDate: 1)))
+    }
+
     func testStoredReadsEachRawValueOnce() {
         XCTAssertEqual(stored(nil), .absent)
         XCTAssertEqual(stored(0.0), .absent)

@@ -37,7 +37,9 @@ enum SessionRestore {
 
         init(_ raw: Any?) {
             guard let raw else { self = .absent; return }
-            guard let seconds = raw as? Double else { self = .unreadable; return }
+            // A plist false also casts to 0.0, the sentinel for no deadline.
+            guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  let seconds = number as? Double else { self = .unreadable; return }
             if seconds == 0 { self = .absent; return }
             self = seconds.isFinite && seconds > 0
                 ? .at(Date(timeIntervalSinceReferenceDate: seconds)) : .unreadable
