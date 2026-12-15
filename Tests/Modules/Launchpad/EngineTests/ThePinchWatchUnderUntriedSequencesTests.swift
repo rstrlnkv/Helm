@@ -31,6 +31,49 @@ import HelmTestSupport
     /// A hand that landed and is half way through a scrub, not lifted.
     private var scrubbing: [TouchFrame] { Hand.landing() + Hand.sweep(from: 0.2, to: 0.12, steps: 12) }
 
+    func testRestartingMidScrubKeepsOneSilenceCheckLoop() async {
+        let port = FakeTouchPort(), readings = Locked<[ContinuousClock.Instant]>([])
+        let engine = LaunchpadEngine(catalog: FakeAppCatalog(), launcher: FakeAppLauncher(),
+                                     store: LayoutStore(directory: scratchDirectory("pinch-restart")),
+                                     touches: port, pinchEnabled: { true }, now: {
+            readings.withLock { $0.append(.now) }
+            return 0 // The gesture stays live for more than one check.
+        })
+        defer { engine.deactivate() }
+        engine.activate()
+        for _ in 0..<4 {
+            scrubbing.forEach(port.send)
+            engine.setPinchWatching(false)
+            engine.setPinchWatching(true)
+        }
+        scrubbing.forEach(port.send)
+        readings.value = [] // No more frames. Only the silence check asks for the time.
+        await waitUntil("two silence checks") { readings.value.count >= 2 }
+        let ticks = readings.value
+        for (first, next) in zip(ticks, ticks.dropFirst()) {
+            XCTAssertGreaterThanOrEqual(first.duration(to: next), .milliseconds(200))
+        }
+    }
+
+    func testSilenceRearmsAfterARevert() async {
+        let port = FakeTouchPort(), clock = Locked(0.0)
+        port.answer = .watching(devices: 2)
+        let engine = LaunchpadEngine(catalog: FakeAppCatalog(), launcher: FakeAppLauncher(),
+                                     store: LayoutStore(directory: scratchDirectory("pinch-silence")),
+                                     touches: port, pinchEnabled: { true }, now: { clock.value })
+        let heard = listen(engine)
+        engine.activate()
+        defer { engine.deactivate() }
+        for pad in 0..<2 {
+            Hand.landing(device: pad).forEach(port.send)
+            Hand.sweep(from: 0.2, to: 0.12, steps: 12, device: pad).forEach(port.send)
+            await waitUntil("the scrub began") { heard.began == pad + 1 }
+            clock.withLock { $0 += 0.5 }
+            await waitUntil("silence ended the scrub") { heard.ended.count == pad + 1 }
+        }
+        XCTAssertEqual(heard.ended, [.revert, .revert])
+    }
+
     func testTheSubjectAHandPinchingOnOnePadFiresOnce() async {
         let port = FakeTouchPort(), engine = engine(port), heard = listen(engine)
         engine.activate()

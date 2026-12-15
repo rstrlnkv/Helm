@@ -172,4 +172,18 @@ final class TwoScansLandInRequestOrderTests: XCTestCase {
             """)
         XCTAssertEqual(model.removedCount, 1, "and the report itself is still the removal's")
     }
+
+    func testAnAnswerAfterStopCannotRepopulateThePage() async {
+        let work = OrderedScans(answers: [[agent("late")]])
+        let model = LeftoversViewModel(work: work)
+        let scan = Task { await model.scan() }
+        await waitUntil("the scan reached the fake") { work.requests == 1 }
+        model.stop()
+        work.answer(0)
+        await scan.value
+
+        XCTAssertFalse(model.scanning)
+        XCTAssertFalse(model.scanned)
+        XCTAssertTrue(model.items.isEmpty)
+    }
 }

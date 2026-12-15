@@ -307,6 +307,19 @@ final class SessionSurvivesRelaunchTests: XCTestCase {
         }
     }
 
+    func testAFalseDeadlineWithNoStartCannotHoldTheMacAwake() {
+        store.set(true, for: KeepAwakeEngine.SessionKey.on)
+        store.set(false, for: KeepAwakeEngine.SessionKey.endsAt)
+
+        let assertions = FakeAssertions()
+        let after = engine(assertions: assertions)
+        after.activate()
+
+        XCTAssertFalse(after.isActive)
+        XCTAssertFalse(assertions.held)
+        XCTAssertFalse(store.bool(KeepAwakeEngine.SessionKey.on, default: true))
+    }
+
     /// The controls: what `rememberSession` writes for an indefinite session —
     /// exactly zero, or no key at all, in both fields — stays indefinite, or the
     /// refusal went too far.

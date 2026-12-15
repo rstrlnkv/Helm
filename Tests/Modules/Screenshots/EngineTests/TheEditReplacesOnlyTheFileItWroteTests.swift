@@ -855,7 +855,11 @@ final class TheRealTrashTakesTheEditedShotsOriginalTests: XCTestCase {
         XCTAssertTrue(delivery.replaced)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [unique + ".png"])
         XCTAssertEqual(try? Data(contentsOf: folder.appendingPathComponent(unique + ".png")), CaptureSession.encode(blue, as: .png))
-        let trash = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash/" + unique + ".png")
+        // The system Trash can be outside an isolated test home. Ask for the
+        // same directory as reclaimFromTrash and read only this fixture's UUID.
+        let trash = try FileManager.default.url(for: .trashDirectory, in: .userDomainMask,
+                                                appropriateFor: folder, create: false)
+            .appendingPathComponent(unique + ".png")
         XCTAssertEqual(try? Data(contentsOf: trash), redBytes, "the original is not in the Trash under its own name")
     }
 }

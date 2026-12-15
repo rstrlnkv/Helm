@@ -12,6 +12,17 @@ final class ASwitchAnswerIsLaunchdsTests: XCTestCase {
                                 listed: { listed })
     }
 
+    func testTheDisabledMarkerInsideAnEnabledLabelCannotConfirmAFailedSwitch() {
+        let label = "a.b => disabled"
+        let listed = LaunchctlDisabled.parse("""
+            "\(label)" => enabled
+            "other" => disabled
+            """)
+        XCTAssertEqual(listed, ["other"])
+        XCTAssertEqual(ActiveExtensions.answer(status: 1, disabled: true, label: label,
+                                               listed: { listed }), .refused)
+    }
+
     func testStatusZeroIsAcceptedWithoutAskingTheList() {
         let a = ActiveExtensions.answer(status: 0, disabled: true, label: "a.b",
                                         listed: { XCTFail("list asked"); return nil })

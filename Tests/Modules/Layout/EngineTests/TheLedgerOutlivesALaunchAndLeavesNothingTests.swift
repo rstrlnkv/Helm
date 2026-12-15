@@ -50,6 +50,33 @@ final class TheLedgerOutlivesALaunchAndLeavesNothingTests: XCTestCase {
 /// It outlives a launch — that is the whole reason the file exists.
 final class TheLedgerCountsAcrossALaunchTests: XCTestCase {
 
+    func testStoredCountersCannotOverflowOnReadOrOnTheNextConversion() throws {
+        let directory = scratchDirectory("ledger-limits")
+        let now = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        let yesterday = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: now))
+        let stamp = ConversionLedger.stamp(of: now, calendar: .current)
+        let full = ["stamp": stamp, "words": Int.max, "characters": Int.max]
+        let invalid = ["stamp": stamp - 1, "words": Int.min, "characters": -1]
+        let data = try JSONSerialization.data(withJSONObject: ["days": [full, full, invalid]])
+        try data.write(to: directory.appendingPathComponent(LedgerStore.fileName))
+
+        let store = LedgerStore(directory: directory)
+        let limit = LedgerFigures(words: .max, characters: .max)
+        let before = store.totals(now: now)
+        XCTAssertEqual(before.today, limit)
+        XCTAssertEqual(before.allTime, limit)
+        XCTAssertEqual(before.recent.last, Int.max)
+        XCTAssertEqual(before.recent.dropLast().last, 0)
+        store.record(characters: 1, on: now)
+        XCTAssertEqual(store.totals(now: now).today, limit)
+        // A saturated value alone would look unchanged even if the save failed.
+        store.record(words: 2, characters: 7, on: yesterday)
+        XCTAssertEqual(store.totals(now: now).recent.dropLast().last, 2)
+        let reopened = LedgerStore(directory: directory)
+        XCTAssertEqual(reopened.totals(now: now).today, limit)
+        XCTAssertEqual(reopened.totals(now: yesterday).today, LedgerFigures(words: 2, characters: 7))
+    }
+
     func testACountWrittenByOneStoreIsReadByTheNext() {
         let directory = scratchDirectory("ledger-relaunch")
         let first = LedgerStore(directory: directory)

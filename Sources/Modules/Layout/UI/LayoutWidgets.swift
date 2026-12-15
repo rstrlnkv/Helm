@@ -216,8 +216,7 @@ private struct Sparkline: View {
         .frame(height: LayoutLook.sparkHeight, alignment: .bottom)
         .accessibilityElement()
         // The numbers, not just the span: the bars are the tall tile's reason for being.
-        .accessibilityLabel(LyStr.fortnightSummary(total: days.reduce(0, +),
-                                                   today: days.last ?? 0))
+        .accessibilityLabel(LyStr.fortnightSummary(days: days))
     }
 }
 

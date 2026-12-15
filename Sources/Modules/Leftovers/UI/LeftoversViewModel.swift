@@ -169,8 +169,9 @@ extension LeftoversEngine: LeftoversWork {}
         await reload()
     }
 
-    /// Bring the list up to date. Every caller that has already decided it may act.
+    /// An admitted switch can finish after the host has closed the page.
     private func reload() async {
+        guard !stopped else { return }
         let mine = scans.take()
         scanning = true
         // Only the newest request may say the page is idle: an older scan
@@ -178,7 +179,7 @@ extension LeftoversEngine: LeftoversWork {}
         // running.
         defer { if scans.isLatest(mine) { scanning = false } }
         let found = await work.scan()
-        guard scans.isLatest(mine) else { return }
+        guard !stopped, scans.isLatest(mine) else { return }
         items = found
         uncheckedCount = found.count { !$0.status.judged }
         // Nothing is ticked by default: these files are load-bearing, so the
@@ -233,6 +234,7 @@ extension LeftoversEngine: LeftoversWork {}
         busy = true
         defer { busy = false }
         let result = await work.trash(paths)
+        guard !stopped else { return }
         failures = result.refused
         removedCount = result.removed.count
         banner = LfStr.movedToTrash(result.removed.count, Bytes(result.freedBytes))

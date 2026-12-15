@@ -42,10 +42,8 @@ public struct VPNSpeedReading: Equatable, Sendable {
                              took: TimeInterval? = nil) -> VPNSpeedReading? {
         guard let data = output.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let down = json["dl_throughput"] as? Double,
-              let up = json["ul_throughput"] as? Double,
-              let downMbit = whole(down / 1_000_000),
-              let upMbit = whole(up / 1_000_000)
+              let downMbit = whole(json["dl_throughput"]),
+              let upMbit = whole(json["ul_throughput"])
         else { return nil }
         return VPNSpeedReading(down: downMbit, up: upMbit, at: at, took: took)
     }
@@ -53,8 +51,10 @@ public struct VPNSpeedReading: Equatable, Sendable {
     /// A figure the tool printed as a whole number this app can hold, or nil for
     /// one it cannot — out of range, not a number, or negative, which is not a
     /// link anybody measured.
-    private static func whole(_ value: Double) -> Int? {
-        guard value >= 0 else { return nil }
-        return Int(exactly: value.rounded())
+    private static func whole(_ raw: Any?) -> Int? {
+        // JSON booleans bridge to NSNumber too. Neither flag measures throughput.
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let bits = number as? Double, bits >= 0 else { return nil }
+        return Int(exactly: (bits / 1_000_000).rounded())
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import HelmRuntime
 
 /// What the module has put right, by day, so the figure outlives a launch.
 ///
@@ -48,8 +49,8 @@ struct ConversionLedger: Codable, Equatable, Sendable {
         /// from here may land a day out, which is the price of not discarding it.
         init(from decoder: Decoder) throws {
             let box = try decoder.container(keyedBy: CodingKeys.self)
-            words = try box.decode(Int.self, forKey: .words)
-            characters = try box.decode(Int.self, forKey: .characters)
+            words = max(0, try box.decode(Int.self, forKey: .words))
+            characters = max(0, try box.decode(Int.self, forKey: .characters))
             if let stamp = try box.decodeIfPresent(Int.self, forKey: .stamp) {
                 self.stamp = stamp
             } else {
@@ -89,8 +90,8 @@ struct ConversionLedger: Codable, Equatable, Sendable {
                       calendar: Calendar = .current) {
         let start = Self.stamp(of: now, calendar: calendar)
         if let index = days.firstIndex(where: { $0.stamp == start }) {
-            days[index].words += words
-            days[index].characters += characters
+            days[index].words = days[index].words.saturatingAdding(words)
+            days[index].characters = days[index].characters.saturatingAdding(characters)
             return
         }
         days.append(Day(stamp: start, words: words, characters: characters))
@@ -112,8 +113,8 @@ struct ConversionLedger: Codable, Equatable, Sendable {
         return days.reduce(into: (words: 0, characters: 0)) { sum, row in
             guard row.stamp <= today else { return }
             if let floor, row.stamp < floor { return }
-            sum.words += row.words
-            sum.characters += row.characters
+            sum.words = sum.words.saturatingAdding(row.words)
+            sum.characters = sum.characters.saturatingAdding(row.characters)
         }
     }
 
@@ -128,7 +129,9 @@ struct ConversionLedger: Codable, Equatable, Sendable {
         let start = calendar.startOfDay(for: now)
         let today = Self.stamp(of: now, calendar: calendar)
         var byDay: [Int: Int] = [:]
-        for row in days where row.stamp <= today { byDay[row.stamp, default: 0] += row.words }
+        for row in days where row.stamp <= today {
+            byDay[row.stamp] = byDay[row.stamp, default: 0].saturatingAdding(row.words)
+        }
         return (0..<count).reversed().compactMap { back in
             calendar.date(byAdding: .day, value: -back, to: start)
                 .map { byDay[Self.stamp(of: $0, calendar: calendar)] ?? 0 }

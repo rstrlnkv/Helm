@@ -70,6 +70,14 @@ final class TheSystemPortsAnswerAboutThisMacTests: XCTestCase {
         XCTAssertNil(port.measure(onInterface: nil))
     }
 
+    func testAFlagCannotStandForMeasuredThroughput() {
+        let at = Date(timeIntervalSince1970: 10_000)
+        XCTAssertNil(VPNSpeedReading.parse(#"{"dl_throughput":false,"ul_throughput":1000000}"#, at: at))
+        XCTAssertNil(VPNSpeedReading.parse(#"{"dl_throughput":1000000,"ul_throughput":true}"#, at: at))
+        XCTAssertEqual(VPNSpeedReading.parse(#"{"dl_throughput":0,"ul_throughput":1}"#, at: at),
+                       VPNSpeedReading(down: 0, up: 0, at: at))
+    }
+
     /// And the ordinary run does answer, so the refusal above is about the
     /// output rather than about a port that always says no.
     func testAnOrdinaryRunIsRead() {
