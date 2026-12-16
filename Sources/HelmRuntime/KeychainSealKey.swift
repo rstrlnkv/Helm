@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import Synchronization
 
 /// Where the key that seals a stored setting comes from.
 ///
@@ -74,14 +75,9 @@ public final class KeychainSealKey: SealKeyPort {
     }
 
     private func read() -> KeychainAnswer {
-        let answer = KeychainItem.read(service: service, account: account)
-        // A success that held no readable data is refused without a status worth
-        // naming; only a status macOS actually gave is logged.
-        if case let .refused(status) = answer, status != errSecSuccess {
-            HelmLog.shared.warn(category,
-                                "could not read the seal key: \(HelmFailure.osStatus(status))")
+        KeychainItem.read(service: service, account: account) { status in
+            HelmLog.shared.warn(category, "could not read the seal key: \(HelmFailure.osStatus(status))")
         }
-        return answer
     }
 
     private func create() -> SealKey? {
@@ -137,7 +133,50 @@ public enum KeychainAnswer: Equatable {
     case found(Data), absent, refused(OSStatus)
 }
 
+/// A denied Keychain dialog must not reappear on every settings read.
+/// Only the refusal status lives until quit. A different item can still be
+/// read, and a temporarily locked Keychain can recover without a restart.
+final class KeychainReadSession: Sendable {
+    private struct Address: Hashable {
+        let service: String
+        let account: String
+    }
+
+    private final class Item: Sendable {
+        let denial = Mutex<OSStatus?>(nil)
+    }
+
+    private let items = Mutex<[Address: Item]>([:])
+
+    func read(service: String, account: String, onFailure: (OSStatus) -> Void = { _ in },
+              lookup: () -> KeychainAnswer) -> KeychainAnswer {
+        let address = Address(service: service, account: account)
+        let item = items.withLock { items in
+            if let item = items[address] { return item }
+            let item = Item()
+            items[address] = item
+            return item
+        }
+        // Serialize prompts for this item only. Never hold the map lock over Security.
+        var failure: OSStatus?
+        let result: KeychainAnswer = item.denial.withLock { denial in
+            if let denial { return .refused(denial) }
+            let answer = lookup()
+            if case let .refused(status) = answer, status != errSecSuccess {
+                failure = status
+                if status == errSecUserCanceled || status == errSecAuthFailed { denial = status }
+            }
+            return answer
+        }
+        // Report only a fresh OS failure, after releasing the item lock.
+        if let failure { onFailure(failure) }
+        return result
+    }
+}
+
 public enum KeychainItem {
+    private static let session = KeychainReadSession()
+
     /// The one place a status and an item become an answer. Pure, so a test can
     /// say every status without a keychain.
     static func answer(status: OSStatus, item: CFTypeRef?) -> KeychainAnswer {
@@ -161,7 +200,13 @@ public enum KeychainItem {
 
     /// Reads one generic-password item's data. The caller keeps its own test
     /// guard, its own validation of the bytes and its own log line.
-    public static func read(service: String, account: String) -> KeychainAnswer {
+    public static func read(service: String, account: String, onFailure: (OSStatus) -> Void = { _ in }) -> KeychainAnswer {
+        session.read(service: service, account: account, onFailure: onFailure) {
+            lookup(service: service, account: account)
+        }
+    }
+
+    private static func lookup(service: String, account: String) -> KeychainAnswer {
         var query = address(service: service, account: account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne

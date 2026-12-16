@@ -20,8 +20,8 @@ import Foundation
 /// process, adopting anything written to the plist afterwards
 /// (`TheFirstReadClosesTheSealsDoorTests`).
 ///
-/// **A refusal is not remembered.** Nil means "cannot tell" — a keychain locked
-/// at login is the reachable case — and it can stop being true a second later.
+/// Nil is retryable here. Only the Keychain reader knows whether access
+/// was denied or the keychain was temporarily unavailable.
 ///
 /// A decorator rather than something folded into `KeychainSealKey`, so both
 /// rules above can be tested without the real login keychain. It has to be

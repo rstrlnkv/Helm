@@ -1,3 +1,5 @@
+import Dispatch
+import Synchronization
 import Security
 import XCTest
 @testable import HelmRuntime
@@ -46,5 +48,54 @@ final class KeychainAnswerTests: XCTestCase {
             XCTAssertEqual(address[kSecAttrService as String] as? String, service)
             XCTAssertEqual(address[kSecAttrAccount as String] as? String, account)
         }
+    }
+
+    func testDeniedItemStaysRefusedUntilTheNextProcess() {
+        for status in [errSecUserCanceled, errSecAuthFailed] {
+            let session = KeychainReadSession()
+            var prompts = 0
+            var reported: [OSStatus] = []
+            for _ in 0..<8 {
+                let answer = session.read(service: "app", account: "key", onFailure: { reported.append($0) }) {
+                    prompts += 1
+                    return .refused(status)
+                }
+                XCTAssertEqual(answer, .refused(status))
+            }
+            XCTAssertEqual(prompts, 1)
+            XCTAssertEqual(reported, [status])
+            let data = Data([7])
+            XCTAssertEqual(KeychainReadSession().read(service: "app", account: "key") { .found(data) }, .found(data))
+        }
+    }
+
+    func testDenialOnlyAffectsTheSameServiceAndAccount() {
+        let session = KeychainReadSession()
+        XCTAssertEqual(session.read(service: "a", account: "one") { .refused(errSecAuthFailed) },
+                       .refused(errSecAuthFailed))
+        XCTAssertEqual(session.read(service: "b", account: "one") { .absent }, .absent)
+        XCTAssertEqual(session.read(service: "a", account: "two") { .absent }, .absent)
+    }
+
+    func testLockedItemsCanRecoverAndSequenceReadsStayLive() {
+        let session = KeychainReadSession()
+        let answers: [KeychainAnswer] = [.refused(errSecInteractionNotAllowed), .refused(errSecNotAvailable),
+                                         .absent, .found(Data([1])), .found(Data([2]))]
+        for answer in answers {
+            XCTAssertEqual(session.read(service: "a", account: "one") { answer }, answer)
+        }
+    }
+
+    func testConcurrentReadersShareOneDenial() {
+        let session = KeychainReadSession()
+        let prompts = Mutex(0)
+        DispatchQueue.concurrentPerform(iterations: 16) { _ in
+            let answer = session.read(service: "a", account: "one") {
+                prompts.withLock { $0 += 1 }
+                return .refused(errSecUserCanceled)
+            }
+            XCTAssertEqual(answer, .refused(errSecUserCanceled))
+        }
+        XCTAssertEqual(prompts.withLock { $0 }, 1)
     }
 }

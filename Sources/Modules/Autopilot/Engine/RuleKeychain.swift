@@ -84,17 +84,17 @@ public final class KeychainRuleSequence: RuleSequencePort {
         // A test run never reaches the real item — `KeychainSealKey.key()`
         // gives the reason, and it is this item's too.
         guard !TestProcess.isRunning else { return .unavailable }
-        switch KeychainItem.read(service: RuleKeychainItems.service, account: items.sequence) {
+        let answer = KeychainItem.read(service: RuleKeychainItems.service, account: items.sequence) { status in
+            HelmLog.shared.warn(AutopilotEngine.moduleID,
+                                "could not read which rule set is the current one: "
+                                + HelmFailure.osStatus(status))
+        }
+        switch answer {
         case let .found(data):
             return Self.sequence(from: data)
         case .absent:
             return .absent
-        case let .refused(status):
-            if status != errSecSuccess {
-                HelmLog.shared.warn(AutopilotEngine.moduleID,
-                                    "could not read which rule set is the current one: "
-                                    + HelmFailure.osStatus(status))
-            }
+        case .refused:
             return .unavailable
         }
     }
