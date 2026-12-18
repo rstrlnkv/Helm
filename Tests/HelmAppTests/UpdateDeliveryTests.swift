@@ -205,9 +205,15 @@ extension UpdateDeliveryTests {
         let active = Data([91]) + (try record(1, withdrawn: false)) + Data([93])
         let removed = try record(2, withdrawn: true)
         let downloads = LockedCount()
-        let service = UpdateService(notices: FakeAutomationNotice(), store: AppSettings.store.over(InMemoryKeyValueStore()),
+        let commits = LockedCount()
+        let releaseCommit = Locked(false)
+        let store = AppSettings.store.over(InMemoryKeyValueStore())
+        let service = UpdateService(notices: FakeAutomationNotice(), store: store,
                                     feed: { req in
             let url = req.url!
+            if url.path.contains("/commits/"), commits.next() == 2 {
+                await waitUntilReached("release the in-flight tag response") { releaseCommit.value }
+            }
             let bytes = url.path.contains("/commits/") ? try JSONEncoder().encode(["sha": commit])
                 : url.path.contains("/releases/tags/") ? removed : active
             return (bytes, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
@@ -217,10 +223,28 @@ extension UpdateDeliveryTests {
         }, readPage: { try UpdateCheck.manifests($0, publicKey: pin) })
         service.checkNow()
         await waitUntil("signed offer") { service.available != nil }
-        service.downloadAndInstall(try XCTUnwrap(service.available))
-        await waitUntil("withdrawal") { service.installState == .failed }
+        let stale = try XCTUnwrap(service.available)
         service.checkNow()
-        await waitUntil("old revision refused") { service.available == nil && !service.checking }
+        await waitUntil("tag check in flight") { commits.value == 2 }
+        service.downloadAndInstall(stale)
+        await waitUntil("withdrawal") { service.installState != .downloading }
+        XCTAssertNil(service.available, "A withdrawn offer must not expose Retry or Download")
+        XCTAssertEqual(service.installState, .idle)
+        XCTAssertEqual(service.note, .checkFailed)
+        service.downloadAndInstall(stale)
+        XCTAssertEqual(service.installState, .idle)
+        releaseCommit.value = true
+        await waitUntil("late tag response processed") { !service.checking }
+        XCTAssertNil(service.available, "A late tag response must not restore a withdrawn offer")
+        let replay = UpdateService(notices: FakeAutomationNotice(), store: store, feed: { req in
+            let url = req.url!
+            let bytes = url.path.contains("/commits/") ? try JSONEncoder().encode(["sha": commit]) : active
+            return (bytes, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, channelBacking: InMemoryKeyValueStore(), installed: local,
+           readPage: { try UpdateCheck.manifests($0, publicKey: pin) })
+        replay.checkNow()
+        await waitUntil("old revision refused after recreation") { replay.note == .upToDate }
+        XCTAssertNil(replay.available)
         XCTAssertEqual(downloads.value, 0)
     }
 }

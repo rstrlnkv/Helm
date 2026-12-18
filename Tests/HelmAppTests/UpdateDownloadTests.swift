@@ -133,6 +133,36 @@ final class UpdateDownloadTests: XCTestCase {
         paths: { [paths] in paths.stream }, readPage: { _ in [manifest] })
     }
 
+    func testHTTPFailureOnlyOffersRetryWhileDecisionIsCurrent() async throws {
+        let gate = AsyncStream<Void>.makeStream()
+        let file = scratchDirectory("helm-update-http-error").appendingPathComponent("payload")
+        let service = service { [downloads] request in
+            if downloads.next() == 2 {
+                for await _ in gate.stream { break }
+            }
+            return (file, HTTPURLResponse(url: request.url!, statusCode: 503, httpVersion: nil, headerFields: nil)!)
+        }
+        service.checkNow()
+        await waitUntil("initial offer") { service.available != nil }
+        let offer = try XCTUnwrap(service.available)
+        service.downloadAndInstall(offer)
+        await waitUntil("current offer can retry") { service.installState == .failed }
+        XCTAssertEqual(service.available, offer)
+
+        service.downloadAndInstall(offer)
+        await waitUntil("second request in flight") { self.downloads.value == 2 }
+        var withdrawn = try XCTUnwrap(offer.manifest)
+        let decision = try XCTUnwrap(withdrawn.distribution)
+        withdrawn.distribution = .init(revision: decision.revision + 1, issued: decision.issued,
+                                       expires: decision.expires, withdrawn: true, audience: decision.audience)
+        XCTAssertFalse(withdrawn.current(in: store))
+        gate.continuation.finish()
+        await waitUntil("failed response processed") { service.installState != .downloading }
+        XCTAssertNil(service.available)
+        XCTAssertEqual(service.installState, .idle)
+        XCTAssertEqual(service.note, .checkFailed)
+    }
+
     func testMeteringCancellationResumeAndLateAnswer() async throws {
         let file = scratchDirectory("helm-update-paused").appendingPathComponent("cached")
         let old = file.appendingPathExtension("late")

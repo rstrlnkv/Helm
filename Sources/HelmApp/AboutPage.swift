@@ -124,18 +124,12 @@ struct AboutHelmView: View {
         HelmAppHero(active: updater.checking, tagline: AppStr.tagline,
                     spoken: badgeAccessibilityLabel) {
             if let installedBadge {
-                HelmBadge(installedBadge, tint: ChannelInk.fill(updater.installedPhase), emphasis: .prominent)
+                HelmBadge(installedBadge, tint: ChannelInk.fill(updater.installedPhase ?? .beta), emphasis: .prominent)
             }
         }
     }
 
-    private var installedBadge: String? {
-        switch updater.installedPhase {
-        case .stable: nil
-        case .beta: AppStr.betaBadge
-        case .dev: AppStr.devBadge
-        }
-    }
+    private var installedBadge: String? { updater.installedBadge }
 
     private var badgeAccessibilityLabel: String {
         installedBadge.map { "Helm, \($0)" } ?? "Helm"

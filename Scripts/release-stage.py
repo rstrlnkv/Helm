@@ -52,7 +52,7 @@ def check(stage, request, seal):
         source, number, version, channel = (saved[k] for k in ('source', 'number', 'version', 'channel'))
     require(git('rev-parse', '--verify', 'HEAD') == source and not git('status', '--porcelain'),
             'Source changed since reservation')
-    require(re.fullmatch(r'[1-9][0-9]*', number) and channel in ('DEV', 'BETA', 'STABLE')
+    require(re.fullmatch(r'[1-9][0-9]*', number) and channel in ('DEV', 'BETA', 'RC', 'STABLE')
             and os.environ.get('HELM_CHANNEL', channel) == channel, 'Wrong release number or channel')
     committed = subprocess.check_output(['git', '--no-replace-objects', 'show',
                                          source + ':Resources/HelmApp/Info.plist'])
@@ -72,6 +72,8 @@ def check(stage, request, seal):
         else:
             require(info['HelmParentBundleID'] == 'com.helm.app', 'Wrong helper parent')
     facts = dict(source=source, number=number, version=version, channel=channel, request=request, tree=tree)
+    if channel == 'RC':
+        facts['reservationChannel'] = 'STABLE'
     if seal:
         with receipt.open('x') as stream:
             json.dump(facts, stream, sort_keys=True)

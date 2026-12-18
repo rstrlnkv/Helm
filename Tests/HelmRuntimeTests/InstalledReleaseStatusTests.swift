@@ -73,7 +73,7 @@ final class InstalledReleaseStatusTests: XCTestCase {
     func testStatusOnlyPromotionSurvivesRestartWithNoSubscriptionChange() throws {
         let rc = try decision(1)
         let stable = try decision(2, after: rc, stable: true)
-        XCTAssertEqual(try reader().offline().badge, "Release Candidate")
+        XCTAssertEqual(try reader().offline().badge, "RC")
         XCTAssertEqual(try reader().reconcile([rc.line], head: rc.reading(now), now: now), .candidate)
         XCTAssertNil(try reader().reconcile([stable.line], head: stable.reading(now), now: now).badge)
         XCTAssertEqual(try reader().offline(), .stable)
@@ -178,5 +178,35 @@ final class InstalledReleaseStatusTests: XCTestCase {
             XCTAssertThrowsError(try reader().reconcile([text], head: rc.reading(now), now: now))
         }
         XCTAssertEqual(store.writes, 0)
+    }
+}
+
+extension InstalledReleaseStatusTests {
+    func testProtectedHistoryReplaysOnlyObservedPromotions() throws {
+        let rc = try decision(1)
+        let stable = try decision(2, after: rc, stable: true)
+        let revoked = try decision(3, after: stable, stable: true, changes: ["action": "revoke"])
+        let installation = Reader.Installation(version: receipt.version, number: receipt.number,
+                                               appHash: receipt.appHash, helperHash: receipt.helperHash,
+                                               publisher: publisher)
+        let path = "/fixture/Helm.app"
+        typealias History = InstalledReleaseHistory
+        func observation(_ items: [Signed]) -> History.Observation {
+            .init(lines: items.map(\.line), head: items.last!.reading(now), checkedAt: now)
+        }
+        func replay(_ observations: [History.Observation], id: UInt64 = 10) throws -> Reader.Phase {
+            let history = History(schema: 1, path: path, volume: "fixture", bundleFileID: 10, receipt: receipt, observations: observations)
+            let data = try JSONEncoder().encode(history)
+            let restored = try JSONDecoder().decode(History.self, from: data)
+            return try restored.phase(at: path, volumeID: "fixture", fileID: id, installation: installation, now: now + 86401)
+        }
+        let first = observation([rc, stable])
+        XCTAssertEqual(try replay([first]), .stable)
+        XCTAssertEqual(try replay([first, observation([revoked])]), .stable)
+        XCTAssertEqual(try replay([observation([rc, stable, revoked])]), .candidate)
+        XCTAssertThrowsError(try replay([first], id: 11))
+        XCTAssertThrowsError(try replay([observation([stable])]))
+        XCTAssertThrowsError(try replay([first, observation([rc])]))
+        XCTAssertThrowsError(try replay([.init(lines: first.lines, head: first.head, checkedAt: now + 301)]))
     }
 }

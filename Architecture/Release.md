@@ -66,12 +66,55 @@ set: "1.0" is the claim that the program is ready for other people.
 
 ## Channels and publishing
 
-A bundle names its channel in the Info.plist key `HelmChannel` (`DEV`, `BETA` or `STABLE`), because
+A bundle names its packaged phase in the Info.plist key `HelmChannel` (`DEV`, `BETA`, `RC` or `STABLE`), because
 a dev build carries a bare version. `Scripts/package-app.sh` takes it from `HELM_CHANNEL` when set,
 else from the branch (`beta` BETA, `stable` STABLE, any other DEV; a detached HEAD refuses);
 `AppBuild.isDev` and `Scripts/make-dmg.sh` read it, and a bundle without the key falls back to the `-dev` suffix.
 
-The installed phase comes from the bundle. About → Update channel stores the subscription
+An explicit `RC` uses a Stable reservation and requires a release request and ad-hoc signing.
+The stage records both values. ZIP creation is single-use. Keep the original ZIP and
+the embedded RC marker through promotion. RC has no subscription or branch mapping.
+
+### Installed candidate history
+
+An independent host runs `HelmReleaseMonitor` separately from the app. This repository
+does not install a service or grant privileges. The host must authenticate four inputs
+under `/private/var/db/com.helm.app.release-`, each supplied by atomic replacement as a
+root-owned regular file with one link, no ACL, no group or world write, at most 2 MiB.
+Keep the directory and monitor binary outside the control of the installed app.
+
+- `install.json` comes from the trusted installer. Run `Scripts/rc-install-receipt.py`
+  with the original ZIP and installed Helm.app at absolute physical paths while the
+  installation is quiescent. It emits JSON on stdout after comparing the contents,
+  signing identities, code hashes and installation identity. Never accept a receipt
+  handed in by the application or a user-controlled process.
+- `decisions.json` is an array of publisher-signed `release-status-v1` lines. Supply
+  history from revision one on first use and after state loss, then contiguous updates.
+- `head.json` and `head.sig` come from an independent observer. Provision its
+  P-256 public key as a protected PEM at `/private/etc/helm-release-observer.pub`
+  separately from the evidence. Never take the trust anchor from the status feed.
+  On the observer, `Scripts/rc-observation.py ACTIVE --read-at UNIX_SECONDS` encodes
+  the independently authenticated current client status and its actual observation time.
+  Sign its exact stdout with the observer's ECDSA SHA-256 signer. Deliver the bytes
+  unchanged and the detached DER signature. The encoder has no signing authority.
+  Its input must be the current client envelope from the independent authority,
+  never a local receipt or a replay with a new timestamp. The signed statement binds
+  the purpose, candidate, archive, time and SHA-256 of the canonical client message.
+  The monitor rejects future observations and readings over 300 seconds old.
+  The app publisher still signs every decision separately with Ed25519.
+
+The one-shot monitor accepts no arguments. It checks freshness, replays the stream,
+and atomically replaces a readable per-installation history under a lock. A new volume,
+inode or app code hash selects a separate file. Identical decisions retain the latest
+observation time. Protect this state from rollback and retain it across restarts.
+The application validates the history again at startup and on checks. A confirmed
+promotion removes the RC badge without an install. Missing or invalid proof leaves RC
+visible. This route covers an already installed candidate. The normal ZIP installer
+still requires the embedded channel to match the offer.
+
+### Subscriptions
+
+About → Update channel stores the subscription
 separately. Stable follows finished releases. Beta also follows Beta releases. Dev follows
 all three phases. An absent, unknown or historical stable setting retains finished releases
 only. Selecting a feed triggers a check. Installing an offer leaves the subscription alone.
