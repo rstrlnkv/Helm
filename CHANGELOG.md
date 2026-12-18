@@ -14,6 +14,15 @@ only once it has no known problems left.
 
 - Helm can now download updates automatically on unmetered connections. You choose when to install them.
 
+### Changed
+
+- When Helm verifies that your installed release candidate has become stable, the RC badge disappears without another download.
+
+### Fixed
+
+- If you deny Keychain access, Helm waits until you restart it before asking again for the same item.
+- When Helm detects that an update has been withdrawn, it removes the retry button and the manual download link.
+
 ## 0.12.1 — 2026-12-13
 
 ### Changed
