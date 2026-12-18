@@ -8,12 +8,12 @@ struct InstalledReleaseStatus {
     enum Phase: String, Codable {
         case candidate = "RC", stable = "STABLE"
 
-        var badge: String? { self == .candidate ? "Release Candidate" : nil }
+        var badge: String? { self == .candidate ? "RC" : nil }
     }
 
     /// The installer must attest these fields together after verifying the
     /// original ZIP and its contents. The running app cannot recreate the ZIP.
-    struct Receipt {
+    struct Receipt: Codable, Equatable {
         let candidate, commit, buildIdentifier, sha256, signer: String
         let version: String
         let number: Int
@@ -36,7 +36,7 @@ struct InstalledReleaseStatus {
 
     /// The monitor independently authenticates the active head and the time it
     /// read it. Neither value can come from the release body or the local clock.
-    struct Reading {
+    struct Reading: Codable {
         let digest: String
         let readAt: Int
     }
@@ -86,7 +86,7 @@ struct InstalledReleaseStatus {
         case installation, envelope, identity, history, freshness, persistence
     }
 
-    private struct Decision: Codable {
+    struct Decision: Codable {
         enum Action: String, Codable { case offer, close, revoke }
 
         let action: Action

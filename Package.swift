@@ -190,6 +190,8 @@ let helper: [Target] = [
 /// no dependencies, so an import of Helm's own target fails its build.
 let instruments: [Target] = [
     .executableTarget(name: "HelmReadout"),
+    // Standalone host utility. Never a dependency of the shipped application.
+    .executableTarget(name: "HelmReleaseMonitor", dependencies: ["HelmRuntime"]),
 ]
 
 /// The kit on show: `swift build --product HelmShowcase`. Listed in no product (SwiftPM synthesises one for

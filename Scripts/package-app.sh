@@ -241,14 +241,18 @@ fi
 # The channel this bundle belongs to, written below as HelmChannel. Versioning
 # standard rule 1 took the `-dev` suffix off dev builds, so a bare version can no
 # longer say it; AppBuild.isDev and make-dmg.sh read the key instead.
-# HELM_CHANNEL (exactly DEV, BETA or STABLE) wins; otherwise the branch decides:
+# HELM_CHANNEL (explicit RC requires a reservation) wins; otherwise the branch decides:
 # beta is BETA, stable is STABLE, any other named branch is DEV. A detached HEAD
 # names nothing, so it refuses. Before the compile, like the build number.
 if [ -n "${HELM_CHANNEL+x}" ]; then
   CHANNEL="$HELM_CHANNEL"
   case "$CHANNEL" in
     DEV|BETA|STABLE) ;;
-    *) echo "!! Channel: HELM_CHANNEL is \"$CHANNEL\"; it must be exactly DEV, BETA or STABLE." >&2; exit 1 ;;
+    RC)
+      [[ -n ${HELM_RELEASE_REQUEST:-} && -n ${HELM_RELEASE_REGISTER:-} && ${HELM_SIGN_IDENTITY:-} == - ]] || {
+        echo 'HELM_CHANNEL=RC requires a release request, register and explicit ad-hoc identity.' >&2; exit 1; }
+      ;;
+    *) echo "!! Channel: HELM_CHANNEL is \"$CHANNEL\"; expected DEV, BETA, RC or STABLE." >&2; exit 1 ;;
   esac
 else
   BRANCH="$(git -C "$REPO_ROOT" symbolic-ref --short -q HEAD 2>/dev/null || true)"
@@ -292,8 +296,11 @@ if [ -n "${HELM_RELEASE_REGISTER+x}${HELM_RELEASE_REQUEST+x}" ]; then
   STAGE_DIR="$STAGE_DIR-$HELM_RELEASE_REQUEST"
   mkdir -m 700 "$STAGE_DIR" || { echo 'Release stage already exists or is inaccessible.' >&2; exit 1; }
   BUILD_DIR="$STAGE_DIR/work"
+  # RC is the immutable payload for a Stable reservation, never a fourth feed.
+  RESERVATION_CHANNEL="$CHANNEL"
+  if [[ $CHANNEL == RC ]]; then RESERVATION_CHANNEL=STABLE; fi
   BUILD_NO="$(python3 "$SCRIPT_DIR/release-number.py" "$HELM_RELEASE_REGISTER" \
-    "$HELM_RELEASE_REQUEST" "$SHORT_VERSION" "$CHANNEL" "$BUILD_NO" --expected-source "$RELEASE_SOURCE")"
+    "$HELM_RELEASE_REQUEST" "$SHORT_VERSION" "$RESERVATION_CHANNEL" "$BUILD_NO" --expected-source "$RELEASE_SOURCE")"
   [[ "$BUILD_NO" =~ ^[1-9][0-9]*$ ]] || exit 1
   echo "==> Build number: $BUILD_NO"
 fi

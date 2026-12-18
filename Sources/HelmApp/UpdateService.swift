@@ -93,6 +93,7 @@ import HelmAppStrings
          feed: @escaping Feed = { try await URLSession.shared.data(for: $0) },
          channelBacking: KeyValueStore = UserDefaults.standard,
          installed: Installed? = nil,
+         confirmStable: @escaping @Sendable () -> Bool = AppBuild.confirmedStable,
          handOver: @escaping Installer.Handover = Installer.replaceAndRelaunch,
          download: Download? = nil,
          guardOfDownloads: SettingGuard? = nil,
@@ -102,6 +103,7 @@ import HelmAppStrings
         self.guardOfDownloads = guardOfDownloads
         self.paths = paths
         self.installed = installed ?? Installed()
+        self.confirmStable = confirmStable
         self.handOver = handOver
         self.readPage = readPage
         self.download = download
@@ -159,23 +161,58 @@ import HelmAppStrings
         var phase = AppBuild.phase
         var takesPublishedBuilds = AppBuild.takesPublishedBuilds
         var location = Bundle.main.bundleURL
+        var candidate = AppBuild.packagedChannel == "RC"
 
         func matchesDisk() -> Bool {
             guard let info = PropertyListFile.infoPlist(ofBundleAt: location),
                   let build, let version = info["CFBundleShortVersionString"] as? String else { return false }
             return info["CFBundleIdentifier"] as? String == AppBuild.releaseIdentifier
                 && version == self.version && info["CFBundleVersion"] as? String == String(build)
-                && info["HelmChannel"] as? String == phase.rawValue.uppercased()
-        }
-
-        func allows(_ candidate: UpdateManifest, on channel: UpdateCheck.Channel) -> Bool {
-            candidate.eligible(over: version, build: build, phase: phase, feed: channel)
+                && info["HelmChannel"] as? String == (candidate ? "RC" : phase.rawValue.uppercased())
         }
     }
 
     private let installed: Installed
     private let handOver: Installer.Handover
-    var installedPhase: UpdateCheck.Channel { installed.phase }
+    private let confirmStable: @Sendable () -> Bool
+    @Published private var stableConfirmed = false
+    private var pendingStatus: Task<Void, Never>?
+    private var lastStatusRead: Date?
+
+    /// RC is an installed status only. It has no selectable feed.
+    var installedPhase: UpdateCheck.Channel? {
+        guard installed.candidate else { return installed.phase }
+        return stableConfirmed ? .stable : nil
+    }
+
+    var installedBadge: String? {
+        switch installedPhase {
+        case nil: return "RC"
+        case .stable: return nil
+        case .beta: return AppStr.betaBadge
+        case .dev: return AppStr.devBadge
+        }
+    }
+
+    private func refreshStatus() async {
+        guard installed.candidate else { return }
+        if let pendingStatus { return await pendingStatus.value }
+        let task = Task {
+            let confirmed = await offTheCooperativePool(confirmStable)
+            lastStatusRead = Date()
+            stableConfirmed = confirmed
+            pendingStatus = nil
+        }
+        pendingStatus = task
+        await task.value
+    }
+
+    private func allows(_ manifest: UpdateManifest, on channel: UpdateCheck.Channel) -> Bool {
+        // RC ranks above Beta without becoming another subscription.
+        if installedPhase == nil, manifest.version == installed.version, manifest.phase != .stable { return false }
+        return manifest.eligible(over: installed.version, build: installed.build, phase: installedPhase ?? .beta, feed: channel)
+    }
+
     private let readPage: @Sendable (Data) throws -> [UpdateManifest]
     private var checks = LatestRequest()
     private var subscriptions = LatestRequest()
@@ -200,7 +237,7 @@ import HelmAppStrings
 
     private func stillSelected(_ release: Release, _ choice: UpdateCheck.Channel) -> Bool {
         guard available == release, choice == channel, let manifest = release.manifest else { return false }
-        return installed.allows(manifest, on: choice)
+        return allows(manifest, on: choice)
     }
 
     static let lastCheckKey = "lastUpdateCheck"
@@ -211,6 +248,17 @@ import HelmAppStrings
     private var backoff: TimeInterval = 3600
 
     func checkOnLaunch(now: Date = Date()) {
+        // A Stable subscription checks its feed daily. An installed RC still
+        // needs to pick up a host confirmation within six hours, even offline.
+        defer {
+            if installed.candidate && !scheduled && !checking && pendingStatus == nil {
+                let elapsed = now.timeIntervalSince(lastStatusRead ?? .distantPast)
+                // Refresh on the last hourly tick before the deadline.
+                if elapsed < 0 || elapsed + Self.recheckEvery >= 6 * 3600 {
+                    Task { await refreshStatus() }
+                }
+            }
+        }
         guard automaticChecks, !scheduled, !checking, transfer == nil,
               UpdateSchedule(channel: channel).due(lastCheck: lastCheck, now: now) else { return }
         if let retryAfter, retryAfter > now, retryAfter.timeIntervalSince(now) <= 24 * 3600 { return }
@@ -459,8 +507,10 @@ import HelmAppStrings
                     let status = (response as? HTTPURLResponse)?.statusCode
                     guard status == 200 else {
                         HelmLog.shared.warn("update", "download answered HTTP \(status.map(String.init) ?? "none") for \(zip.lastPathComponent)")
-                        if status == 404 { await reject(manifest) }
-                        else if !automatic { installState = .failed }
+                        // Other HTTP failures need the same freshness check as
+                        // transport errors before exposing Retry or Download.
+                        guard status == 404 else { throw URLError(.badServerResponse) }
+                        await reject(manifest)
                         return
                     }
                 }
@@ -480,7 +530,10 @@ import HelmAppStrings
                     return
                 }
                 if automatic {
-                    guard manifest.current(in: store) else { return }
+                    guard manifest.current(in: store) else {
+                        decline(.checkFailed)
+                        return
+                    }
                     prepared = package
                     return
                 }
@@ -494,6 +547,13 @@ import HelmAppStrings
                     try handOver(app, destination, work, tag)
                 }
             } catch {
+                // A recheck can advance the distribution stamp even when it
+                // refuses the transfer. Never offer Retry or a manual link
+                // for a superseded, withdrawn or expired decision.
+                if available == rel, channel == choice, manifest.schema == 2, !manifest.current(in: store) {
+                    decline(.checkFailed)
+                    return
+                }
                 guard authorized() else { return }
                 if automatic {
                     HelmLog.shared.failure("update", "automatic download failed", error)
@@ -548,6 +608,10 @@ import HelmAppStrings
         let channel = self.channel
         let requestID = checks.take()
         func current() -> Bool { checks.isLatest(requestID) && channel == self.channel }
+        if installed.candidate {
+            await refreshStatus()
+            guard current() else { return }
+        }
         do {
             var candidates: [UpdateManifest] = []
             var newest: UpdateManifest?
@@ -564,7 +628,7 @@ import HelmAppStrings
                     if newest.map({ record.newer(than: $0) }) ?? true { newest = record }
                 }
                 candidates += records.filter {
-                    installed.allows($0, on: channel) && !rejected.contains($0.sha256)
+                    allows($0, on: channel) && !rejected.contains($0.sha256)
                 }
                 // Follow GitHub pagination without sending a request to an arbitrary Link URL.
                 guard http.value(forHTTPHeaderField: "Link")?.contains("rel=\"next\"") == true else { break }
@@ -580,6 +644,8 @@ import HelmAppStrings
                 guard response.statusCode == 200 else { throw URLError(.badServerResponse) }
                 struct Commit: Decodable { let sha: String }
                 guard (try? JSONDecoder().decode(Commit.self, from: data))?.sha == candidate.commit else { continue }
+                // A concurrent install can observe a withdrawal during the tag request.
+                guard candidate.schema == 1 || candidate.current(in: store) else { continue }
                 selected = candidate
                 break
             }
@@ -590,7 +656,7 @@ import HelmAppStrings
             aheadOfChannel = nil
             guard let m = selected, let pageURL = URL(string: m.page), let zip = URL(string: m.download) else {
                 available = nil
-                if let newest, installed.phase != .stable,
+                if let newest, installedPhase != .stable,
                    newest.build < (installed.build ?? 0), newest.version != installed.version,
                    UpdateVersion.precedes(newest.version, installed.version) {
                     aheadOfChannel = newest.tag
