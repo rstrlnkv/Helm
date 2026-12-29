@@ -18,6 +18,16 @@ final class LocalAgentsEntryPointTests: XCTestCase {
         XCTAssertEqual(try RepoSource.rules(from: checkout, coreDirectory: core), projectRules)
     }
 
+    func testOldLayoutStillWorksWhenTheTrustedRootIsNamedProjects() throws {
+        let root = scratchDirectory("agents-named-projects")
+        let checkout = root.appendingPathComponent("Helm")
+        let core = root.appendingPathComponent("projects")
+        try put(projectRules, at: core.appendingPathComponent("helm/AGENTS.md"))
+        try putAbsoluteEntry(in: checkout, core: core)
+
+        XCTAssertEqual(try RepoSource.rules(from: checkout, coreDirectory: core), projectRules)
+    }
+
     func testCanonicalRowCannotSelectAnotherRootOrProject() throws {
         let root = scratchDirectory("agents-profile-boundaries")
         let checkout = root.appendingPathComponent("Helm")
