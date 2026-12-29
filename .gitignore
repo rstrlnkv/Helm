@@ -4,18 +4,8 @@ build/
 *.xcodeproj/xcuserdata/
 DerivedData/
 
-# `.claude/` is ignored whole: Claude Code keeps `worktrees/` (linked worktree
-# checkouts, which git would otherwise add as embedded repositories) and
-# `settings.local.json` (named in `.worktreeinclude`) there, and nothing in
-# this repository creates either.
-/.claude/
-
-# Plans and specs are a record of decisions being made, not of what the program
-# is; the project's pages live in Core. `docs/superpowers/` falls under this.
+# Local planning documents and tool scratch files.
 /docs
-
-# The superpowers skills write brainstorm mockups here, working material for
-# one conversation.
 /.superpowers/
 
 # Xcode writes `.swiftpm/` the first time it opens this package, and what lands
@@ -28,7 +18,8 @@ DerivedData/
 # already draws above, rather than a second policy for the same question.
 .swiftpm/**/xcuserdata/
 
-# Project instructions live in `<Core>/<project>/AGENTS.md`; the checkout links to them.
+# Machine-local instructions, task checkouts and build archives.
+/.local/
 CLAUDE.md
 CLAUDE.local.md
 AGENTS.md

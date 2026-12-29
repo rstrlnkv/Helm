@@ -126,18 +126,24 @@ public enum RepoSource {
         }
 
         let canonicalCore = try resolvedRulesPath(core)
-        let project = canonicalCore.appendingPathComponent("helm", isDirectory: true)
-        let target = project.appendingPathComponent(name, isDirectory: false)
-        let outOfScope = Failure("\(entry.path): project target is outside \(project.path)")
-        // Compare trusted spellings, including Foundation's spelling without /private, before opening the target.
-        if let supplied, supplied != target.path {
-            let spellings = [core, canonicalCore.resolvingSymlinksInPath()]
-            guard spellings.contains(where: {
-                supplied == $0.appendingPathComponent("helm/\(name)", isDirectory: false).path
-            }) else { throw outOfScope }
+        // A managed row can select one of two known layouts. Never open a path
+        // supplied by the checkout or fall back if its selected file is missing.
+        let spellings = [core, canonicalCore, canonicalCore.resolvingSymlinksInPath()]
+        func matches(_ directory: String) -> Bool {
+            guard let supplied else { return false }
+            return spellings.contains { base in
+                supplied == base.appendingPathComponent("\(directory)/\(name)", isDirectory: false).path
+            }
         }
+        let current = name == "AGENTS.md" && matches("projects/helm")
+        let project = canonicalCore.appendingPathComponent(current ? "projects/helm" : "helm", isDirectory: true)
+        let outOfScope = Failure("\(entry.path): project target is outside \(project.path)")
+        guard supplied == nil || current || matches("helm") else { throw outOfScope }
+        let target = project.appendingPathComponent(name, isDirectory: false)
         let resolved = try resolvedRulesPath(target)
-        guard resolved.path.hasPrefix(project.path + "/") else { throw outOfScope }
+        guard resolved.path.hasPrefix(project.path + "/"), !current || resolved.path == target.path else {
+            throw outOfScope
+        }
         return resolved
     }
 

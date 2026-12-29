@@ -6,6 +6,66 @@ final class LocalAgentsEntryPointTests: XCTestCase {
     private let projectRules = "# Fixture project rules\n\nCheck the fixture input.\n"
     private let sharedRules = "# Shared fixture rules\n\nUse a scratch directory.\n"
 
+    func testManagedEntrySelectsTheCanonicalProjectProfile() throws {
+        let root = scratchDirectory("agents-profile")
+        let checkout = root.appendingPathComponent("Helm")
+        let core = root.appendingPathComponent("Fixture Core")
+        let target = core.appendingPathComponent("projects/helm/AGENTS.md")
+        try put(projectRules, at: target)
+        try put(sharedRules, at: core.appendingPathComponent("helm/AGENTS.md"))
+        try putAbsoluteEntry(in: checkout, core: core, target: target)
+
+        XCTAssertEqual(try RepoSource.rules(from: checkout, coreDirectory: core), projectRules)
+    }
+
+    func testOldLayoutStillWorksWhenTheTrustedRootIsNamedProjects() throws {
+        let root = scratchDirectory("agents-named-projects")
+        let checkout = root.appendingPathComponent("Helm")
+        let core = root.appendingPathComponent("projects")
+        try put(projectRules, at: core.appendingPathComponent("helm/AGENTS.md"))
+        try putAbsoluteEntry(in: checkout, core: core)
+
+        XCTAssertEqual(try RepoSource.rules(from: checkout, coreDirectory: core), projectRules)
+    }
+
+    func testCanonicalRowCannotSelectAnotherRootOrProject() throws {
+        let root = scratchDirectory("agents-profile-boundaries")
+        let checkout = root.appendingPathComponent("Helm")
+        let core = root.appendingPathComponent("Core")
+        try put(projectRules, at: core.appendingPathComponent("projects/helm/AGENTS.md"))
+        for path in ["Foreign/projects/helm/AGENTS.md", "Core/projects/other/AGENTS.md",
+                     "Core/projects/helm/CLAUDE.md", "Core/nested/projects/helm/AGENTS.md"] {
+            let outside = root.appendingPathComponent(path)
+            try put(sharedRules, at: outside)
+            try putAbsoluteEntry(in: checkout, core: core, target: outside)
+            XCTAssertThrowsError(try RepoSource.rules(from: checkout), path)
+        }
+    }
+
+    func testMissingCanonicalProfileCannotFallBackToOldRules() throws {
+        let root = scratchDirectory("agents-profile-missing")
+        let checkout = root.appendingPathComponent("Helm")
+        let core = root.appendingPathComponent("Core")
+        try put(projectRules, at: core.appendingPathComponent("helm/AGENTS.md"))
+        try putAbsoluteEntry(in: checkout, core: core, target: core.appendingPathComponent("projects/helm/AGENTS.md"))
+
+        XCTAssertThrowsError(try RepoSource.rules(from: checkout))
+    }
+
+    func testCanonicalProfileCannotLeaveItsProjectViaSymlink() throws {
+        let root = scratchDirectory("agents-profile-link")
+        let checkout = root.appendingPathComponent("Helm")
+        let core = root.appendingPathComponent("Core")
+        let target = core.appendingPathComponent("projects/helm/AGENTS.md")
+        let outside = core.appendingPathComponent("other/helm/AGENTS.md")
+        try put(sharedRules, at: outside)
+        try FileManager.default.createSymbolicLink(at: core.appendingPathComponent("projects"),
+                                                    withDestinationURL: outside.deletingLastPathComponent().deletingLastPathComponent())
+        try putAbsoluteEntry(in: checkout, core: core, target: target)
+
+        XCTAssertThrowsError(try RepoSource.rules(from: checkout))
+    }
+
     func testRelativeBacktickedEntryReturnsProjectRules() throws {
         let root = scratchDirectory("relative-agents")
         let checkout = root.appendingPathComponent("Helm")
