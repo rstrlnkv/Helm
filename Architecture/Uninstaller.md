@@ -77,9 +77,9 @@ Launchpad's edit mode removes one app through the Uninstaller and never reaches 
 
 `removeApp` moves the bundle alone and first, through `trashPaths`, so the question «is it up» is asked at the act and again after the quit loop, and `HelmTrash` does the moving; only if the bundle moved do the leftovers follow, in a second batch. They are the ones the preview counted (`UninstallPlan.ownLeftovers`: found by bundle id, never by name) and the fresh scan still finds: nothing that appeared after the card, and none at all when no preview came first. A bundle macOS refuses therefore takes no data with it. `stillRunning` is the answer to an app that is up with no quit agreed or still up after the quit. The report says `moved`, `movedWithFailures` (the bundle moved, something of its own did not), or `refused` (the bundle did not move: the verdict, or macOS; `failed` holds the reasons), so every refused path is in the removed-or-failed list. The preview waits at most `appSizeDeadline` for the bundle's size and answers `nil` after it.
 
-The model takes the door in `UninstallerViewModel.swift` itself (`busy` and `work` are private to it): `remove` answers `.stopped` after `stop()`, and `.busy` while `removeSelection` or another removal runs, the same `busy` flag; after a move it marks the apps list stale, read again when the page next appears. The log says reasons and counts, never a name or an id.
+The model takes the door in `UninstallerViewModel.swift` itself (it owns the removal state and the `work` port): `remove` answers `.stopped` after `stop()`, and `.busy` while `removeSelection` or another removal runs, the same `busy` flag; after a move it marks the apps list stale, read again when the page next appears. The log says reasons and counts, never a name or an id.
 
-Two things the door does not do. A removal already handed to the engine finishes after the module is switched off (`stop()` closes the model, not the work in flight) and is reported as it ended. The orphans batch (`OrphansModel`) has its own busy flag and can run beside a door removal; both end in `HelmTrash`, which refuses what is gone, so the cost is a report of paths already moved, not a wrong move (defect log, Uninstaller).
+Each model admits one removal at a time across the review, the single-app door, the Leftovers tab and the Trash offer. It claims `busy` before the first suspension and holds it through the report, list reload, orphan rescan or offer settlement. The review, tab and window show progress only for their own work. A conflicting press returns immediately and is never queued. On `.busy`, Launchpad keeps the notice and skips the catalog refresh. The offer stays open without recording an answer, and selections and reports stay intact. A removal already handed to the engine finishes after `stop()` and is reported as it ended.
 
 Kept tests, one per guarantee:
 
@@ -90,6 +90,7 @@ Kept tests, one per guarantee:
 | the door's gate is the engine's, and refuses before anything is quit or moved | `AnAppRemovedFromLaunchpadPassesTheUninstallersGateInTheEngineTests` |
 | the door asks again after the quit, and holds; it never removes Helm's own family | `TheAppIsAskedAgainAtLaunchpadRemovalTests`, `TheDoorNeverRemovesHelmAndAsksAgainAfterAQuitTests` |
 | the door moves only what the id owns, and lists every refusal | `ALaunchpadRemovalMovesOnlyWhatTheIdOwnsAndListsEveryRefusalTests` |
+| all four entries share one removal per model | `SharedRemovalTests` |
 | the door takes one removal at a time, with the page | `ADoorRemovalMeetsTheRestOfThePageTests`, `TheDoorTakesOneRemovalAtATimeTests` |
 | the door's log does not name the app or its id | `TheLogDoesNotNameTheAppAtLaunchpadRemovalTests` |
 | the quit is waited for, and its deadline ends the wait | `TheQuitIsWaitedForTests` |

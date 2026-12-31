@@ -310,6 +310,8 @@ enum LaunchNotice: Equatable {
         HelmLog.shared.info(LaunchpadEngine.moduleID, "removal from the edit mode: \(report.outcome), \(report.failed.count) refused, \(report.freedBytes) bytes")
         guard !closed, !watchers.isEmpty else { return }
         if acts.isLatest(act) { notice = Self.notice(of: report, name: candidate.name) }
+        // A busy door started no work. Keep the notice without a catalog read.
+        guard report.outcome != .busy else { return }
         await refresh(reason: .removal)
     }
 

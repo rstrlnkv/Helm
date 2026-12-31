@@ -373,7 +373,8 @@ struct UninstallerSettingsPage: View {
                 Button {
                     Task { await uvm.removeSelection() }
                 } label: {
-                    HelmBusyLabel(uvm.busy ? UnStr.removing : HelmWord.moveToTrash, busy: uvm.busy)
+                    HelmBusyLabel(uvm.removingSelection ? UnStr.removing : HelmWord.moveToTrash,
+                                  busy: uvm.removingSelection)
                 }
                 .buttonStyle(.borderedProminent)
                 // Not `!ready`: that reads `group.running`, stale since the scan,

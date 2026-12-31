@@ -129,16 +129,22 @@ extension TrashedAppLeftovers: Identifiable { public var id: String { appPath } 
         // redraw away): a second round would find every path gone and
         // overwrite the report of the removal that worked.
         guard !busy else { return false }
+        guard !uvm.closed else { return true }
+        guard !uvm.busy else { return false }
         // Fixed before the work starts: an app that lands in the Trash meanwhile
         // was never on screen, and nobody answered for it.
         let answering = groups
         let paths = TrashOfferPlan.paths(groups, selected: selected)
         guard !paths.isEmpty else { return true }
+        guard uvm.beginRemoval(.offer) else { return false }
         busy = true
         // Down after the record and the report, not when the reply arrives:
         // `refresh()` skips itself while this is up, and the Trash is still
         // changing until then.
-        defer { busy = false }
+        defer {
+            busy = false
+            uvm.endRemoval()
+        }
         HelmLog.shared.info(UninstallerEngine.moduleID, "trash offer: trashing \(paths.count) path(s)")
         // No app bundle is ever in this batch, so there is nothing to quit.
         // Nil only when the module was stopped under the window: nothing moved
