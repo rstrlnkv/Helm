@@ -54,7 +54,8 @@ set -euo pipefail
 # A bare name ending in Tests must match a whole test class or target.
 # Use an explicit regex such as '.*FooTests' for suffix matches.
 # The log path is $HELM_TEST_LOG if set, otherwise a fresh file under
-# ${TMPDIR:-/tmp}; the summary line always prints where it went.
+# ${TMPDIR:-/tmp}. A concurrent writer to the same explicit log is refused
+# before Swift runs. The summary line names the log used.
 #
 # LIMIT: an alternative is found by splitting --filter's value on every `|`
 # in it — a plain splitter, not a regex parser. An alternative that carries
@@ -170,6 +171,19 @@ fi
 
 if [ -n "${HELM_TEST_LOG:-}" ]; then
   LOG="$HELM_TEST_LOG"
+  # Open without truncating. Bash keeps the lock through the verdict.
+  # Swift shares the locked file description via stdout and stderr, so
+  # killing Bash cannot release it while a writer still has either open.
+  if ! { exec 9>> "$LOG"; } 2>/dev/null; then
+    echo "!! cannot write the log at $LOG — refusing before swift test runs" >&2
+    echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  skipped=0  log=not written"
+    exit 1
+  fi
+  if [ -f "$LOG" ] && ! /usr/bin/perl -MFcntl=:flock -e 'flock(STDOUT, LOCK_EX | LOCK_NB) or exit 1' >&9; then
+    echo "!! cannot lock the log at $LOG — another run may be using it" >&2
+    echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  skipped=0  log=not written"
+    exit 1
+  fi
 else
   # macOS's `mktemp` substitutes only a trailing run of `X`s in the
   # template: asked for `helm-test.XXXXXX.log` it creates that name
@@ -186,7 +200,7 @@ else
   mv "$RAW" "$LOG"
 fi
 
-# `: > "$LOG"` and `swift test ... > "$LOG"` above open $LOG by path, so a
+# Shell redirections open $LOG by path, so a
 # name spelled with a leading `-` (HELM_TEST_LOG=-, --, -v, -x, -h) is an
 # ordinary file to them. Every read below instead hands $LOG to a command as
 # an argument, where a leading `-` is read as an option or, for a bare `-`,
@@ -209,7 +223,14 @@ esac
 # empty, and `[ "$FAILURE_COUNT" -gt 0 ]` dies with "integer expression
 # expected" while the summary blames "swift test itself" for a status that
 # was really the shell failing to open the redirect.
-if ! { : > "$LOG"; } 2>/dev/null; then
+prepare_log() {
+  if [ -n "${HELM_TEST_LOG:-}" ]; then
+    : > "$LOG"  # Already locked on fd 9.
+  else
+    exec 9> "$LOG"
+  fi
+}
+if ! prepare_log 2>/dev/null; then
   echo "!! cannot write the log at $LOG — refusing before swift test runs" >&2
   echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  skipped=0  log=not written"
   exit 1
@@ -217,7 +238,7 @@ fi
 
 echo "==> swift test --explicit-target-dependency-import-check error $* (log: $LOG)"
 set +e
-swift test --explicit-target-dependency-import-check error "$@" > "$LOG" 2>&1
+swift test --explicit-target-dependency-import-check error "$@" >&9 2>&1 9>&-
 STATUS=$?
 set -e
 
