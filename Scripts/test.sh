@@ -176,20 +176,21 @@ else
   # template: asked for `helm-test.XXXXXX.log` it creates that name
   # literally (measured: a second run then fails with "File exists" on the
   # literal path and swift test never starts). The run of `X`s is kept at
-  # the very end for mktemp to substitute, and `.log` is appended by a
-  # rename afterwards, once mktemp has reserved a unique name.
+  # the very end for mktemp to substitute. Create the final name with
+  # link(2), which fails on any existing entry, including a dangling link.
   if ! RAW="$(mktemp "${TMPDIR:-/tmp}/helm-test.XXXXXX")"; then
     echo "!! mktemp failed to reserve a log path under ${TMPDIR:-/tmp} — refusing before swift test runs" >&2
     echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  skipped=0  log=not written"
     exit 1
   fi
   LOG="${RAW}.log"
-  if ! mv -n "$RAW" "$LOG" || [[ -e "$RAW" ]]; then
-    rm -f "$RAW"
+  if ! /usr/bin/perl -e 'link($ARGV[0], $ARGV[1]) or exit 1' -- "$RAW" "$LOG"; then
+    rm -f -- "$RAW"
     echo "!! could not reserve $LOG" >&2
     echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  skipped=0  log=not written"
     exit 1
   fi
+  rm -f -- "$RAW"
 fi
 
 # Hold the same open file through the verdict, including automatic logs.

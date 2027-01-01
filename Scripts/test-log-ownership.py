@@ -22,6 +22,45 @@ class TestLogOwnership(unittest.TestCase):
     def test_moving_the_file_during_validation_cannot_turn_a_failure_green(self):
         self.check_contention("reading", replace=True)
 
+    def test_automatic_log_preserves_an_occupied_destination(self):
+        runner = Path(__file__).resolve().with_name("test.sh")
+        for kind in ("file", "directory", "directory_link", "dangling_link"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                log = root / "reserved.log"
+                target = root / "target"
+                if kind == "file":
+                    log.write_text("existing")
+                elif kind == "directory":
+                    log.mkdir()
+                else:
+                    if kind == "directory_link":
+                        target.mkdir()
+                    log.symlink_to(target)
+                identity = log.lstat()
+                for command, script in {
+                    "mktemp": 'touch "$TMPDIR/reserved" && echo "$TMPDIR/reserved"',
+                    "swift": 'touch "$TMPDIR/started"',
+                }.items():
+                    tool = root / command
+                    tool.write_text(f"#!/bin/bash\n{script}\n")
+                    tool.chmod(0o700)
+                env = dict(os.environ, PATH=f"{root}:/usr/bin:/bin", TMPDIR=directory)
+                env.pop("HELM_TEST_LOG", None)
+                run = subprocess.run(["/bin/bash", str(runner)], cwd=root, env=env,
+                                     capture_output=True, text=True, timeout=5)
+                self.assertEqual(run.returncode, 1)
+                self.assertIn("swift test exit=not run", run.stdout)
+                self.assertFalse((root / "started").exists())
+                self.assertFalse((root / "reserved").exists())
+                self.assertTrue(os.path.samestat(identity, log.lstat()))
+                if kind == "file":
+                    self.assertEqual(log.read_text(), "existing")
+                elif kind == "dangling_link":
+                    self.assertFalse(target.exists())
+                else:
+                    self.assertEqual(list(log.iterdir()), [])
+
     def wait_for_file(self, path):
         deadline = time.monotonic() + 5
         while not path.exists():
