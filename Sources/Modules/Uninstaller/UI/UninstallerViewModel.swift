@@ -121,7 +121,10 @@ extension UninstallerEngine: UninstallerWork {}
     @Published private(set) var failures: [TrashFailureInfo] = []
     @Published var forceQuit = false
     @Published private(set) var scanning = false
-    @Published private(set) var busy = false
+    enum Removal { case review, door, orphans, offer }
+    @Published private var removal: Removal?
+    var busy: Bool { removal != nil }
+    var removingSelection: Bool { removal == .review }
     @Published private(set) var resultBanner: String?
 
     /// What the Trash-offer switch is doing, from the engine (`TrashWatch`).
@@ -315,18 +318,25 @@ extension UninstallerEngine: UninstallerWork {}
 
     // MARK: - Removing
 
+    /// Claim this model synchronously, before any work can suspend. The caller
+    /// releases it after the last report, refresh or offer record has landed.
+    func beginRemoval(_ owner: Removal) -> Bool {
+        guard !closed, !busy else { return false }
+        removal = owner
+        return true
+    }
+
+    func endRemoval() { removal = nil }
+
     /// Which apps are still up is the engine's question, asked at the point of
     /// removal, not `group.running`, read when the review was built.
     func removeSelection() async {
         // Refused here, not trusted to the dimmed button: `.disabled` is a
         // redraw away, and the row menu reaches this by another road.
-        guard !closed else { return }
-        guard !busy else { return }
         let paths = UninstallPlan.paths(groups, selectedLeftovers: selectedLeftovers)
         // An empty batch would report "moved 0 items" for nothing asked.
-        guard !paths.isEmpty else { return }
-        busy = true
-        defer { busy = false }
+        guard !paths.isEmpty, beginRemoval(.review) else { return }
+        defer { endRemoval() }
 
         HelmLog.shared.info(UninstallerEngine.moduleID, "trashing \(paths.count) paths")
         // Nil only when the module was stopped under the page: nothing moved, and
@@ -430,7 +440,7 @@ extension UninstallerEngine: UninstallerWork {}
 
 // MARK: - The door for another module's removal of one app
 
-/// In this file because it takes `busy` and calls `work`, both private to it: the model refuses a second
+/// In this file to share removal ownership and the private `work` port: the model refuses a second
 /// removal itself, the same guard `removeSelection` holds, so a Launchpad press cannot run beside a batch
 /// from the page, and a batch from the page cannot run beside it.
 extension UninstallerViewModel: AppRemovalService {
@@ -446,9 +456,8 @@ extension UninstallerViewModel: AppRemovalService {
 
     public func remove(_ candidate: AppRemovalCandidate, quittingIfRunning: Bool) async -> AppRemovalReport {
         guard !closed else { return AppRemovalReport(.stopped) }
-        guard !busy else { return AppRemovalReport(.busy) }
-        busy = true
-        defer { busy = false }
+        guard beginRemoval(.door) else { return AppRemovalReport(.busy) }
+        defer { endRemoval() }
         let report = await work.removeApp(candidate, quittingIfRunning: quittingIfRunning)
         // The list the page holds is older than this removal: it is read again when the page next appears.
         if report.outcome == .moved || report.outcome == .movedWithFailures {

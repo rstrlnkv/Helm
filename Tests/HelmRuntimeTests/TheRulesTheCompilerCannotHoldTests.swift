@@ -265,7 +265,8 @@ final class TheRulesTheCompilerCannotHoldTests: XCTestCase {
             "Sources/Modules/Uninstaller/UI/UninstallerViewModel.swift": "TheDoorTakesOneRemovalAtATimeTests",
         ]
         var senders = Set<String>()
-        for needle in ["work.trash(", "work.trashPaths(", "uvm.trashPaths(", "work.removeApp("] {
+        // The tab holds the model in a local variable across an await. Match the method on any receiver.
+        for needle in ["work.trash(", ".trashPaths(", "work.removeApp("] {
             for root in ["Sources/Modules", "Sources/Tweaks"] {
                 senders.formUnion(try hits(needle, under: root).map(\.path))
             }

@@ -129,6 +129,27 @@ import XCTest
         XCTAssertEqual(door.removed.count, 0)
     }
 
+    func testBusyRemovalKeepsTheNoticeWithoutReadingTheCatalog() async {
+        let rig = LaunchpadRig(self, label: "removal-busy")
+        let door = FakeAppRemoval()
+        door.report = AppRemovalReport(.busy)
+        rig.model.removal = { door }
+        let shown = Task { await rig.model.whileShown() }
+        defer { shown.cancel() }
+        await waitUntil("the catalog is visible") { rig.model.snapshot != nil }
+        let candidate = AppRemovalCandidate(bundleID: "a", path: "/Test/a.app", name: "A")
+        let reads = rig.catalog.reads
+        await rig.model.removeApp(candidate, quittingIfRunning: false)
+        XCTAssertEqual(door.removed.count, 1)
+        XCTAssertEqual(rig.model.notice, .removalBusy)
+        XCTAssertEqual(rig.catalog.reads, reads, "a busy reply changed nothing on disk")
+
+        door.report = AppRemovalReport(.moved, freedBytes: 1050)
+        await rig.model.removeApp(candidate, quittingIfRunning: false)
+        XCTAssertEqual(door.removed.count, 2)
+        XCTAssertEqual(rig.catalog.reads, reads + [.removal])
+    }
+
     func testARemovalHandedToTheDoorLandsWithNoWindowAndItsNoticeIsDropped() async {
         let door = FakeAppRemoval()
         let rig = LaunchpadRig(self, label: "removal-lands")

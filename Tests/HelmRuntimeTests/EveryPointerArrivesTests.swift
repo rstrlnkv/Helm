@@ -23,11 +23,16 @@ final class EveryPointerArrivesTests: XCTestCase {
 
     private static func regex(_ pattern: String) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern) }
 
+    /// Compare logical lines without changing the source used by byte-count checks.
+    private static func withLF(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n", options: .literal)
+    }
+
     /// A document's heading texts outside fenced code, lowercased, longest first.
     private static func headings(in text: String) -> [String] {
         var fenced = false
         var found: [String] = []
-        for line in text.components(separatedBy: "\n") {
+        for line in withLF(text).components(separatedBy: "\n") {
             if line.hasPrefix("```") || line.hasPrefix("~~~") { fenced.toggle(); continue }
             guard !fenced, line.hasPrefix("#") else { continue }
             let title = line.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
@@ -57,15 +62,17 @@ final class EveryPointerArrivesTests: XCTestCase {
 
     /// Soft line breaks removed: a newline between two non-blank lines becomes a
     /// space, a quote marker or list indent dropped; a blank line stays a break.
-    private static func softJoined(_ text: String) -> String {
-        regex(#"(?<=\S)[ \t]*\n[ \t]*(?:>[ \t]*)?(?=\S)(?![-*+|#][ \t]|\d+\.[ \t]|#)"#)
+    private static func softJoined(_ source: String) -> String {
+        let text = withLF(source)
+        return regex(#"(?<=\S)[ \t]*\n[ \t]*(?:>[ \t]*)?(?=\S)(?![-*+|#][ \t]|\d+\.[ \t]|#)"#)
             .stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: " ")
     }
 
     /// Swift text with a string split by `+` and a wrapped `//` or `///` comment
     /// read as one run, so a name ending one line and a section sign starting the
     /// next sit side by side.
-    private static func codeJoined(_ text: String) -> String {
+    private static func codeJoined(_ source: String) -> String {
+        let text = withLF(source)
         let concatenated = regex(#""\n[ \t]*\+[ \t]*""#)
             .stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
         return regex(#"\n[ \t]*/{2,3}[ \t]?"#).stringByReplacingMatches(
@@ -324,7 +331,7 @@ final class EveryPointerArrivesTests: XCTestCase {
     }
 
     private func checkPublicDocument(_ file: String, startsWith heading: String) throws {
-        let source = try RepoSource.text(of: file)
+        let source = Self.withLF(try RepoSource.text(of: file))
         XCTAssertEqual(source.split(separator: "\n").first, Substring(heading), file)
         let markdown = try AttributedString(markdown: source)
         let root = RepoSource.root.resolvingSymlinksInPath()
@@ -355,7 +362,7 @@ final class EveryPointerArrivesTests: XCTestCase {
 
     func testEachPageOpensWithItsLinkTextAndIsNamedAfterIt() throws {
         for (text, file) in try hubLinks() {
-            let first = try page(file).components(separatedBy: "\n").first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? ""
+            let first = Self.withLF(try page(file)).components(separatedBy: "\n").first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? ""
             XCTAssertTrue(first.hasPrefix("# "), "Architecture/\(file) does not open with an H1: \(first.debugDescription)")
             let h1 = first.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
             XCTAssertEqual(h1, text, "Architecture/\(file): the H1 differs from the hub's link text")
@@ -380,7 +387,7 @@ final class EveryPointerArrivesTests: XCTestCase {
         let shape = Self.regex(#"^- \[[^\]]+\]\(Architecture/[A-Za-z0-9]+\.md\) \x{2014} (\S.*)$"#)
         let breaks = Self.regex(#"\. [A-Z]"#)
         var wrong: [String] = []
-        for line in try hub().components(separatedBy: "\n") where line.contains("](Architecture/") {
+        for line in Self.withLF(try hub()).components(separatedBy: "\n") where line.contains("](Architecture/") {
             guard let match = shape.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else {
                 wrong.append("no purpose after the link: \(line.prefix(80))"); continue
             }
@@ -416,6 +423,22 @@ final class EveryPointerArrivesTests: XCTestCase {
         let text = try requireRules()
         XCTAssertGreaterThan(Self.headings(in: text).count, 3, "the rules file's headings were not read")
         XCTAssertGreaterThan(try scanRules(text).read, 20, "too few pointers read from the rules file")
+    }
+
+    func testMixedLineEndingsKeepOnlyRealHeadings() {
+        let text = "# Short\r\n~~~\n# Example\r\n~~~\n## A longer name\r\n"
+        let headings = Self.headings(in: text)
+        XCTAssertEqual(headings, ["a longer name", "short"])
+        XCTAssertEqual(Self.resolve("A longer name.", headings: headings), "a longer name")
+        XCTAssertNil(Self.resolve("Example.", headings: headings))
+        XCTAssertNil(Self.resolve("Shorter.", headings: headings))
+    }
+
+    func testWrappedPointersHaveTheSameMeaningWithCRLF() {
+        let markdown = "A page with\r\n> a link.\r\n\r\nA second paragraph."
+        XCTAssertEqual(Self.softJoined(markdown), "A page with a link.\n\nA second paragraph.")
+        let swift = "let title = \"First\"\r\n    + \"Second\""
+        XCTAssertEqual(Self.codeJoined(swift), "let title = \"FirstSecond\"")
     }
 
     func testResolveTakesAHeadingOnlyWhereItEnds() {

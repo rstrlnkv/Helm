@@ -61,21 +61,19 @@ import Module_Uninstaller_Engine
     }
 
     func trashSelected() async {
-        // Refused here, not trusted to the dimmed button: `.disabled(busy)` is
-        // a redraw away, and the `confirmationDialog` holds its own copy of the
-        // view. A second round would find every path gone and its report would
-        // replace the first's.
-        guard !busy else { return }
+        let model = uvm
+        guard !selected.isEmpty, model.beginRemoval(.orphans) else { return }
+        // The tab shows progress only for its own removal.
         busy = true
-        // Down when the round is over, the rescan below included.
-        defer { busy = false }
-        let result = await uvm.trashPaths(Array(selected))
+        defer {
+            busy = false
+            model.endRemoval()
+        }
+        guard let result = await model.trashPaths(Array(selected)) else { return }
         // The rescan first: it begins with `banner = nil` and runs synchronously
         // to its first await, so an outcome set before it would be wiped
         // before any frame is drawn.
-        await scan()
-        // Nil only when the module was stopped under the page: nothing moved.
-        guard let result else { return }
+        if !model.closed { await scan() }
         failures = result.failures
         removedCount = result.trashed.count
         banner = HelmBasket.movedToTrash(Bytes(result.freedBytes))

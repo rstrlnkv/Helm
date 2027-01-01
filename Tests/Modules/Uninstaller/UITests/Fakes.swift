@@ -93,6 +93,14 @@ final class AnsweringWork: UninstallerWork, @unchecked Sendable {
     private var sizesLanded = true
     private var scansHeld = false
     private var scansDone = 0
+    let holdRemovals = Locked(false)
+    let holdOffers = Locked(false)
+    let refreshedOffers = Locked<[TrashedAppLeftovers]?>(nil)
+    let holdOrphanScan = Locked(false)
+
+    private func waitForRemoval() async {
+        await waitUntilReached("release removal", within: .seconds(5)) { !holdRemovals.value }
+    }
 
     /// - Parameter sizes: what `appSizes` answers; a measured zero for each listed
     ///   app when nil.
@@ -172,10 +180,15 @@ final class AnsweringWork: UninstallerWork, @unchecked Sendable {
         return found
     }
 
-    func scanOrphans() async -> [OrphanGroup] { note(.scanOrphans); return [] }
+    func scanOrphans() async -> [OrphanGroup] {
+        note(.scanOrphans)
+        await waitUntilReached("release rescan", within: .seconds(5)) { !holdOrphanScan.value }
+        return []
+    }
 
     func trashPaths(_ paths: [String], quittingRunningApps: Bool) async -> UninstallResult {
         note(.trashPaths(paths, quitting: quittingRunningApps))
+        await waitForRemoval()
         return removal
     }
 
@@ -192,15 +205,25 @@ final class AnsweringWork: UninstallerWork, @unchecked Sendable {
 
     func removeApp(_ candidate: AppRemovalCandidate, quittingIfRunning: Bool) async -> AppRemovalReport {
         note(.removeApp(candidate.path, quitting: quittingIfRunning))
+        await waitForRemoval()
         return appReport
     }
 
     var trashWatch: TrashWatch { .off }
     func setWatchingTrash(_ on: Bool) { note(.setWatchingTrash(on)) }
 
-    func trashedAppLeftovers() async -> [TrashedAppLeftovers] { note(.trashedAppLeftovers); return offers }
+    func trashedAppLeftovers() async -> [TrashedAppLeftovers] {
+        note(.trashedAppLeftovers)
+        await waitUntilReached("release offers", within: .seconds(5)) { !holdOffers.value }
+        return refreshedOffers.value ?? offers
+    }
 
-    func dismissTrashedApp(bundleID: String) { note(.dismissTrashedApp(bundleID)) }
+    let onDismiss = Locked<(@MainActor @Sendable () -> Void)?>(nil)
+
+    func dismissTrashedApp(bundleID: String) {
+        note(.dismissTrashedApp(bundleID))
+        if let observe = onDismiss.value { MainActor.assumeIsolated { observe() } }
+    }
 
     func backgroundScan() async -> ScanReport? { note(.backgroundScan); return nil }
 }

@@ -40,7 +40,7 @@ Disk, Duplicates, the Uninstaller and Leftovers remove a batch the person ticked
 the Uninstaller's model calls its engine's `trashPaths` through `work`, and its door for
 another module's removal of one app (`AppRemovalService.remove`, Architecture/Uninstaller.md)
 calls `removeApp` through `work` under the same `busy` flag, and its
-Leftovers tab and Trash offer call the model's `uvm.trashPaths`; Duplicates, Disk and
+Leftovers tab and Trash offer call the model's `trashPaths`; Duplicates, Disk and
 Leftovers call their engine's `trash` through `work` — and a second press while the first is in flight is not a second
 removal: the files it would name are already gone, so a repeat can
 only be a refusal, and the reply that lands second overwrites the model's report

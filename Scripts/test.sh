@@ -54,7 +54,8 @@ set -euo pipefail
 # A bare name ending in Tests must match a whole test class or target.
 # Use an explicit regex such as '.*FooTests' for suffix matches.
 # The log path is $HELM_TEST_LOG if set, otherwise a fresh file under
-# ${TMPDIR:-/tmp}; the summary line always prints where it went.
+# ${TMPDIR:-/tmp}. A concurrent writer to the same log is refused
+# before Swift runs. The summary line names the log used.
 #
 # LIMIT: an alternative is found by splitting --filter's value on every `|`
 # in it — a plain splitter, not a regex parser. An alternative that carries
@@ -175,97 +176,73 @@ else
   # template: asked for `helm-test.XXXXXX.log` it creates that name
   # literally (measured: a second run then fails with "File exists" on the
   # literal path and swift test never starts). The run of `X`s is kept at
-  # the very end for mktemp to substitute, and `.log` is appended by a
-  # rename afterwards, once mktemp has reserved a unique name.
+  # the very end for mktemp to substitute. Create the final name with
+  # link(2), which fails on any existing entry, including a dangling link.
   if ! RAW="$(mktemp "${TMPDIR:-/tmp}/helm-test.XXXXXX")"; then
     echo "!! mktemp failed to reserve a log path under ${TMPDIR:-/tmp} — refusing before swift test runs" >&2
     echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  skipped=0  log=not written"
     exit 1
   fi
   LOG="${RAW}.log"
-  mv "$RAW" "$LOG"
+  if ! /usr/bin/perl -e 'link($ARGV[0], $ARGV[1]) or exit 1' -- "$RAW" "$LOG"; then
+    rm -f -- "$RAW"
+    echo "!! could not reserve $LOG" >&2
+    echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  skipped=0  log=not written"
+    exit 1
+  fi
+  rm -f -- "$RAW"
 fi
 
-# `: > "$LOG"` and `swift test ... > "$LOG"` above open $LOG by path, so a
-# name spelled with a leading `-` (HELM_TEST_LOG=-, --, -v, -x, -h) is an
-# ordinary file to them. Every read below instead hands $LOG to a command as
-# an argument, where a leading `-` is read as an option or, for a bare `-`,
-# as POSIX's own name for standard input rather than a file called `-`
-# (measured: `grep -c '' "-" </dev/null` reads /dev/null, not the file `-`
-# in the working directory, and `--`, `-v`, `-x` and `-h` all fall back to
-# stdin the same way once no file operand is left for grep to open). POSIX
-# reserves a `./`-prefixed spelling to mean the literal file, so every
-# non-redirection read from here on takes $LOG through this prefixed form
-# instead, while messages keep naming $LOG itself, the spelling the caller
-# gave.
-LOG_SAFE="$LOG"
-case "$LOG_SAFE" in
-  -*) LOG_SAFE="./$LOG_SAFE" ;;
-esac
-
-# An unwritable log path otherwise fails silently downstream: the redirect
-# below never starts swift test, $LOG never comes to exist, every read of it
-# that follows returns nothing rather than an error, FAILURE_COUNT ends up
-# empty, and `[ "$FAILURE_COUNT" -gt 0 ]` dies with "integer expression
-# expected" while the summary blames "swift test itself" for a status that
-# was really the shell failing to open the redirect.
-if ! { : > "$LOG"; } 2>/dev/null; then
-  echo "!! cannot write the log at $LOG — refusing before swift test runs" >&2
+# Hold the same open file through the verdict, including automatic logs.
+# The writer inherits the lock on stdout and stderr even if Bash is killed.
+# Never reopen a path for truncation after checking ownership.
+log_is_current() {
+  # macOS stat on /dev/fd/9 can report the descriptor filesystem's
+  # device number. Compare fstat on the open file with stat on the name.
+  /usr/bin/perl -e '
+    my @log = stat(STDIN);
+    my @path = stat($ARGV[0]);
+    exit !(@log && @path && -f STDIN &&
+           $log[0] == $path[0] && $log[1] == $path[1]);
+  ' -- "$LOG" <&9
+}
+if ! { exec 9<> "$LOG"; } 2>/dev/null || ! log_is_current; then
+  echo "!! cannot open a regular log at $LOG" >&2
+  echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  skipped=0  log=not written"
+  exit 1
+fi
+if ! /usr/bin/perl -MFcntl=:flock -e 'flock(STDOUT, LOCK_EX | LOCK_NB) or exit 1' >&9; then
+  echo "!! cannot lock the log at $LOG — another run may be using it" >&2
+  echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  skipped=0  log=not written"
+  exit 1
+fi
+if ! log_is_current || ! /usr/bin/perl -e 'truncate(STDOUT, 0) or exit 1' >&9; then
+  echo "!! cannot prepare the locked log at $LOG" >&2
   echo "==> FAIL (runner exit=1, swift test exit=not run)  failure-lines=0  selected=0  skipped=0  log=not written"
   exit 1
 fi
 
 echo "==> swift test --explicit-target-dependency-import-check error $* (log: $LOG)"
 set +e
-swift test --explicit-target-dependency-import-check error "$@" > "$LOG" 2>&1
+swift test --explicit-target-dependency-import-check error "$@" >&9 2>&1 9>&-
 STATUS=$?
 set -e
 
-# A read below can block instead of failing: given a path to a character
-# device, grep opens it and blocks in read(2) until whoever holds the other
-# end writes or closes, and a real terminal does neither on its own. stat()
-# alone answers the type without opening anything, so ask it first and
-# refuse anything that is not a plain, ordinary file before any read is
-# attempted (measured: with fd 2 opened write-only or read-write on a plain
-# file, `/dev/stderr` itself stats as a regular file — `[ -f ]` true, `[ -c ]`
-# false — because the special path answers for the descriptor it dups
-# rather than for a device of its own; with fd 2 a pipe, `[ -f ]` and `[ -c ]`
-# are both false, since a FIFO is neither; and `/dev/null` always stats
-# `[ -c ]` true, `[ -f ]` false, being an actual device). This is why
-# `HELM_TEST_LOG=/dev/null` has to fail closed on its own, and it costs
-# nothing on the ordinary path, where $LOG is the plain file written above.
-if [ ! -f "$LOG_SAFE" ]; then
-  echo "!! the log at $LOG is not a plain file — refusing to read it after swift test ran (exit $STATUS) rather than risk a read that blocks or answers for the wrong descriptor" >&2
-  echo "==> FAIL (runner exit=1, swift test exit=$STATUS)  failure-lines=unknown  selected=unknown  skipped=unknown  log=$LOG (not a plain file)"
-  exit 1
-fi
-
-# The pre-run write check above only proved the log path accepts a write; a
-# path can accept a write and still refuse a read (measured:
-# `HELM_TEST_LOG=/dev/stderr Scripts/test.sh --skip .` runs swift test
-# straight into /dev/stderr and then reads it back here). `|| true` on a
-# `grep -c` was folding that refusal into the same empty string as "grep ran
-# and matched nothing," so `[ "$FAILURE_COUNT" -gt 0 ]` below read false and
-# the run passed over a log that, made readable again, was found to carry
-# "No matching test cases were run". `[ -r "$LOG" ]` is not the fix in its
-# place — measured on the same /dev/stderr, `-r` already reads it correctly
-# as unreadable on this machine, but that is a property of this system's
-# fdesc filesystem, not something a gate may assume of every device node —
-# so read grep's own exit status on every call that matters: 0 or 1 is a
-# real answer, anything else (2 for cannot open or read, 126, 127, or
-# 128+signal for a grep killed outright) means this script failed to read
-# its own log, not that swift test's run was clean. A count additionally has
-# to come back a plain non-negative integer: measured with a stand-in grep
-# that SIGKILLs itself on this path, `$?` was 137 (not 2), FAILURE_COUNT was
-# left empty, a gate reading only `-eq 2` waved that through, and the
-# arithmetic test on the empty count further down died with "integer
-# expression expected" instead of failing closed.
+# On macOS opening /dev/fd/9 duplicates the descriptor and shares its
+# offset. Rewind it before each reader. The caller's path can be moved
+# or replaced while a reader is running, so never use it for the counts.
+# Keep grep's ordinary no-match status (1) distinct from a read error (2).
+read_log() {
+  log_is_current || return 2
+  /usr/bin/perl -e 'defined sysseek(STDIN, 0, 0) or exit 2' <&9 || return 2
+  command "$@" /dev/fd/9
+}
 set +e
-FAILURE_COUNT=$(command grep -cE 'with ([0-9]+ tests? skipped and )?[1-9][0-9]* failures?' "$LOG_SAFE")
+FAILURE_COUNT=$(read_log grep -cE 'with ([0-9]+ tests? skipped and )?[1-9][0-9]* failures?')
 FAILURE_COUNT_STATUS=$?
-NOMATCH_COUNT=$(command grep -c 'warning: No matching test cases were run' "$LOG_SAFE")
+NOMATCH_COUNT=$(read_log grep -c 'warning: No matching test cases were run')
 NOMATCH_COUNT_STATUS=$?
-LOG_LINE_COUNT=$(command grep -c '' "$LOG_SAFE")
+LOG_LINE_COUNT=$(read_log grep -c '')
 LOG_LINE_COUNT_STATUS=$?
 set -e
 COUNTS_UNREADABLE=0
@@ -320,9 +297,9 @@ fi
 # $? is the one this script sees, and only hand what it found to sed once
 # that status is known to be 0 or 1 (a real answer) rather than 2.
 set +e
-SEQ_MATCHES="$(command grep -oE "Test Case '-\[[A-Za-z0-9_.]+ [A-Za-z0-9_]+\]' started" "$LOG_SAFE")"
+SEQ_MATCHES="$(read_log grep -oE "Test Case '-\[[A-Za-z0-9_.]+ [A-Za-z0-9_]+\]' started")"
 SEQ_STATUS=$?
-PARALLEL_MATCHES="$(command grep -oE '^\[[0-9]+/[0-9]+\] Testing [A-Za-z0-9_.]+/[A-Za-z0-9_]+' "$LOG_SAFE")"
+PARALLEL_MATCHES="$(read_log grep -oE '^\[[0-9]+/[0-9]+\] Testing [A-Za-z0-9_.]+/[A-Za-z0-9_]+')"
 PARALLEL_STATUS=$?
 set -e
 SELECTION_UNREADABLE=0
@@ -364,7 +341,7 @@ INCOMPLETE=0
 if [ -z "$PARALLEL_MATCHES" ]; then
   # Count results by case name. A duplicate finish cannot make up for a
   # missing one, even if the total number of lines looks right.
-  if ! TOTALS=$(command awk '
+  if ! TOTALS=$(read_log awk '
     /Test Case \047-\[[A-Za-z0-9_.]+ [A-Za-z0-9_]+\]\047 (started\.|passed |skipped |failed )/ {
       sub(/^.*Test Case \047-\[/, "")
       split($0, row, /\]\047 /)
@@ -377,7 +354,7 @@ if [ -z "$PARALLEL_MATCHES" ]; then
     END {
       for (id in openCases) if (openCases[id]) bad = 1
       print skipped + 0, passed + 0, bad + 0
-    }' "$LOG_SAFE") || ! [[ "$TOTALS" =~ ^[0-9]+\ [0-9]+\ [01]$ ]]; then
+    }') || ! [[ "$TOTALS" =~ ^[0-9]+\ [0-9]+\ [01]$ ]]; then
     echo "!! could not count completed cases in $LOG" >&2
     echo "==> FAIL (runner exit=1, swift test exit=$STATUS)  failure-lines=$FAILURE_COUNT  selected=$SELECTED_COUNT  skipped=unknown  log=$LOG"
     exit 1
@@ -496,6 +473,11 @@ elif [ "$FAIL" -eq 0 ]; then
   VERDICT=PASS
 else
   VERDICT=FAIL
+fi
+if ! log_is_current; then
+  echo "!! the log at $LOG changed during the run" >&2
+  VERDICT=FAIL
+  FAIL=1
 fi
 echo "==> $VERDICT (runner exit=$FAIL, swift test exit=$STATUS)  failure-lines=$FAILURE_COUNT  selected=$SELECTED_COUNT  skipped=$SKIPPED  log=$LOG"
 exit $FAIL

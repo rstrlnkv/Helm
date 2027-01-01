@@ -73,6 +73,7 @@ extension TrashedAppLeftovers: Identifiable { public var id: String { appPath } 
     /// Bundle ids, where cards are paths: two copies in the Trash are two cards and
     /// one record, since `dismissTrashedApp` is keyed by the id.
     private var unresolved: Set<String> = []
+    private var removalRevision = 0
 
     init(uvm: UninstallerViewModel) {
         self.uvm = uvm
@@ -96,7 +97,9 @@ extension TrashedAppLeftovers: Identifiable { public var id: String { appPath } 
     func refresh() async {
         guard !busy, outcome == nil else { return }
         // Nil only when the module has been stopped: nothing to take in.
-        guard let fresh = await uvm.trashedAppLeftovers() else { return }
+        let revision = removalRevision
+        guard let fresh = await uvm.trashedAppLeftovers(),
+              !uvm.closed, revision == removalRevision else { return }
         // Everything went back (Put Back in the Finder): the question is void,
         // so the window goes, and nothing is recorded as declined.
         if fresh.isEmpty {
@@ -129,16 +132,24 @@ extension TrashedAppLeftovers: Identifiable { public var id: String { appPath } 
         // redraw away): a second round would find every path gone and
         // overwrite the report of the removal that worked.
         guard !busy else { return false }
+        guard !uvm.closed else { return true }
+        guard !uvm.busy else { return false }
         // Fixed before the work starts: an app that lands in the Trash meanwhile
         // was never on screen, and nobody answered for it.
         let answering = groups
         let paths = TrashOfferPlan.paths(groups, selected: selected)
         guard !paths.isEmpty else { return true }
+        guard uvm.beginRemoval(.offer) else { return false }
+        // A refresh started before this batch can finish even after the batch ends.
+        removalRevision += 1
         busy = true
         // Down after the record and the report, not when the reply arrives:
         // `refresh()` skips itself while this is up, and the Trash is still
         // changing until then.
-        defer { busy = false }
+        defer {
+            busy = false
+            uvm.endRemoval()
+        }
         HelmLog.shared.info(UninstallerEngine.moduleID, "trash offer: trashing \(paths.count) path(s)")
         // No app bundle is ever in this batch, so there is nothing to quit.
         // Nil only when the module was stopped under the window: nothing moved
@@ -186,6 +197,8 @@ extension TrashedAppLeftovers: Identifiable { public var id: String { appPath } 
     /// except those macOS refused: the person can still fix the cause, and the
     /// offer has to be there when they do.
     func answered(_ answering: [TrashedAppLeftovers]? = nil) async {
+        // A close while the worker is pending must leave settlement to its result.
+        guard answering != nil || !busy else { return }
         for group in answering ?? groups.filter({ !unresolved.contains($0.bundleID) }) {
             await uvm.dismissTrashedApp(bundleID: group.bundleID)
         }
