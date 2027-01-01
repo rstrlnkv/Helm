@@ -94,6 +94,8 @@ final class AnsweringWork: UninstallerWork, @unchecked Sendable {
     private var scansHeld = false
     private var scansDone = 0
     let holdRemovals = Locked(false)
+    let holdOffers = Locked(false)
+    let refreshedOffers = Locked<[TrashedAppLeftovers]?>(nil)
     let holdOrphanScan = Locked(false)
 
     private func waitForRemoval() async {
@@ -210,7 +212,11 @@ final class AnsweringWork: UninstallerWork, @unchecked Sendable {
     var trashWatch: TrashWatch { .off }
     func setWatchingTrash(_ on: Bool) { note(.setWatchingTrash(on)) }
 
-    func trashedAppLeftovers() async -> [TrashedAppLeftovers] { note(.trashedAppLeftovers); return offers }
+    func trashedAppLeftovers() async -> [TrashedAppLeftovers] {
+        note(.trashedAppLeftovers)
+        await waitUntilReached("release offers", within: .seconds(5)) { !holdOffers.value }
+        return refreshedOffers.value ?? offers
+    }
 
     let onDismiss = Locked<(@MainActor @Sendable () -> Void)?>(nil)
 

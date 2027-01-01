@@ -16,19 +16,29 @@ class TestLogOwnership(unittest.TestCase):
     def test_writer_keeps_log_after_runner_is_killed(self):
         self.check_contention("writing")
 
+    def test_explicit_alias_cannot_replace_an_automatic_log(self):
+        self.check_contention("reading", automatic=True)
+
+    def test_moving_the_file_during_validation_cannot_turn_a_failure_green(self):
+        self.check_contention("reading", replace=True)
+
     def wait_for_file(self, path):
         deadline = time.monotonic() + 5
         while not path.exists():
             self.assertLess(time.monotonic(), deadline, str(path))
             time.sleep(0.01)
 
-    def check_contention(self, phase):
+    def check_contention(self, phase, *, automatic=False, replace=False):
         runner = ["/bin/bash", str(Path(__file__).resolve().with_name("test.sh"))]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             log = root / "shared log"
             env = dict(os.environ, PATH=f"{root}:/usr/bin:/bin", TMPDIR=directory,
                        HELM_TEST_LOG=str(log), PHASE=phase)
+            if automatic:
+                del env["HELM_TEST_LOG"]
+            if automatic or replace:
+                env["FIRST_FAILS"] = "1"
             swift = root / "swift"
             swift.write_text("""#!/bin/bash
 # Only the actual output descriptors should be needed to keep the lock.
@@ -39,7 +49,12 @@ if [[ $MARKER == first && $PHASE == writing ]]; then
     touch writing
     read -r -t 15 line
 fi
-echo "Test Case '-[Lab.LogTests $MARKER]' passed (0.001 seconds)." >&2
+if [[ $MARKER == first && $FIRST_FAILS == 1 ]]; then
+    echo "Test Case '-[Lab.LogTests first]' failed (0.001 seconds)." >&2
+    echo "Executed 1 test, with 1 failure (1 unexpected) in 0.001 seconds"
+else
+    echo "Test Case '-[Lab.LogTests $MARKER]' passed (0.001 seconds)." >&2
+fi
 exec 1>&- 2>&-
 touch "$MARKER.closed"
 """)
@@ -63,13 +78,25 @@ exec /usr/bin/grep "$@"
                     if phase == "writing":
                         owner.kill()
                         owner.wait(timeout=5)
+                    if automatic:
+                        log, = root.glob("helm-test.*.log")
                     original = log.read_text()
+                    if automatic or replace:
+                        self.assertIn("with 1 failure", original)
+                    if replace:
+                        log.rename(root / "failed-run.log")
+                    env["HELM_TEST_LOG"] = str(log)
                     self.assertIn("LogTests first", original)
                     if phase == "writing":
                         self.assertNotIn("passed", original)
                     other = subprocess.run(runner, cwd=root, env=dict(env, MARKER="second"),
                                            capture_output=True, text=True, timeout=5)
-                    self.assertEqual(log.read_text(), original, other.stdout)
+                    if replace:
+                        self.assertEqual(other.returncode, 0, other.stderr)
+                        self.assertIn("LogTests second", log.read_text())
+                        self.assertEqual((root / "failed-run.log").read_text(), original)
+                    else:
+                        self.assertEqual(log.read_text(), original, other.stdout)
                 finally:
                     # EOF releases the paused child even if Bash is gone.
                     try:
@@ -79,7 +106,12 @@ exec /usr/bin/grep "$@"
                         raise
                     self.wait_for_file(root / "first.closed")
 
-            if phase == "reading":
+            if automatic or replace:
+                self.assertEqual(owner.returncode, 1, verdict)
+                self.assertIn("==> FAIL", verdict)
+                if replace:
+                    return
+            elif phase == "reading":
                 self.assertEqual(owner.returncode, 0, verdict)
                 self.assertIn("==> PASS", verdict)
             else:

@@ -44,6 +44,69 @@ final class SharedRemovalTests: XCTestCase {
         }
     }
 
+    func testClosingAnOfferCannotDeclineAStillPendingRefusal() async {
+        let refusal = TrashFailureInfo(path: item.path, reason: .systemRefused, message: "denied")
+        let (work, _, offer) = await prepared(UninstallResult(
+            trashed: [], freedBytes: 0, failures: [refusal]))
+        work.holdRemovals.value = true
+        let remove = Task { await offer.removeSelection() }
+        await waitUntil("offer reached its worker") { work.batches.count == 1 }
+        XCTAssertTrue(offer.busy)
+        offer.stopWatching()
+        await offer.answered()
+        let early = work.dismissed
+        work.holdRemovals.value = false
+        let close = await remove.value
+        XCTAssertFalse(close)
+        XCTAssertEqual(offer.failures.map(\.path), [item.path])
+        XCTAssertTrue(early.isEmpty, "A pending removal has no result to decline")
+        XCTAssertTrue(work.dismissed.isEmpty, "A refusal must remain eligible after closing")
+    }
+
+    func testRefreshStartedBeforeRemovalCannotReplaceItsGroups() async {
+        let (work, _, offer) = await prepared()
+        let original = offer.groups
+        let before = work.calls.count
+        work.refreshedOffers.value = []
+        work.holdOffers.value = true
+        var voided = false
+        offer.onVoid = { voided = true }
+        let refresh = Task { await offer.refresh() }
+        await waitUntil("offer refresh started") { work.calls.count > before }
+        XCTAssertEqual(work.calls.last, .trashedAppLeftovers)
+        work.holdRemovals.value = true
+        let remove = Task { await offer.removeSelection() }
+        await waitUntil("offer removal started") { work.batches.count == 1 }
+        XCTAssertTrue(offer.busy)
+        work.holdOffers.value = false
+        await refresh.value
+        let duringRemoval = offer.groups
+        work.holdRemovals.value = false
+        let close = await remove.value
+        XCTAssertTrue(close)
+        XCTAssertEqual(duringRemoval, original)
+        XCTAssertFalse(voided)
+        XCTAssertEqual(work.dismissed, ["com.example.gone"])
+    }
+
+    func testRefreshCannotReplaceGroupsAfterRemovalFinishes() async {
+        let (work, _, offer) = await prepared()
+        let original = offer.groups
+        let before = work.calls.count
+        work.refreshedOffers.value = []
+        work.holdOffers.value = true
+        let refresh = Task { await offer.refresh() }
+        await waitUntil("offer refresh started") { work.calls.count > before }
+        XCTAssertEqual(work.calls.last, .trashedAppLeftovers)
+        let close = await offer.removeSelection()
+        XCTAssertTrue(close)
+        XCTAssertFalse(offer.busy)
+        work.holdOffers.value = false
+        await refresh.value
+        XCTAssertEqual(offer.groups, original)
+        XCTAssertEqual(work.dismissed, ["com.example.gone"])
+    }
+
     func testEveryEntryRefusesAllFourPressesUntilItsWorkerReturns() async {
         for owner in Entry.allCases {
             let (work, model, offer) = await prepared()
